@@ -1445,7 +1445,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               {periodOptions.map(p => <option key={p} value={p}>{periodLabel(p)} (Plan Finish)</option>)}
             </select>
             {legend.map(l => (
-              <span key={l.label} className="text-[10px] font-bold px-2.5 py-0.5 rounded-full text-slate-950" style={{ background: l.color }}>
+              <span key={l.label} className="text-xs font-bold px-3 py-1 rounded-full text-slate-950" style={{ background: l.color }}>
                 {l.label} {l.range}
               </span>
             ))}
@@ -1787,10 +1787,10 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <h2 className="text-sm font-bold text-white">Rincian per proyek ({rows.length})</h2>
-                    <div className="flex items-center gap-3 text-[10px] text-slate-400">
-                      <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#a78bfa' }} /> Plan JO</span>
-                      <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#34d399' }} /> Real JO</span>
-                      <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#fbbf24' }} /> Release</span>
+                    <div className="flex items-center gap-4 text-xs font-semibold text-slate-300">
+                      <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-sm inline-block" style={{ background: '#a78bfa' }} /> Plan JO</span>
+                      <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-sm inline-block" style={{ background: '#34d399' }} /> Real JO</span>
+                      <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-sm inline-block" style={{ background: '#fbbf24' }} /> Release</span>
                     </div>
                   </div>
                   {rows.length > 0 ? (
@@ -1896,17 +1896,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   <div className="pt-4 border-t border-slate-800 space-y-3">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div>
-                        <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                        <div className="text-sm font-bold text-white flex items-center gap-1.5">
+                          <Clock className="w-4 h-4 text-emerald-400" />
                           Accomplishment Timesheet Bulanan
                         </div>
-                        <div className="text-[10px] text-slate-400">
+                        <div className="text-xs text-slate-400">
                           Klik batang diagram untuk melihat detail jam/hari kerja
                         </div>
                       </div>
-                      <div className="flex items-center gap-3 text-[10px] text-slate-400">
-                        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-sky-400 inline-block" /> Tidak Overtime</span>
-                        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-purple-400 inline-block" /> Overtime</span>
+                      <div className="flex items-center gap-4 text-xs sm:text-sm font-semibold text-slate-200">
+                        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-sky-500 inline-block" /> Tidak Overtime</span>
+                        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-purple-500 inline-block" /> Overtime</span>
                       </div>
                     </div>
 
@@ -1918,25 +1918,25 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       <div className="bg-slate-950 border border-slate-800/80 rounded-xl p-4">
                         <div className="relative flex">
                           {/* Sumbu Y */}
-                          <div className="flex flex-col justify-between h-48 mt-5 pr-2 text-[9px] font-mono text-slate-500 text-right w-8 shrink-0">
+                          <div className="flex flex-col justify-between h-48 mt-6 pr-2 text-xs font-mono text-slate-500 text-right w-11 shrink-0">
                             <span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span>
                           </div>
-                          <div className="relative flex-1 overflow-x-auto pt-5">
+                          <div className="relative flex-1 overflow-x-auto pt-6">
                             {/* Garis bantu */}
-                            <div className="absolute inset-x-0 top-5 h-48 flex flex-col justify-between pointer-events-none">
+                            <div className="absolute inset-x-0 top-6 h-48 flex flex-col justify-between pointer-events-none">
                               {[0, 1, 2, 3, 4].map(i => <div key={i} className="border-t border-dashed border-slate-800" />)}
                             </div>
-                            <div className="relative flex items-end gap-4 h-48 px-2 min-w-max">
+                            <div className="relative flex items-end gap-5 h-48 px-2 min-w-max">
                               {personTsMonths.map(pm => {
                                 const reg = pm.regular;
                                 const ot = pm.overtime;
                                 const barH = (v: number) => `${Math.max(2, Math.min(100, v))}%`;
                                 return (
-                                  <div key={pm.month} className="flex items-end gap-1.5 h-full min-w-[56px] justify-center">
+                                  <div key={pm.month} className="flex items-end gap-2 h-full min-w-[68px] justify-center">
                                     {/* Bar Tidak Overtime */}
-                                    <div className="flex flex-col items-center justify-end h-full w-6">
+                                    <div className="flex flex-col items-center justify-end h-full w-7">
                                       {reg ? (
-                                        <div className="relative w-full" style={{ height: barH(reg.accomplishment) }}><span className="absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap text-[9px] font-mono font-bold text-sky-300">{Math.round(reg.accomplishment * 10) / 10}%</span>
+                                        <div className="relative w-full" style={{ height: barH(reg.accomplishment) }}><span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-sky-300">{Math.round(reg.accomplishment * 10) / 10}%</span>
                                           <button
                                             type="button"
                                             onClick={() => setTimesheetDetailModal({
@@ -1948,15 +1948,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               totalTs: reg.totalOfTimesheet,
                                             })}
                                             title={`${pm.month} · Tidak Overtime ${Math.round(reg.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-sky-400/80 hover:bg-sky-300 transition cursor-pointer" /></div>
+                                            className="w-full h-full rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" /></div>
                                       ) : (
-                                        <span className="text-[9px] text-slate-600 font-mono">-</span>
+                                        <span className="text-[11px] text-slate-500 font-mono">-</span>
                                       )}
                                     </div>
                                     {/* Bar Overtime */}
-                                    <div className="flex flex-col items-center justify-end h-full w-6">
+                                    <div className="flex flex-col items-center justify-end h-full w-7">
                                       {ot ? (
-                                        <div className="relative w-full" style={{ height: barH(ot.accomplishment) }}><span className="absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap text-[9px] font-mono font-bold text-purple-300">{Math.round(ot.accomplishment * 10) / 10}%</span>
+                                        <div className="relative w-full" style={{ height: barH(ot.accomplishment) }}><span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-purple-300">{Math.round(ot.accomplishment * 10) / 10}%</span>
                                           <button
                                             type="button"
                                             onClick={() => setTimesheetDetailModal({
@@ -1968,9 +1968,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               tsHours: ot.totalTimesheetHours,
                                             })}
                                             title={`${pm.month} · Overtime ${Math.round(ot.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-purple-400/80 hover:bg-purple-300 transition cursor-pointer" /></div>
+                                            className="w-full h-full rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" /></div>
                                       ) : (
-                                        <span className="text-[9px] text-slate-600 font-mono">-</span>
+                                        <span className="text-[11px] text-slate-500 font-mono">-</span>
                                       )}
                                     </div>
                                   </div>
@@ -1978,9 +1978,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                               })}
                             </div>
                             {/* Label bulan (sumbu X) */}
-                            <div className="flex gap-4 px-2 pt-1.5 border-t border-slate-700 min-w-max">
+                            <div className="flex gap-5 px-2 pt-2 border-t border-slate-700 min-w-max">
                               {personTsMonths.map(pm => (
-                                <div key={pm.month} className="min-w-[56px] text-center text-[10px] font-semibold text-slate-300">{pm.month}</div>
+                                <div key={pm.month} className="min-w-[68px] text-center text-xs font-semibold text-slate-300">{pm.month}</div>
                               ))}
                             </div>
                           </div>
@@ -2069,7 +2069,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               <div>
                 <div className="flex items-center gap-2">
                   <span
-                    className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded border ${
+                    className={`px-2.5 py-0.5 text-xs font-bold uppercase rounded border ${
                       timesheetDetailModal.kind === 'overtime'
                         ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
                         : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
