@@ -368,7 +368,7 @@ function isBiroMatch(biro1: string, biro2: string): boolean {
   return false;
 }
 
-function isPimpinanDivDept(jabatan: string): boolean {
+export function isPimpinanDivDept(jabatan: string): boolean {
   const j = (jabatan || '').toLowerCase();
   return j.includes('kepala divisi') || j.includes('kepala departemen') || /\bkadep\b/.test(j) || /\bkadiv\b/.test(j);
 }
@@ -1413,7 +1413,7 @@ const deptKey = (s: string) =>
       .replace(/\b(kepala|departemen|dept|divisi|dan|kadep|biro)\b/gi, ' ')
   );
 
-function getKadepForDept(all: ParsedMember[], deptName: string): ParsedMember[] {
+export function getKadepForDept(all: ParsedMember[], deptName: string): ParsedMember[] {
   const key = deptKey(deptName);
   if (!key) return [];
   const seen = new Set<string>();
