@@ -1823,6 +1823,12 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const [showRekapDivisi, setShowRekapDivisi] = useState(user.role === 'rekap');
   const [showRekapInputKabiro, setShowRekapInputKabiro] = useState(false);
   const [rekapTab, setRekapTab] = useState<'export' | 'import'>('export');
+  const [importedJobcardIds, setImportedJobcardIds] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('imported_jobcard_ids_v1') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch { return []; }
+  });
   const [recentlyImportedIds, setRecentlyImportedIds] = useState<string[]>([]);
   const [rekapFilterBiro, setRekapFilterBiro] = useState<string>('all');
   const [rekapSearchText, setRekapSearchText] = useState<string>('');
@@ -3183,9 +3189,12 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     return t.status === 'pending' || !t.kodeJc || t.kodeJc.trim() === '' || t.kodeJc === '-';
   };
 
+  const importedJobcardIdSet = useMemo(() => new Set(importedJobcardIds), [importedJobcardIds]);
+
   const isFilledJobcardTask = (t: TaskItem): boolean => {
     if (!isOrganicTask(t)) return false;
-    return Boolean(t.kodeJc && t.kodeJc.trim() !== '' && t.kodeJc !== '-');
+    // Hanya tampilkan tugas yang berasal dari hasil Import Excel Jobcard (bukan dari Excel Dashboard KPI)
+    return importedJobcardIdSet.has(t.id) && Boolean(t.kodeJc && t.kodeJc.trim() !== '' && t.kodeJc !== '-');
   };
 
   const handleExportFormExcel = (targetBiro?: string | null) => {
@@ -3412,7 +3421,13 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
           });
           return next;
         });
-        setRecentlyImportedIds(Array.from(updatedMap.keys()));
+        const newlyIds = Array.from(updatedMap.keys());
+        setRecentlyImportedIds(newlyIds);
+        setImportedJobcardIds(prev => {
+          const merged = Array.from(new Set([...newlyIds, ...prev]));
+          try { localStorage.setItem('imported_jobcard_ids_v1', JSON.stringify(merged)); } catch {}
+          return merged;
+        });
         setRekapTab('import');
         await loadAllJobCards();
       }
@@ -3448,7 +3463,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       tasks.forEach(t => { if (isFilledJobcardTask(t)) count++; });
     });
     return count;
-  }, [manualTasks, dynamicOutsourcingList]);
+  }, [manualTasks, dynamicOutsourcingList, importedJobcardIdSet]);
 
   const formBiroNames = useMemo(() => {
     const set = new Set<string>();
@@ -3461,7 +3476,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       });
     });
     return Array.from(set).sort();
-  }, [manualTasks, rekapTab, dynamicOutsourcingList]);
+  }, [manualTasks, rekapTab, dynamicOutsourcingList, importedJobcardIdSet]);
 
   const filteredRekapTasks = useMemo(() => {
     const list: TaskItem[] = [];
@@ -3491,7 +3506,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       (t.deskripsi && t.deskripsi.toLowerCase().includes(q)) ||
       (t.kodeJc && t.kodeJc.toLowerCase().includes(q))
     );
-  }, [manualTasks, rekapTab, rekapFilterBiro, rekapSearchText, recentlyImportedIds, dynamicOutsourcingList]);
+  }, [manualTasks, rekapTab, rekapFilterBiro, rekapSearchText, recentlyImportedIds, dynamicOutsourcingList, importedJobcardIdSet]);
 
   const filteredDepartments = (departmentsData || []).filter(dept => dept.name.toLowerCase().includes(searchQuery.toLowerCase()));
   const filteredSubconDepartments = (departmentsData || []).filter(dept => dept.name.toLowerCase().includes(subconSearch.toLowerCase()));
@@ -5034,7 +5049,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             <div className="flex-1 overflow-auto p-4">
               {filteredRekapTasks.length === 0 ? (
                 <div className="py-16 text-center text-slate-500 text-xs">
-                  Tidak ada data inputan form penugasan {rekapFilterBiro !== 'all' ? `untuk biro "${rekapFilterBiro}"` : ''}.
+                  {rekapTab === 'export'
+                    ? `Tidak ada data inputan form yang belum memiliki Jobcard${rekapFilterBiro !== 'all' ? ` untuk biro "${rekapFilterBiro}"` : ''}.`
+                    : `Belum ada data hasil Import Excel Jobcard${rekapFilterBiro !== 'all' ? ` untuk biro "${rekapFilterBiro}"` : ''}. Klik tombol "Import Excel Jobcard" di kanan atas untuk mengimpor.`}
                 </div>
               ) : (
                 <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
