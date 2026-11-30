@@ -3,10 +3,13 @@ import { departmentsData, Department } from '../data';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
+import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, findDrawingPlanInfo, calculatePlanFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
 import KpiDashboardPage from './KpiDashboardPage';
+import { DeptWeeklyTimeOffPanel, CutiSakitPanel, fetchSisaCuti, SisaCutiData, getKadepForDept, isPimpinanDivDept } from './RendalPage';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
-  Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles, Search, TrendingUp
+  Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles, Search, TrendingUp,
+  Users, FileSpreadsheet, Lock
 } from 'lucide-react';
 
 const excelGlobUrls = import.meta.glob('./*.xlsx', {
@@ -15,22 +18,15 @@ const excelGlobUrls = import.meta.glob('./*.xlsx', {
   eager: true
 }) as Record<string, string>;
 
-const GAS_DRAWING_API_URL = 'https://script.google.com/macros/s/AKfycbx7bLS2vj_oeW4xDFp3a98A19pN347TuQHRceeFVxZZVC84E398vb4rqEK2SQ0JxMpD/exec';
+const parentExcelGlobUrls = import.meta.glob('../*.xlsx', {
+  query: '?url',
+  import: 'default',
+  eager: true
+}) as Record<string, string>;
 
-const GOOGLE_DRIVE_SHEETS = [
-  { id: '1CBL96MejQnswfg_sLIkwkK9K594S9hDWoSGDBIeIBNo', projectKey: 'M000313', title: 'Drawing Control GEOMARIN V (M000313)' },
-  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000304', title: 'Drawing Control FRIGATE 140 M (W000304-305)' },
-  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000305', title: 'Drawing Control FRIGATE 140 M (W000304-305)' },
-  { id: '19qiMBb1b7qmeRXkFNTbh-eKtVEKDUTgshloa116HQ48', projectKey: 'W000308', title: 'Drawing Control LPD UAE USED (W000308)' },
-  { id: '16rrjyU60BmzRIYFL3I1WRLkw_AfJPUwi8vZiJx2LYCg', projectKey: 'W000314', title: 'Drawing Control KSR 20 M ALU (W000314)' },
-  { id: '1uv2D4ECJ0z-NWP8byzXTkkM17MKD6f0r-RCtKjpG5Hs', projectKey: 'M000312', title: 'Drawing Control PENGAWASAN & PELAYANAN PULAU (M000312)' },
-  { id: '1eTO-dvVd3psdP4mFQc2ZQW_Z-lyooCb2TVjR4mYTbDw', projectKey: 'W000311', title: 'Drawing Control KSSR 18 M (W000311)' },
-  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000306', title: 'Drawing Control LD PN 124 M. (W000306-307)' },
-  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000307', title: 'Drawing Control LD PN 124 M. (W000306-307)' },
-  { id: '1l0ZoTCctHrmkruIkC4Gk1NtoqsugMVGABrsf3yb6PHo', projectKey: 'KSOT', title: 'Drawing Control KSOT' },
-  { id: '1jGNHh9HhSrPlEv7JZvtW8ToMU2ADrT0yE87tk9E53zY', projectKey: 'LCU', title: 'Drawing Control LCU LD PN 124 M' },
-  { id: '1XsrklFhcUkjgfEjuT4jDRWx6Uufsj8Jt', projectKey: 'FFBNW', title: 'Drawing Control FFBNW FRIGATE 140 M' },
-];
+const timeOffUrl = excelGlobUrls['./TIME_OFF_DIVISI_DESAIN.xlsx'] || parentExcelGlobUrls['../TIME_OFF_DIVISI_DESAIN.xlsx'];
+
+const GAS_DRAWING_API_URL = 'https://script.google.com/macros/s/AKfycbx7bLS2vj_oeW4xDFp3a98A19pN347TuQHRceeFVxZZVC84E398vb4rqEK2SQ0JxMpD/exec';
 
 export interface ParsedMember {
   nama: string;
@@ -54,14 +50,7 @@ interface TaskItem {
   rev?: string;
   realJo?: string;
   release?: string;
-}
-
-interface DrawingControlRow {
-  noDwg: string;
-  drawingName: string;
-  fullDeskripsi: string;
-  rev: string;
-  finishDate: string;
+  type?: string;
 }
 
 interface SelectOption {
@@ -87,6 +76,7 @@ function SearchableSelect({
   required = false,
   allowCustom = false,
   onAddCustom,
+  customAddLabel = '+ Tambah',
 }: {
   options: (string | SelectOption)[];
   value: string;
@@ -95,6 +85,7 @@ function SearchableSelect({
   required?: boolean;
   allowCustom?: boolean;
   onAddCustom?: (val: string) => void;
+  customAddLabel?: string;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -133,13 +124,19 @@ function SearchableSelect({
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
+        if (isOpen && allowCustom && trimmedSearch && filtered.length === 0) {
+          if (onAddCustom) onAddCustom(trimmedSearch);
+          onChange(trimmedSearch);
+          setSearch(trimmedSearch);
+        } else {
+          setSearch(selectedOption ? selectedOption.label : (value || ''));
+        }
         setIsOpen(false);
-        setSearch(selectedOption ? selectedOption.label : (value || ''));
       }
     }
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [selectedOption, value]);
+  }, [selectedOption, value, isOpen, allowCustom, trimmedSearch, filtered.length, onAddCustom, onChange]);
 
   return (
     <div ref={wrapperRef} className="relative w-full">
@@ -158,7 +155,7 @@ function SearchableSelect({
           onKeyDown={(e) => {
             if (e.key === 'Enter' && isOpen) {
               e.preventDefault();
-              if (allowCustom && trimmedSearch && filtered.length === 0) {
+              if (allowCustom && trimmedSearch && !hasExactMatch) {
                 if (onAddCustom) onAddCustom(trimmedSearch);
                 onChange(trimmedSearch);
                 setSearch(trimmedSearch);
@@ -209,7 +206,7 @@ function SearchableSelect({
                     }}
                     className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-md text-[11px] shrink-0 cursor-pointer transition"
                   >
-                    + Tambah Deskripsi
+                    {customAddLabel}
                   </button>
                 </div>
               )}
@@ -233,7 +230,7 @@ function SearchableSelect({
                   }}
                   className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-md text-[11px] shrink-0 cursor-pointer transition"
                 >
-                  + Tambah Deskripsi
+                  {customAddLabel}
                 </button>
               )}
             </div>
@@ -326,6 +323,21 @@ function saveLocalRelease(id: string, val: string) {
     const map = JSON.parse(localStorage.getItem('task_release_map') || '{}');
     map[id] = val;
     localStorage.setItem('task_release_map', JSON.stringify(map));
+  } catch {}
+}
+
+function getLocalType(id: string, defaultVal: string = 'Drawing'): string {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_type_map') || '{}');
+    return map[id] !== undefined ? String(map[id]) : defaultVal;
+  } catch { return defaultVal; }
+}
+
+function saveLocalType(id: string, val: string) {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_type_map') || '{}');
+    map[id] = val;
+    localStorage.setItem('task_type_map', JSON.stringify(map));
   } catch {}
 }
 
@@ -429,27 +441,37 @@ function removeSubconHistoryItem(taskId: string) {
 }
 
 const SUBCON_CUSTOM_DESC_KEY = 'subcon_custom_descriptions_v1';
+const CUSTOM_DWG_NO_KEY = 'custom_drawing_numbers_v1';
+const CUSTOM_DWG_NAME_KEY = 'custom_drawing_names_v1';
 
-function loadCustomDescriptionsLocal(): string[] {
+function loadCustomListByKey(storageKey: string): string[] {
   try {
-    const raw = localStorage.getItem(SUBCON_CUSTOM_DESC_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter(x => typeof x === 'string' && x.trim()) : [];
   } catch { return []; }
 }
 
-function addCustomDescriptionLocal(desc: string): string[] {
-  const trimmed = (desc || '').trim();
-  if (!trimmed) return loadCustomDescriptionsLocal();
-  const list = loadCustomDescriptionsLocal();
+function addCustomListByKey(storageKey: string, val: string): string[] {
+  const trimmed = (val || '').trim();
+  if (!trimmed) return loadCustomListByKey(storageKey);
+  const list = loadCustomListByKey(storageKey);
   if (!list.some(x => cleanText(x) === cleanText(trimmed))) {
     list.push(trimmed);
     try {
-      localStorage.setItem(SUBCON_CUSTOM_DESC_KEY, JSON.stringify(list));
+      localStorage.setItem(storageKey, JSON.stringify(list));
     } catch {}
   }
   return list;
+}
+
+function loadCustomDescriptionsLocal(): string[] {
+  return loadCustomListByKey(SUBCON_CUSTOM_DESC_KEY);
+}
+
+function addCustomDescriptionLocal(desc: string): string[] {
+  return addCustomListByKey(SUBCON_CUSTOM_DESC_KEY, desc);
 }
 
 function cleanProjectString(raw: any): string {
@@ -467,7 +489,7 @@ function getProjectNormKey(s: string): string {
 }
 
 // Kabiro hanya bisa MEMUAT (load) file, tidak bisa menyimpan (save/upload)
-async function loadMasterFile(key: 'jobcard' | 'im4' | 'realisasi'): Promise<XLSX.WorkBook | null> {
+async function loadMasterFile(key: 'jobcard' | 'im4' | 'realisasi' | 'timeoff'): Promise<XLSX.WorkBook | null> {
   try {
     const { data, error } = await supabase.storage.from('master-files').download(`${key}.xlsx`);
     if (error || !data) return null;
@@ -499,7 +521,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   // State Navigasi
   const [selectedDept, setSelectedDept] = useState<Department | null>(null);
   const [selectedFormBiro, setSelectedFormBiro] = useState<SelectedFormPage | null>(null);
-  const [formPageMode, setFormPageMode] = useState<'members' | 'form'>('members');
+  const [formPageMode, setFormPageMode] = useState<'members' | 'form' | 'absensi'>('members');
   const [searchQuery, setSearchQuery] = useState('');
   const [showKpi, setShowKpi] = useState(false);
   
@@ -509,10 +531,12 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const [subconPageMode, setSubconPageMode] = useState<'members' | 'form' | 'release'>('members');
   const [subconSearch, setSubconSearch] = useState('');
   
-  // State Data Master (Excel)
+  // State Data Master (Excel & Time Off)
   const [jobcardWorkbook, setJobcardWorkbook] = useState<XLSX.WorkBook | null>(null);
   const [im4Workbook, setIm4Workbook] = useState<XLSX.WorkBook | null>(null);
   const [realisasiWorkbook, setRealisasiWorkbook] = useState<XLSX.WorkBook | null>(null);
+  const [timeOffWorkbook, setTimeOffWorkbook] = useState<XLSX.WorkBook | null>(null);
+  const [sisaCuti, setSisaCuti] = useState<SisaCutiData | null>(null);
   
   // State Tasks & UI
   const [manualTasks, setManualTasks] = useState<{ [biroKey: string]: TaskItem[] }>({});
@@ -524,18 +548,21 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const [editFormData, setEditFormData] = useState({
     project: '',
     taskName: '',
+    drawingNumber: '',
+    drawingName: '',
     startDate: '',
     endDate: '',
     jo: '',
     kodeJc: '',
     rev: '0',
     release: '',
+    type: 'Drawing',
   });
   
   // State Form
   const [formData, setFormData] = useState({
-    nama: '', kodeProyek: '', taskName: '', startDate: '', endDate: '',
-    pic: '', jo: '', rev: '0', realJo: '', release: '',
+    nama: '', kodeProyek: '', taskName: '', drawingNumber: '', drawingName: '', startDate: '', endDate: '',
+    pic: '', jo: '', rev: '0', realJo: '', release: '', type: 'Drawing',
   });
   
   // State Release & Drawing
@@ -546,11 +573,20 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const [isFetchingDrawing, setIsFetchingDrawing] = useState<boolean>(false);
   const [isSubmittingTask, setIsSubmittingTask] = useState<boolean>(false);
   const [customDescriptions, setCustomDescriptions] = useState<string[]>(() => loadCustomDescriptionsLocal());
+  const [customDrawingNumbers, setCustomDrawingNumbers] = useState<string[]>(() => loadCustomListByKey(CUSTOM_DWG_NO_KEY));
+  const [customDrawingNames, setCustomDrawingNames] = useState<string[]>(() => loadCustomListByKey(CUSTOM_DWG_NAME_KEY));
 
   // Load All Job Cards from Supabase (+ sinkronisasi riwayat Work Order Subkon di localStorage)
   const loadAllJobCards = useCallback(async () => {
     try {
-      const { data, error } = await supabase.from('job_cards').select('*').order('created_at', { ascending: true });
+      const data: any[] = [];
+      let error: any = null;
+      for (let from = 0; ; from += 1000) {
+        const res = await supabase.from('job_cards').select('*').order('created_at', { ascending: true }).range(from, from + 999);
+        if (res.error) { error = res.error; break; }
+        data.push(...(res.data || []));
+        if (!res.data || res.data.length < 1000) break;
+      }
       const grouped: { [biroKey: string]: TaskItem[] } = {};
       const seenIds = new Set<string>();
       const localHistory = loadSubconHistoryLocal();
@@ -566,6 +602,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
             id: row.id, biroName: row.biro_name || '', project: row.project || '', taskName: row.task_name || '',
             startDate: row.start_date || '', endDate: row.end_date || '', pic: row.pic || '', jo: row.jo || '',
             kodeJc: row.kode_jc || '', rev: persistedRev, release: persistedRelease, realJo: row.real_jc || row.realJo || '',
+            type: row.type || getLocalType(row.id, 'Drawing'),
           };
           grouped[biroKey].push(item);
           seenIds.add(String(row.id));
@@ -597,22 +634,27 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
         let im4Url = '';
         let realisasiUrl = '';
 
-        Object.entries(excelGlobUrls).forEach(([path, url]) => {
+        const allGlobUrls = { ...excelGlobUrls, ...parentExcelGlobUrls };
+        Object.entries(allGlobUrls).forEach(([path, url]) => {
           const pLower = path.toLowerCase();
           if (pLower.includes('jobcard') && !pLower.includes('realisasi')) jcUrl = url;
           else if (pLower.includes('im4') || pLower.includes('drawing') || pLower.includes('akses')) im4Url = url;
           else if (pLower.includes('realisasi')) realisasiUrl = url;
         });
 
-        const [wbJc, wbIm4, wbRealisasi] = await Promise.all([
+        const [wbJc, wbIm4, wbRealisasi, wbTimeOff, scData] = await Promise.all([
           loadMasterFile('jobcard').then(wb => wb || fetchSafeWorkbook([jcUrl, '/JOBCARD_DESAIN.xlsx', './JOBCARD_DESAIN.xlsx'])),
           loadMasterFile('im4').then(wb => wb || fetchSafeWorkbook([im4Url, '/AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx', './AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx'])),
           loadMasterFile('realisasi').then(wb => wb || fetchSafeWorkbook([realisasiUrl, '/Realisasi JO.xlsx', './Realisasi JO.xlsx'])),
+          loadMasterFile('timeoff').then(wb => wb || fetchSafeWorkbook([timeOffUrl, '/TIME_OFF_DIVISI_DESAIN.xlsx', './TIME_OFF_DIVISI_DESAIN.xlsx'])),
+          fetchSisaCuti(),
         ]);
 
         if (wbJc) setJobcardWorkbook(wbJc);
         if (wbIm4) setIm4Workbook(wbIm4);
         if (wbRealisasi) setRealisasiWorkbook(wbRealisasi);
+        if (wbTimeOff) setTimeOffWorkbook(wbTimeOff);
+        if (scData) setSisaCuti(scData);
       } catch {}
     }
     initMasterFiles();
@@ -700,6 +742,47 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     } catch { return []; }
   }, [im4Workbook]);
 
+  // Deteksi Biro dan Departemen milik Kabiro yang sedang login
+  const detectedKabiroInfo = useMemo(() => {
+    if (!user) return null;
+    const cleanUserNip = String(user.nip || '').trim().replace(/\s+/g, '');
+    const cleanUserNama = cleanText(user.nama || '');
+
+    // Cari dari data IM4 yang ter-parse
+    const found = allParsedFromExcel.find(p => {
+      const pNip = String(p.nip || '').trim().replace(/\s+/g, '');
+      const pNama = cleanText(p.nama || '');
+      return (cleanUserNip && pNip === cleanUserNip) || (pNama && cleanUserNama && (pNama === cleanUserNama || pNama.includes(cleanUserNama) || cleanUserNama.includes(pNama)));
+    });
+
+    if (found && found.biro) {
+      const deptMatch = (departmentsData || []).find(d => {
+        return isBiroMatch(d.name, found.dept || '') || d.biros.some(b => isBiroMatch(b.name, found.biro));
+      });
+      const biroMatch = deptMatch?.biros.find(b => isBiroMatch(b.name, found.biro));
+      return {
+        dept: deptMatch || null,
+        deptName: deptMatch?.name || found.dept || 'Departemen Perencanaan Desain',
+        biroName: biroMatch?.name || found.biro,
+        jabatan: found.jabatan || 'Kepala Biro',
+      };
+    }
+
+    // Fallback spesifik jika NIP Dian Nuur Arina
+    if (cleanUserNip === '105204676' || cleanUserNama.includes('diannuur')) {
+      const deptMatch = (departmentsData || []).find(d => d.name.toLowerCase().includes('perencanaan'));
+      const biroMatch = deptMatch?.biros.find(b => b.name.toLowerCase().includes('logistik'));
+      return {
+        dept: deptMatch || null,
+        deptName: deptMatch?.name || 'Departemen Perencanaan Desain',
+        biroName: biroMatch?.name || 'Biro Dukungan Logistik Terpadu',
+        jabatan: 'Kepala Biro Dukungan Logistik Terpadu',
+      };
+    }
+
+    return null;
+  }, [user, allParsedFromExcel]);
+
   const dynamicOutsourcingList = useMemo(() => {
     return allParsedFromExcel.filter(p => p.status.toLowerCase().includes('outsourcing'));
   }, [allParsedFromExcel]);
@@ -721,8 +804,36 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   }, [getSubconMembersForBiro]);
 
   const getBiroMembers = useCallback((biroName: string) => {
-    return allParsedFromExcel.filter(p => isBiroMatch(p.biro, biroName) && !p.status.toLowerCase().includes('outsourcing'));
-  }, [allParsedFromExcel]);
+    const list = allParsedFromExcel.filter(p =>
+      isBiroMatch(p.biro, biroName) &&
+      !p.status.toLowerCase().includes('outsourcing') &&
+      !isPimpinanDivDept(p.jabatan)
+    );
+    if (list.length === 0 && user && user.nama && isBiroMatch(detectedKabiroInfo?.biroName || '', biroName)) {
+      return [{
+        nama: user.nama,
+        nip: user.nip || '',
+        status: 'PKWTT',
+        jabatan: detectedKabiroInfo?.jabatan || 'Kepala Biro',
+        biro: biroName,
+        dept: detectedKabiroInfo?.deptName || '',
+      }];
+    }
+    return list;
+  }, [allParsedFromExcel, user, detectedKabiroInfo]);
+
+  const allDeptMembers = useMemo(() => {
+    if (!selectedDept) return [];
+    const kadeps = getKadepForDept(allParsedFromExcel, selectedDept.name);
+    const biroMembers = selectedDept.biros.flatMap(biro => getBiroMembers(biro.name));
+    const seen = new Set<string>();
+    return [...kadeps, ...biroMembers].filter(p => {
+      const id = p.nip || p.nama;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }, [selectedDept, allParsedFromExcel, getBiroMembers]);
 
   const toggleAccordion = (cardKey: string) => {
     setExpandedCards(prev => ({ ...prev, [cardKey]: !prev[cardKey] }));
@@ -730,17 +841,22 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
 
   // Handler untuk membuka modal edit
   const handleOpenEdit = (task: TaskItem) => {
+    const parts = splitTaskToDrawingParts(task.taskName || '');
     setEditingTask(task);
     setEditFormData({
       project: task.project || '',
       taskName: task.taskName || '',
+      drawingNumber: parts.drawingNumber,
+      drawingName: parts.drawingName,
       startDate: task.startDate || '',
       endDate: task.endDate || '',
       jo: task.jo || '',
       kodeJc: task.kodeJc || '',
       rev: task.rev || '0',
       release: task.release || '',
+      type: task.type || getLocalType(task.id, 'Drawing'),
     });
+    if (task.project) fetchDrawingControlForProject(task.project);
   };
 
   // Handler untuk menyimpan perubahan edit
@@ -748,19 +864,24 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     e.preventDefault();
     if (!editingTask) return;
 
+    const combinedTaskName = (editFormData.taskName && editFormData.taskName.trim())
+      ? editFormData.taskName.trim()
+      : (combineDrawingParts(editFormData.drawingNumber, editFormData.drawingName) || '-');
     const revVal = (editFormData.rev && editFormData.rev.trim() !== '') ? editFormData.rev.trim() : '0';
     const releaseVal = editFormData.release ? editFormData.release.trim() : '';
+    const typeVal = editFormData.type || 'Drawing';
 
     const updatePayload: any = {
       project: editFormData.project,
       project_code: editFormData.project,
-      task_name: editFormData.taskName,
+      task_name: combinedTaskName,
       start_date: editFormData.startDate,
       end_date: editFormData.endDate,
       jo: editFormData.jo,
       kode_jc: editFormData.kodeJc,
       rev: revVal,
       release: releaseVal,
+      type: typeVal,
     };
 
     let { error } = await supabase
@@ -768,7 +889,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       .update(updatePayload)
       .eq('id', editingTask.id);
 
-    if (error && (error.message?.includes('rev') || error.message?.includes('release') || (error as any).details?.includes('rev') || (error as any).details?.includes('release'))) {
+    if (error && (error.message?.includes('rev') || error.message?.includes('release') || error.message?.includes('type') || (error as any).details?.includes('rev') || (error as any).details?.includes('release') || (error as any).details?.includes('type'))) {
+      delete updatePayload.type;
       delete updatePayload.rev;
       delete updatePayload.release;
       const retry = await supabase.from('job_cards').update(updatePayload).eq('id', editingTask.id);
@@ -781,17 +903,19 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     }
 
     saveLocalRelease(editingTask.id, releaseVal);
+    saveLocalType(editingTask.id, typeVal);
 
     const updatedItem: TaskItem = {
       ...editingTask,
       project: editFormData.project,
-      taskName: editFormData.taskName,
+      taskName: combinedTaskName,
       startDate: editFormData.startDate,
       endDate: editFormData.endDate,
       jo: editFormData.jo,
       kodeJc: editFormData.kodeJc,
       rev: revVal,
       release: releaseVal,
+      type: typeVal,
     };
     if (accessMode === 'subkon' || SUBCON_WO_PREFIX_RE.test(String(updatedItem.kodeJc || '').trim())) {
       upsertSubconHistoryItem(updatedItem);
@@ -838,59 +962,149 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     }
   };
 
-  // Fetch Drawing Control
+  // Fetch Drawing Control (langsung masuk ke file proyek terpilih dan mencari tab Drawing Control / DRAWING CONTROL / drawin control)
   const fetchDrawingControlForProject = useCallback(async (projectCode: string) => {
     const cleanProj = cleanText(projectCode); if (!cleanProj) return;
     setIsFetchingDrawing(true);
     try {
-      const url = `${GAS_DRAWING_API_URL}?project=${encodeURIComponent(projectCode.trim())}`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-          const rowsList: DrawingControlRow[] = json.data.map((item: any) => ({
-            noDwg: String(item.noDwg || '').trim(), drawingName: String(item.drawingName || '').trim(),
-            fullDeskripsi: String(item.deskripsi || item.fullDeskripsi || `${item.noDwg || ''}-${item.drawingName || ''}`).trim(),
-            rev: String(item.rev || '0').trim(), finishDate: String(item.finishDate || '').trim(),
-          }));
-          setDrawingControlMap(prev => ({ ...prev, [cleanProj]: rowsList }));
-          setActiveDrawingSheetTitle(json.fileName || `Drawing Control ${projectCode}`);
-          setIsFetchingDrawing(false); return;
-        }
+      const rows = await fetchDrawingControlRowsForProject(projectCode);
+      if (rows.length > 0) {
+        setDrawingControlMap(prev => ({ ...prev, [cleanProj]: rows }));
+        const match = findMatchingDriveSheet(projectCode);
+        setActiveDrawingSheetTitle(match?.title || `Drawing Control ${projectCode}`);
       }
-    } catch (err) { console.warn('Gagal koneksi ke Google Apps Script, mencoba fallback...', err); }
-
-    const match = GOOGLE_DRIVE_SHEETS.find(s => cleanText(s.projectKey) === cleanProj || cleanProj.includes(cleanText(s.projectKey)) || cleanText(s.title).includes(cleanProj));
-    if (match) {
-      try {
-        const csvUrl = `https://docs.google.com/spreadsheets/d/${match.id}/gviz/tq?tqx=out:csv&sheet=Drawing%20Control%20(2)`;
-        const res = await fetch(csvUrl);
-        if (res.ok) {
-          const csvText = await res.text();
-          const wb = XLSX.read(csvText, { type: 'string' });
-          const sheet = wb.Sheets[wb.SheetNames[0]];
-          const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
-          const rowsList: DrawingControlRow[] = [];
-          for (let r = 1; r < rawRows.length; r++) {
-            const row = rawRows[r]; if (!row) continue;
-            const noDwg = String(row[0] || '').trim(); const dwgName = String(row[1] || '').trim();
-            const rev = String(row[14] || '0').trim(); const finishRaw = String(row[15] || '').trim();
-            if (!noDwg && !dwgName) continue;
-            rowsList.push({ noDwg, drawingName: dwgName, fullDeskripsi: (noDwg && dwgName) ? `${noDwg}-${dwgName}` : (dwgName || noDwg), rev, finishDate: finishRaw });
-          }
-          if (rowsList.length > 0) { setDrawingControlMap(prev => ({ ...prev, [cleanProj]: rowsList })); setActiveDrawingSheetTitle(match.title); }
-        }
-      } catch {}
+    } finally {
+      setIsFetchingDrawing(false);
     }
-    setIsFetchingDrawing(false);
   }, []);
 
   const handleProjectChange = (newProject: string) => {
-    setFormData(prev => ({ ...prev, kodeProyek: newProject, taskName: '', release: '' }));
+    setFormData(prev => ({
+      ...prev,
+      kodeProyek: newProject,
+      taskName: '',
+      drawingNumber: '',
+      drawingName: '',
+      rev: '0',
+      startDate: '',
+      endDate: '',
+      ...(accessMode === 'organik' ? { jo: '' } : {}),
+      release: '',
+    }));
     fetchDrawingControlForProject(newProject);
   };
 
+  const handleDrawingNumberChange = (selectedNoDwg: string) => {
+    const cleanProj = cleanText(formData.kodeProyek || '');
+    const rowsForThisProj = drawingControlMap[cleanProj] || [];
+    let nextName = formData.drawingName;
+    let autoRelease = '';
+    let autoRev = formData.rev || '0';
+    let autoStart = formData.startDate;
+    let autoEnd = formData.endDate;
+    let autoJo = formData.jo;
+    const cNo = cleanText(selectedNoDwg);
+    if (cNo && rowsForThisProj.length > 0) {
+      const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
+      if (matchingRows.length > 0) {
+        // Ambil revisi dari kolom rev pada Drawing Control
+        const currentFormRev = String(formData.rev || '0').trim();
+        const matchWithRev = matchingRows.find(r => String(r.rev || '0').trim() === currentFormRev);
+        const matchAny = matchWithRev || matchingRows[matchingRows.length - 1];
+        if (matchAny) {
+          if (matchAny.drawingName) nextName = matchAny.drawingName;
+          if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
+          if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
+          const plan = findDrawingPlanInfo(rowsForThisProj, selectedNoDwg, nextName, autoRev);
+          if (plan.planStart) autoStart = plan.planStart;
+          if (plan.planFinish) autoEnd = plan.planFinish;
+          if (accessMode === 'organik' && plan.jo) autoJo = plan.jo;
+          if (plan.rev) autoRev = plan.rev;
+        }
+      }
+    } else if (selectedNoDwg && (!nextName || !cNo)) {
+      const parts = splitTaskToDrawingParts(selectedNoDwg);
+      if (parts.drawingNumber && parts.drawingName) {
+        selectedNoDwg = parts.drawingNumber;
+        nextName = parts.drawingName;
+      }
+    }
+    // Jika ada Plan Start dan Plan JO, hitung Plan Finish otomatis (1 hari = 8 jam kerja)
+    const effectiveStart = autoStart || formData.startDate;
+    if (effectiveStart && autoJo) {
+      const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
+      if (calcFinish) autoEnd = calcFinish;
+    }
+    const combined = combineDrawingParts(selectedNoDwg, nextName);
+    setFormData(prev => ({
+      ...prev,
+      drawingNumber: selectedNoDwg,
+      drawingName: nextName,
+      taskName: combined,
+      startDate: autoStart,
+      endDate: autoEnd,
+      jo: autoJo,
+      release: autoRelease || prev.release,
+      rev: autoRev,
+    }));
+  };
+
+  const handleDrawingNameChange = (selectedName: string) => {
+    const cleanProj = cleanText(formData.kodeProyek || '');
+    const rowsForThisProj = drawingControlMap[cleanProj] || [];
+    let nextNo = formData.drawingNumber;
+    let autoRelease = '';
+    let autoRev = formData.rev || '0';
+    let autoStart = formData.startDate;
+    let autoEnd = formData.endDate;
+    let autoJo = formData.jo;
+    const cName = cleanText(selectedName);
+    if (cName && rowsForThisProj.length > 0) {
+      const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
+      if (matchingRows.length > 0) {
+        const currentFormRev = String(formData.rev || '0').trim();
+        const matchWithRev = matchingRows.find(r => String(r.rev || '0').trim() === currentFormRev);
+        const matchAny = matchWithRev || matchingRows[matchingRows.length - 1];
+        if (matchAny) {
+          if (matchAny.noDwg) nextNo = matchAny.noDwg;
+          if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
+          if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
+          const plan = findDrawingPlanInfo(rowsForThisProj, nextNo, selectedName, autoRev);
+          if (plan.planStart) autoStart = plan.planStart;
+          if (plan.planFinish) autoEnd = plan.planFinish;
+          if (accessMode === 'organik' && plan.jo) autoJo = plan.jo;
+          if (plan.rev) autoRev = plan.rev;
+        }
+      }
+    } else if (selectedName && !nextNo) {
+      const parts = splitTaskToDrawingParts(selectedName);
+      if (parts.drawingNumber && parts.drawingName) {
+        nextNo = parts.drawingNumber;
+        selectedName = parts.drawingName;
+      }
+    }
+    // Jika ada Plan Start dan Plan JO, hitung Plan Finish otomatis (1 hari = 8 jam kerja)
+    const effectiveStart = autoStart || formData.startDate;
+    if (effectiveStart && autoJo) {
+      const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
+      if (calcFinish) autoEnd = calcFinish;
+    }
+    const combined = combineDrawingParts(nextNo, selectedName);
+    setFormData(prev => ({
+      ...prev,
+      drawingNumber: nextNo,
+      drawingName: selectedName,
+      taskName: combined,
+      startDate: autoStart,
+      endDate: autoEnd,
+      jo: autoJo,
+      release: autoRelease || prev.release,
+      rev: autoRev,
+    }));
+  };
+
   const handleDeskripsiChange = (selectedDesc: string) => {
+    const parts = splitTaskToDrawingParts(selectedDesc);
     const cleanProj = cleanText(formData.kodeProyek || '');
     const rowsForThisProj = drawingControlMap[cleanProj] || [];
     let autoRelease = ''; let autoRev = formData.rev || '0';
@@ -907,7 +1121,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       if (exactMatch && exactMatch.finishDate) { autoRelease = parseToStandardDate(exactMatch.finishDate); if (exactMatch.rev) autoRev = exactMatch.rev; }
       else { autoRelease = ''; }
     }
-    setFormData(prev => ({ ...prev, taskName: selectedDesc, release: autoRelease, rev: autoRev }));
+    setFormData(prev => ({
+      ...prev,
+      taskName: selectedDesc,
+      drawingNumber: parts.drawingNumber || prev.drawingNumber,
+      drawingName: parts.drawingName || selectedDesc,
+      release: autoRelease,
+      rev: autoRev,
+    }));
   };
 
   const handleQuickSaveRelease = async (taskId: string, newVal: string) => {
@@ -923,43 +1144,38 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   };
 
   const handleSyncReleaseFromDrive = async (task: TaskItem) => {
-    const cleanProj = cleanText(task.project);
-    let rows = drawingControlMap[cleanProj];
-    if (!rows || rows.length === 0) {
-      try {
-        const url = `${GAS_DRAWING_API_URL}?project=${encodeURIComponent(task.project.trim())}`;
-        const res = await fetch(url);
-        if (res.ok) {
-          const json = await res.json();
-          if (json.success && Array.isArray(json.data)) {
-            rows = json.data.map((item: any) => ({
-              noDwg: String(item.noDwg || '').trim(), drawingName: String(item.drawingName || '').trim(),
-              fullDeskripsi: String(item.deskripsi || item.fullDeskripsi || `${item.noDwg || ''}-${item.drawingName || ''}`).trim(),
-              rev: String(item.rev || '0').trim(), finishDate: String(item.finishDate || '').trim(),
-            }));
-            setDrawingControlMap(prev => ({ ...prev, [cleanProj]: rows }));
-          }
+    const effProj = resolveDrawingProject(task.project, task.taskName);
+    const projectsToTry = (!isCorpProject(effProj) && effProj) ? [effProj] : ALL_DRIVE_PROJECT_KEYS;
+    const cleanTarget = cleanText(task.taskName);
+    const currentTaskRev = String(task.rev || '0').trim();
+
+    for (const proj of projectsToTry) {
+      const cleanProj = cleanText(proj);
+      let rows = drawingControlMap[cleanProj];
+      if (!rows || rows.length === 0) {
+        rows = await fetchDrawingControlRowsForProject(proj);
+        if (rows.length > 0) {
+          const fetched = rows;
+          setDrawingControlMap(prev => ({ ...prev, [cleanProj]: fetched }));
         }
-      } catch (err) { console.error(err); }
-    }
-    if (rows && rows.length > 0) {
-      const cleanTarget = cleanText(task.taskName);
-      const currentTaskRev = String(task.rev || '0').trim();
-      const exactMatch = rows.find(r => {
-        const cFull = cleanText(r.fullDeskripsi); const cDwg = cleanText(r.noDwg); const cName = cleanText(r.drawingName);
-        const rowRev = String(r.rev || '0').trim();
-        const isRevMatch = rowRev === currentTaskRev;
-        const isNameMatch = cleanTarget.includes(cDwg) || cleanTarget.includes(cName) || cFull.includes(cleanTarget) || cleanTarget.includes(cFull);
-        return isNameMatch && isRevMatch;
-      });
-      if (exactMatch && exactMatch.finishDate) {
-        const standardDate = parseToStandardDate(exactMatch.finishDate);
-        await handleQuickSaveRelease(task.id, standardDate);
-        alert(`Berhasil sinkronisasi dari Google Drive: ${formatDisplayDate(standardDate)}`);
-        return;
+      }
+      if (rows && rows.length > 0) {
+        const exactMatch = rows.find(r => {
+          const cFull = cleanText(r.fullDeskripsi); const cDwg = cleanText(r.noDwg); const cName = cleanText(r.drawingName);
+          const rowRev = String(r.rev || '0').trim();
+          const isRevMatch = rowRev === currentTaskRev;
+          const isNameMatch = (cDwg && cleanTarget.includes(cDwg)) || (cName && cleanTarget.includes(cName)) || (cFull && (cFull.includes(cleanTarget) || cleanTarget.includes(cFull)));
+          return isNameMatch && isRevMatch && parseToStandardDate(r.finishDate);
+        });
+        if (exactMatch && exactMatch.finishDate) {
+          const standardDate = parseToStandardDate(exactMatch.finishDate);
+          await handleQuickSaveRelease(task.id, standardDate);
+          alert(`Berhasil sinkronisasi dari Google Drive (${proj}): ${formatDisplayDate(standardDate)}`);
+          return;
+        }
       }
     }
-    alert(`Tidak ditemukan data FINISH DATE di Google Drive untuk gambar "${task.taskName}" dengan Rev ${task.rev}.`);
+    alert(`Tidak ditemukan data FINISH DATE di Google Drive (${!isCorpProject(effProj) ? effProj : 'semua proyek Drawing Control'}) untuk gambar "${task.taskName}" dengan Rev ${task.rev}.`);
   };
 
   const handleSubmitForm = async (e: React.FormEvent) => {
@@ -981,6 +1197,15 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       const resolvedJo = accessMode === 'subkon'
         ? (formData.jo || generateAutoSubconJo(activeBiro, formData.nama, getSubconMembersForBiro(activeBiro), currentList))
         : formData.jo;
+      const combinedTaskName = (formData.taskName && formData.taskName.trim())
+        ? formData.taskName.trim()
+        : (combineDrawingParts(formData.drawingNumber, formData.drawingName) || '-');
+      if (formData.drawingNumber.trim()) {
+        setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, formData.drawingNumber.trim()));
+      }
+      if (formData.drawingName.trim()) {
+        setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, formData.drawingName.trim()));
+      }
       if (accessMode === 'subkon') {
         const prefix = getBiroPrefix(activeBiro);
         const existingNums = currentList
@@ -991,42 +1216,44 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
           .filter(n => !isNaN(n) && n > 0);
         const nextWoNum = existingNums.length > 0 ? Math.max(...existingNums) + 1 : 1;
         autoKode = `${prefix}${nextWoNum}`;
-        if (formData.taskName?.trim()) {
-          setCustomDescriptions(addCustomDescriptionLocal(formData.taskName.trim()));
+        if (combinedTaskName.trim()) {
+          setCustomDescriptions(addCustomDescriptionLocal(combinedTaskName.trim()));
         }
       }
       const revVal = (formData.rev && formData.rev.trim() !== '') ? formData.rev.trim() : '0';
       const releaseVal = formData.release ? formData.release.trim() : '';
+      const typeVal = formData.type || 'Drawing';
       const insertPayload: any = {
         biro_id: validBiroId, biro_name: activeBiro, personil_name: formData.nama, project_code: formData.kodeProyek,
-        project: formData.kodeProyek, task_name: formData.taskName, start_date: formData.startDate, end_date: formData.endDate,
+        project: formData.kodeProyek, task_name: combinedTaskName, start_date: formData.startDate, end_date: formData.endDate,
         pic: formData.nama, jo: resolvedJo, kode_jc: autoKode, status: accessMode === 'subkon' ? 'approved' : 'pending',
-        rev: revVal, release: releaseVal,
+        rev: revVal, release: releaseVal, type: typeVal,
       };
       let insertedRow: any = null;
       const { data: resData, error } = await supabase.from('job_cards').insert(insertPayload).select().single();
       if (error) {
-        delete insertPayload.rev; delete insertPayload.release;
+        delete insertPayload.type; delete insertPayload.rev; delete insertPayload.release;
         const { data: retryData, error: retryError } = await supabase.from('job_cards').insert(insertPayload).select().single();
         if (retryError) { alert('Gagal simpan: ' + retryError.message); return; }
         insertedRow = retryData;
       } else { insertedRow = resData; }
+      saveLocalType(insertedRow.id, typeVal);
       
       const newTask: TaskItem = {
-        id: insertedRow.id, biroName: activeBiro, project: formData.kodeProyek, taskName: formData.taskName,
+        id: insertedRow.id, biroName: activeBiro, project: formData.kodeProyek, taskName: combinedTaskName,
         startDate: formData.startDate, endDate: formData.endDate, pic: formData.nama, jo: resolvedJo,
-        kodeJc: autoKode, rev: revVal, release: releaseVal,
+        kodeJc: autoKode, rev: revVal, release: releaseVal, type: typeVal,
       };
       if (accessMode === 'subkon') {
         upsertSubconHistoryItem(newTask);
       }
       setManualTasks({ ...manualTasks, [biroKey]: [...currentList, newTask] });
       setExpandedCards(prev => ({ ...prev, [formData.nama]: true }));
-      setFormData({ nama: '', kodeProyek: '', taskName: '', startDate: '', endDate: '', pic: '', jo: '', rev: '0', realJo: '', release: '' });
+      setFormData({ nama: '', kodeProyek: '', taskName: '', drawingNumber: '', drawingName: '', startDate: '', endDate: '', pic: '', jo: '', rev: '0', realJo: '', release: '', type: 'Drawing' });
       if (accessMode === 'subkon') {
         alert(`Tugas tersimpan! Work Order "${autoKode}" (Nomor JO: ${resolvedJo}) langsung terbit dan tersimpan di History.`);
       } else {
-        alert('Tugas tersimpan! Menunggu approval dari Planner (Rendal).');
+        alert('Tugas berhasil disimpan!');
       }
       await loadAllJobCards();
     } catch {
@@ -1050,6 +1277,20 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     loadAllJobCards();
   };
 
+  // Helper untuk memeriksa apakah suatu biro adalah milik Kabiro yang sedang login
+  const isMyBiro = useCallback((biroName: string) => {
+    if (!detectedKabiroInfo) return true; // jika bukan kabiro terdeteksi, default allow
+    return isBiroMatch(biroName, detectedKabiroInfo.biroName);
+  }, [detectedKabiroInfo]);
+
+  // Helper untuk memeriksa apakah suatu departemen adalah milik Kabiro yang sedang login
+  const isMyDept = useCallback((deptName: string) => {
+    if (!detectedKabiroInfo) return true;
+    if (detectedKabiroInfo.dept && detectedKabiroInfo.dept.name === deptName) return true;
+    return isBiroMatch(deptName, detectedKabiroInfo.deptName);
+  }, [detectedKabiroInfo]);
+
+  // Semua departemen tetap ditampilkan
   const filteredDepartments = (departmentsData || []).filter(dept => dept.name.toLowerCase().includes(searchQuery.toLowerCase()));
   const filteredSubconDepartments = (departmentsData || []).filter(dept => dept.name.toLowerCase().includes(subconSearch.toLowerCase()));
   
@@ -1061,11 +1302,38 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const currentActiveBiroKey = useMemo(() => cleanText(currentActiveBiroName), [currentActiveBiroName]);
   const currentActiveBiroTasks = useMemo(() => manualTasks[currentActiveBiroKey] || [], [manualTasks, currentActiveBiroKey]);
   
-  const currentBiroMembers = selectedFormBiro ? getBiroMembers(selectedFormBiro.biroName) : [];
+  // Memastikan data Kadep muncul saat diklik
+  const currentBiroMembers = useMemo(() => {
+    if (!selectedFormBiro) return [];
+    if (selectedFormBiro.biroName.startsWith('Kepala ')) {
+      return getKadepForDept(allParsedFromExcel, selectedFormBiro.deptName);
+    }
+    return getBiroMembers(selectedFormBiro.biroName);
+  }, [selectedFormBiro, allParsedFromExcel, getBiroMembers]);
+  const [customSubconNames, setCustomSubconNames] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('custom_subcon_members_v1') || '[]');
+    } catch { return []; }
+  });
+
   const activeSubconMembers = useMemo(() => {
     if (!subconSelectedBiro) return [];
-    return getSubconMembersForBiro(subconSelectedBiro);
-  }, [subconSelectedBiro, getSubconMembersForBiro]);
+    const members = [...getSubconMembersForBiro(subconSelectedBiro)];
+    customSubconNames.forEach(name => {
+      const cleanN = cleanText(name);
+      if (cleanN && !members.some(m => cleanText(m.nama) === cleanN)) {
+        members.push({
+          nama: name,
+          nip: '-',
+          status: 'Outsourcing',
+          jabatan: 'Drafter IV',
+          biro: subconSelectedBiro,
+          dept: subconSelectedDept?.name || '',
+        });
+      }
+    });
+    return members;
+  }, [subconSelectedBiro, getSubconMembersForBiro, customSubconNames, subconSelectedDept]);
 
   const subconWorkOrders = useMemo(() => {
     if (!subconSelectedBiro) return [];
@@ -1085,47 +1353,10 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     );
   }, [currentActiveBiroTasks, currentBiroMembers, selectedFormBiro]);
 
+  // Pilihan Kode Proyek di Form: hanya menampilkan kode di dalam kurung dari file Drawing Control di Google Drive
   const projectOptions = useMemo((): string[] => {
-    const projectMap = new Map<string, string>();
-    GOOGLE_DRIVE_SHEETS.forEach(s => {
-      const cleaned = cleanProjectString(s.projectKey);
-      const normKey = getProjectNormKey(cleaned);
-      if (cleaned && normKey && !projectMap.has(normKey)) projectMap.set(normKey, cleaned);
-    });
-    if (jobcardWorkbook) {
-      try {
-        jobcardWorkbook.SheetNames.forEach(sheetName => {
-          const sheet = jobcardWorkbook.Sheets[sheetName]; if (!sheet) return;
-          const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
-          let projCol = 2;
-          for (let r = 0; r < Math.min(5, rows.length); r++) {
-            const rowVals = (rows[r] || []).map(v => String(v).trim().toLowerCase());
-            const foundIdx = rowVals.findIndex(v => v.includes('proyek') || v.includes('project'));
-            if (foundIdx !== -1) { projCol = foundIdx; break; }
-          }
-          rows.forEach((row, idx) => {
-            if (idx < 1 || !row) return;
-            const raw = String(row[projCol] || '').trim();
-            if (!raw || raw.toLowerCase() === 'nan' || raw.toLowerCase().includes('kode proyek') || raw.toLowerCase() === 'proyek' || raw.toLowerCase() === 'project') return;
-            const cleaned = cleanProjectString(raw);
-            const normKey = getProjectNormKey(cleaned);
-            if (cleaned && normKey && !projectMap.has(normKey)) projectMap.set(normKey, cleaned);
-          });
-        });
-      } catch {}
-    }
-    Object.values(manualTasks).forEach(tasks => {
-      tasks.forEach(t => {
-        const raw = String(t.project || '').trim();
-        if (raw) {
-          const cleaned = cleanProjectString(raw);
-          const normKey = getProjectNormKey(cleaned);
-          if (cleaned && normKey && !projectMap.has(normKey)) projectMap.set(normKey, cleaned);
-        }
-      });
-    });
-    return Array.from(projectMap.values()).sort((a, b) => a.localeCompare(b));
-  }, [jobcardWorkbook, manualTasks]);
+    return getFormDriveProjectOptions();
+  }, []);
 
   const dynamicTaskOptions = useMemo((): string[] => {
     const cleanProj = cleanText(formData.kodeProyek || '');
@@ -1174,6 +1405,78 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     return Array.from(taskMap.values()).sort((a, b) => a.localeCompare(b));
   }, [formData.kodeProyek, drawingControlMap, jobcardWorkbook, customDescriptions, manualTasks]);
 
+  // Pilihan Drawing Number & Drawing Name di Form: diambil dari tab Drawing Control proyek kapal terpilih + tambahan custom jika tidak ditemukan saat dicari
+  const buildDrawingNumberAndNameOptions = useCallback((projectCode: string) => {
+    const cleanProj = cleanText(projectCode || '');
+    const rowsForProj = drawingControlMap[cleanProj] || [];
+    const numMap = new Map<string, SelectOption>();
+    const nameMap = new Map<string, SelectOption>();
+
+    rowsForProj.forEach(r => {
+      const no = (r.noDwg || '').trim();
+      const nm = (r.drawingName || '').trim();
+      if (no) {
+        const k = cleanText(no);
+        if (k && !numMap.has(k)) {
+          numMap.set(k, { value: no, label: no });
+        }
+      }
+      if (nm) {
+        const k = cleanText(nm);
+        if (k && !nameMap.has(k)) {
+          nameMap.set(k, { value: nm, label: nm });
+        }
+      }
+    });
+
+    customDrawingNumbers.forEach(no => {
+      const trimmed = (no || '').trim();
+      const k = cleanText(trimmed);
+      if (trimmed && k && !numMap.has(k)) {
+        numMap.set(k, { value: trimmed, label: trimmed });
+      }
+    });
+
+    customDrawingNames.forEach(nm => {
+      const trimmed = (nm || '').trim();
+      const k = cleanText(trimmed);
+      if (trimmed && k && !nameMap.has(k)) {
+        nameMap.set(k, { value: trimmed, label: trimmed });
+      }
+    });
+
+    return {
+      numberOptions: Array.from(numMap.values()),
+      nameOptions: Array.from(nameMap.values()),
+    };
+  }, [drawingControlMap, customDrawingNumbers, customDrawingNames]);
+
+  const formDrawingOpts = useMemo(
+    () => buildDrawingNumberAndNameOptions(formData.kodeProyek),
+    [buildDrawingNumberAndNameOptions, formData.kodeProyek]
+  );
+  const editDrawingOpts = useMemo(
+    () => buildDrawingNumberAndNameOptions(editFormData.project),
+    [buildDrawingNumberAndNameOptions, editFormData.project]
+  );
+
+  // Ketika nomor drawing nya sudah ada di data Drawing Control, kolom Plan JO, Drawing Name, dan Revisi dibuat tidak bisa diedit
+  const isDrawingNumberExisting = useMemo(() => {
+    if (!formData.drawingNumber || !formData.drawingNumber.trim()) return false;
+    const cNo = cleanText(formData.drawingNumber);
+    const cleanProj = cleanText(formData.kodeProyek || '');
+    const rows = drawingControlMap[cleanProj] || [];
+    return rows.some(r => cleanText(r.noDwg) === cNo);
+  }, [formData.drawingNumber, formData.kodeProyek, drawingControlMap]);
+
+  const isEditDrawingNumberExisting = useMemo(() => {
+    if (!editFormData.drawingNumber || !editFormData.drawingNumber.trim()) return false;
+    const cNo = cleanText(editFormData.drawingNumber);
+    const cleanProj = cleanText(editFormData.project || '');
+    const rows = drawingControlMap[cleanProj] || [];
+    return rows.some(r => cleanText(r.noDwg) === cNo);
+  }, [editFormData.drawingNumber, editFormData.project, drawingControlMap]);
+
   // Halaman Dashboard KPI Individual (dibuka dari tombol di portal Organik)
   if (showKpi) {
     return <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => setShowKpi(false)} />;
@@ -1182,59 +1485,93 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen font-sans">
       {/* Header */}
-      <header className="sticky top-0 z-30 bg-slate-900/90 backdrop-blur border-b border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between">
+      <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 cursor-pointer" onClick={() => { setAccessMode('landing'); setSelectedDept(null); setSelectedFormBiro(null); setSubconSelectedBiro(null); setSubconSelectedDept(null); }}>
-            <div className="p-1.5 bg-blue-600 rounded-lg text-white">
+            <div className="p-1.5 bg-blue-600/15 border border-blue-500/30 rounded-md text-blue-400">
               <Building2 className="w-4 h-4" />
             </div>
             <div className="flex items-center gap-2">
-              <span className="font-bold text-sm text-white">PORTAL KABIRO</span>
+              <span className="font-bold text-sm text-white tracking-tight">DIVISI DESAIN</span>
+              <span className="text-slate-700">|</span>
+              <span className="text-xs font-medium text-slate-300">Kepala Biro</span>
               {accessMode !== 'landing' && (
-                <span className="text-xs px-2 py-0.5 rounded font-mono bg-slate-800 text-slate-300 border border-slate-700">
-                  {accessMode === 'organik' ? 'Organik' : 'Subkon'}
+                <span className="text-[11px] px-2 py-0.5 rounded font-medium bg-slate-800 text-slate-300 border border-slate-700">
+                  {accessMode === 'organik' ? 'Pegawai Organik' : 'Mitra / Subkon'}
                 </span>
               )}
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <span className="hidden md:inline text-xs text-slate-400 mr-1">{user.nama}</span>
             {accessMode !== 'landing' && (
               <button onClick={() => { setAccessMode('landing'); setSelectedDept(null); setSelectedFormBiro(null); setSubconSelectedBiro(null); setSubconSelectedDept(null); }}
-                className="px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700 cursor-pointer">
+                className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition">
                 Ganti Portal
               </button>
             )}
-            <button onClick={onLogout} className="px-3 py-1 text-xs bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 rounded-lg border border-rose-500/30 cursor-pointer">
+            <button onClick={onLogout} className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-rose-600/20 text-slate-300 hover:text-rose-300 rounded-md border border-slate-700 hover:border-rose-500/30 cursor-pointer transition">
               Keluar
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 py-8">
+      <main className="w-full px-6 py-6">
         {/* ================= 1. LANDING PAGE ================= */}
         {accessMode === 'landing' && (
-          <div className="max-w-2xl mx-auto text-center space-y-8 pt-8">
-            <div className="space-y-2">
-              <h1 className="text-2xl sm:text-3xl font-bold text-white">Sistem Penugasan Job Card</h1>
-              <p className="text-slate-400 text-sm">Pilih portal akses kerja Anda</p>
+          <div className="w-full space-y-5 pt-2">
+            <div className="border-b border-slate-800 pb-3 flex items-center justify-between gap-2">
+              <div>
+                <h1 className="text-lg font-bold text-white">Pilih Portal Penugasan</h1>
+                {detectedKabiroInfo && (
+                  <p className="text-xs text-blue-400 font-medium mt-0.5">
+                    {detectedKabiroInfo.biroName} • <span className="text-slate-400">{detectedKabiroInfo.deptName}</span>
+                  </p>
+                )}
+              </div>
+              <span className="text-xs text-slate-400">{user.nama}</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div onClick={() => setAccessMode('organik')}
-                className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl p-6 cursor-pointer text-left transition hover:bg-slate-900/80 group">
-                <div className="p-3 bg-blue-500/10 text-blue-400 rounded-xl w-fit mb-4 group-hover:bg-blue-600 group-hover:text-white transition">
-                  <Briefcase className="w-6 h-6" />
+              <div onClick={() => {
+                setAccessMode('organik');
+                setSelectedDept(null);
+                setSelectedFormBiro(null);
+              }}
+                className="bg-slate-900 border border-slate-800 hover:border-blue-500/70 rounded-xl p-5 cursor-pointer text-left transition group flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                  <div className="p-2.5 bg-blue-500/10 border border-blue-500/20 text-blue-400 rounded-lg">
+                    <Briefcase className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-white">Pegawai Organik</h3>
+                    <p className="text-xs text-slate-400">PKWTT &amp; PKWT</p>
+                    {detectedKabiroInfo && (
+                      <p className="text-[11px] text-blue-400 font-mono mt-1">Otorisasi: {detectedKabiroInfo.biroName}</p>
+                    )}
+                  </div>
                 </div>
-                <h3 className="text-lg font-bold text-white">Pegawai Organik</h3>
-                <span className="text-xs text-slate-400">Pegawai PKWTT & PKWT Divisi Desain</span>
+                <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-blue-400 group-hover:translate-x-0.5 transition" />
               </div>
-              <div onClick={() => setAccessMode('subkon')}
-                className="bg-slate-900 border border-slate-800 hover:border-amber-500 rounded-2xl p-6 cursor-pointer text-left transition hover:bg-slate-900/80 group">
-                <div className="p-3 bg-amber-500/10 text-amber-400 rounded-xl w-fit mb-4 group-hover:bg-amber-600 group-hover:text-white transition">
-                  <HardHat className="w-6 h-6" />
+              <div onClick={() => {
+                setAccessMode('subkon');
+                setSubconSelectedDept(null);
+                setSubconSelectedBiro(null);
+              }}
+                className="bg-slate-900 border border-slate-800 hover:border-amber-500/70 rounded-xl p-5 cursor-pointer text-left transition group flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                  <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 text-amber-400 rounded-lg">
+                    <HardHat className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-white">Mitra / Subkon</h3>
+                    <p className="text-xs text-slate-400">Outsourcing</p>
+                    {detectedKabiroInfo && (
+                      <p className="text-[11px] text-amber-400 font-mono mt-1">Otorisasi: {detectedKabiroInfo.biroName}</p>
+                    )}
+                  </div>
                 </div>
-                <h3 className="text-lg font-bold text-white">Mitra / Subkon</h3>
-                <span className="text-xs text-slate-400">Personil Outsourcing</span>
+                <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-amber-400 group-hover:translate-x-0.5 transition" />
               </div>
             </div>
           </div>
@@ -1289,19 +1626,35 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
             <div className="space-y-2">
               {subconSelectedDept.biros.map((biro) => {
                 const countInBiro = getSubconMembersForBiro(biro.name).length;
+                const allowed = isMyBiro(biro.name);
                 return (
-                  <div key={biro.id} className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div key={biro.id} className={`bg-slate-900 border rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition ${
+                    allowed ? 'border-slate-800 hover:border-amber-500/50' : 'border-slate-800/60 opacity-60 bg-slate-950/40'
+                  }`}>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-semibold text-white text-sm">{biro.name}</span>
+                      <span className={`font-semibold text-sm ${allowed ? 'text-white' : 'text-slate-400'}`}>{biro.name}</span>
                       <span className="text-xs text-amber-400 font-mono">({countInBiro} Org)</span>
+                      {allowed ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">Biro Anda</span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono text-slate-500 bg-slate-900 border border-slate-800 flex items-center gap-1">
+                          <Lock className="w-2.5 h-2.5 text-slate-500" /> Terkunci
+                        </span>
+                      )}
                     </div>
-                    <div className="flex items-center gap-1.5 self-end sm:self-auto">
-                      <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('members'); }}
-                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-xs rounded border border-slate-700 cursor-pointer">Anggota</button>
-                      <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('form'); }}
-                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded cursor-pointer">Form</button>
-                      <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('release'); }}
-                        className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded cursor-pointer">Work Order</button>
+                    <div className="flex items-center gap-1.5 self-end sm:self-auto flex-wrap">
+                      {allowed ? (
+                        <>
+                          <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('members'); }}
+                            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-xs rounded border border-slate-700 cursor-pointer transition">Anggota</button>
+                          <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('form'); }}
+                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded cursor-pointer transition">Form</button>
+                          <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('release'); }}
+                            className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded cursor-pointer transition">Work Order</button>
+                        </>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 italic py-1 px-2">Tidak memiliki akses</span>
+                      )}
                     </div>
                   </div>
                 );
@@ -1412,80 +1765,191 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
             {subconPageMode === 'form' && (
               <div className="space-y-4">
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
-                  <form onSubmit={handleSubmitForm} className="space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                      <div className="md:col-span-2">
-                        <label className="block text-slate-400 mb-1">Nama Drafter / Personel (Outsourcing)</label>
-                        <SearchableSelect
-                          options={activeSubconMembers.map((p, idx) => {
-                            const autoJo = generateAutoSubconJo(subconSelectedBiro || '', p.nama, activeSubconMembers, currentActiveBiroTasks);
-                            return {
-                              value: p.nama,
-                              label: `${String(idx + 1).padStart(2, '0')}. ${p.nama} (${p.jabatan}) — JO: ${autoJo}`,
-                            };
-                          })}
-                          value={formData.nama}
-                          onChange={(val) => {
-                            const autoJo = generateAutoSubconJo(subconSelectedBiro || '', val, activeSubconMembers, currentActiveBiroTasks);
-                            setFormData(prev => ({ ...prev, nama: val, jo: autoJo }));
-                          }}
-                          placeholder="Ketik nama personel outsourcing..."
-                          required
-                        />
+                  <form onSubmit={handleSubmitForm} className="space-y-4 text-xs">
+                    {/* 1. Informasi Personel & Proyek */}
+                    <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
+                      <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
+                        <Users className="w-3.5 h-3.5 text-blue-400" />
+                        <span>1. Informasi Drafter (Outsourcing) &amp; Proyek</span>
                       </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">Kode Proyek</label>
-                        <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
-                          placeholder="Ketik kode proyek..." required />
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400">Nomor JO (Otomatis)</label>
-                          {subconSelectedBiro && formData.nama && (() => {
-                            const { deptOrder, biroOrder } = getDeptAndBiroOrder(subconSelectedBiro);
-                            const pIdx = activeSubconMembers.findIndex(p => cleanText(p.nama) === cleanText(formData.nama));
-                            const pNum = String((pIdx >= 0 ? pIdx : 0) + 1).padStart(2, '0');
-                            const curJo = formData.jo || generateAutoSubconJo(subconSelectedBiro, formData.nama, activeSubconMembers, currentActiveBiroTasks);
-                            const joSeq = curJo.slice(-2) || '01';
-                            return (
-                              <span className="text-[10px] font-mono text-amber-400">
-                                Dept {deptOrder} • Biro {biroOrder} • Urutan #{pNum} • JO #{joSeq}
-                              </span>
-                            );
-                          })()}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="md:col-span-2">
+                          <label className="block text-slate-400 mb-1">Nama Drafter / Personel (Outsourcing) <span className="text-rose-400">*</span></label>
+                          <SearchableSelect
+                            options={activeSubconMembers.map((p, idx) => {
+                              const autoJo = generateAutoSubconJo(subconSelectedBiro || '', p.nama, activeSubconMembers, currentActiveBiroTasks);
+                              return {
+                                value: p.nama,
+                                label: `${String(idx + 1).padStart(2, '0')}. ${p.nama} (${p.jabatan || 'Outsourcing'}) — JO: ${autoJo}`,
+                              };
+                            })}
+                            value={formData.nama}
+                            onChange={(val) => {
+                              const autoJo = generateAutoSubconJo(subconSelectedBiro || '', val, activeSubconMembers, currentActiveBiroTasks);
+                              setFormData(prev => ({ ...prev, nama: val, jo: autoJo }));
+                            }}
+                            allowCustom
+                            customAddLabel="+ Tambah Personel Outsourcing Baru"
+                            onAddCustom={(val) => {
+                              const trimmed = val.trim();
+                              if (trimmed) {
+                                setCustomSubconNames(prev => {
+                                  const next = Array.from(new Set([...prev, trimmed]));
+                                  try { localStorage.setItem('custom_subcon_members_v1', JSON.stringify(next)); } catch {}
+                                  return next;
+                                });
+                                const autoJo = generateAutoSubconJo(subconSelectedBiro || '', trimmed, activeSubconMembers, currentActiveBiroTasks);
+                                setFormData(prev => ({ ...prev, nama: trimmed, jo: autoJo }));
+                              }
+                            }}
+                            placeholder="Ketik atau pilih nama personel outsourcing..."
+                            required
+                          />
                         </div>
-                        <input
-                          type="text"
-                          readOnly
-                          value={formData.jo || (formData.nama && subconSelectedBiro ? generateAutoSubconJo(subconSelectedBiro, formData.nama, activeSubconMembers, currentActiveBiroTasks) : '')}
-                          placeholder="Otomatis terisi saat pilih nama personel..."
-                          required
-                          className="w-full px-3 py-2 bg-slate-950/80 border border-amber-500/40 rounded-lg text-amber-300 font-mono font-bold cursor-not-allowed"
-                        />
+                        <div>
+                          <label className="block text-slate-400 mb-1">Kode Proyek <span className="text-rose-400">*</span></label>
+                          <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
+                            placeholder="Ketik kode proyek..." required />
+                        </div>
+                        <div>
+                          <label className="block text-slate-400 mb-1">Type Pekerjaan <span className="text-rose-400">*</span></label>
+                          <select
+                            value={formData.type || 'Drawing'}
+                            onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
+                            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                          >
+                            {TASK_TYPE_OPTIONS.map(opt => (
+                              <option key={opt} value={opt}>{opt}</option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
-                      <div className="md:col-span-2">
-                        <label className="block text-slate-400 mb-1">Deskripsi</label>
-                        <SearchableSelect
-                          options={dynamicTaskOptions}
-                          value={formData.taskName}
-                          onChange={handleDeskripsiChange}
-                          allowCustom
-                          onAddCustom={(val) => setCustomDescriptions(addCustomDescriptionLocal(val))}
-                          placeholder="Ketik nama gambar / deskripsi tugas..."
-                          required
-                        />
+                    </div>
+
+                    {/* 2. Detail Gambar & Deskripsi Tugas */}
+                    <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
+                      <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>2. Detail Gambar &amp; Deskripsi Tugas</span>
                       </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">Tanggal Mulai</label>
-                        <input type="date" value={formData.startDate} onChange={(e) => setFormData(prev => ({ ...prev, startDate: e.target.value }))}
-                          required style={{ colorScheme: 'dark' }}
-                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">Drawing Number</label>
+                            {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
+                          </div>
+                          <SearchableSelect
+                            options={formDrawingOpts.numberOptions}
+                            value={formData.drawingNumber}
+                            onChange={handleDrawingNumberChange}
+                            allowCustom
+                            customAddLabel="+ Tambah Drawing Number"
+                            onAddCustom={(val) => setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, val))}
+                            placeholder="Ketik / pilih nomor gambar (misal: E25291.01100)..."
+                          />
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">Drawing Name</label>
+                            {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                          </div>
+                          {isDrawingNumberExisting ? (
+                            <input
+                              type="text"
+                              readOnly
+                              value={formData.drawingName}
+                              title="Otomatis terkunci dari data Drawing Control"
+                              className="w-full px-3 py-2 bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 cursor-not-allowed font-medium"
+                            />
+                          ) : (
+                            <SearchableSelect
+                              options={formDrawingOpts.nameOptions}
+                              value={formData.drawingName}
+                              onChange={handleDrawingNameChange}
+                              allowCustom
+                              customAddLabel="+ Tambah Drawing Name"
+                              onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
+                              placeholder="Ketik / pilih nama gambar..."
+                              required={!formData.drawingNumber}
+                            />
+                          )}
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">Nomor JO (Otomatis)</label>
+                            {subconSelectedBiro && formData.nama && (() => {
+                              const { deptOrder, biroOrder } = getDeptAndBiroOrder(subconSelectedBiro);
+                              const pIdx = activeSubconMembers.findIndex(p => cleanText(p.nama) === cleanText(formData.nama));
+                              const pNum = String((pIdx >= 0 ? pIdx : 0) + 1).padStart(2, '0');
+                              const curJo = formData.jo || generateAutoSubconJo(subconSelectedBiro, formData.nama, activeSubconMembers, currentActiveBiroTasks);
+                              const joSeq = curJo.slice(-2) || '01';
+                              return (
+                                <span className="text-[10px] font-mono text-amber-400">
+                                  Dept {deptOrder} • Biro {biroOrder} • Urutan #{pNum} • JO #{joSeq}
+                                </span>
+                              );
+                            })()}
+                          </div>
+                          <input
+                            type="text"
+                            readOnly
+                            value={formData.jo || (formData.nama && subconSelectedBiro ? generateAutoSubconJo(subconSelectedBiro, formData.nama, activeSubconMembers, currentActiveBiroTasks) : '')}
+                            placeholder="Otomatis terisi saat pilih nama personel..."
+                            required
+                            className="w-full px-3 py-2 bg-slate-950/80 border border-amber-500/40 rounded-lg text-amber-300 font-mono font-bold cursor-not-allowed"
+                          />
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
+                            <span className="text-[10px] text-cyan-400 font-mono">Bisa diedit</span>
+                          </div>
+                          <input
+                            type="text"
+                            value={formData.taskName}
+                            onChange={(e) => setFormData(prev => ({ ...prev, taskName: e.target.value }))}
+                            placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
+                            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">Tanggal Selesai</label>
-                        <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
-                          required style={{ colorScheme: 'dark' }}
-                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                    </div>
+
+                    {/* 3. Jadwal Pelaksanaan */}
+                    <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
+                      <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
+                        <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>3. Jadwal Pelaksanaan</span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-slate-400 mb-1">Tanggal Mulai <span className="text-rose-400">*</span></label>
+                          <input
+                            type="date"
+                            value={formData.startDate}
+                            onChange={(e) => {
+                              const newStart = e.target.value;
+                              const calcFinish = calculatePlanFinish(newStart, formData.jo);
+                              setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                            }}
+                            required
+                            style={{ colorScheme: 'dark' }}
+                            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">Tanggal Selesai <span className="text-rose-400">*</span></label>
+                            {formData.jo && formData.startDate && (
+                              <span className="text-[10px] text-cyan-400 font-mono">Otomatis (1 hari = 8 jam) · Bisa diedit</span>
+                            )}
+                          </div>
+                          <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
+                            required style={{ colorScheme: 'dark' }}
+                            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                        </div>
                       </div>
                     </div>
                     {isSubmittingTask && (
@@ -1670,18 +2134,101 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
               <h2 className="text-base font-bold text-white">{selectedDept.name}</h2>
               <span className="text-xs text-slate-400">Daftar Biro Penugasan Pegawai Organik</span>
             </div>
-            <div className="space-y-2">
-              {selectedDept.biros.map((biro) => (
-                <div key={biro.id} className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <span className="font-semibold text-white text-sm">{biro.name}</span>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button onClick={() => { setSelectedFormBiro({ biroName: biro.name, deptName: selectedDept.name }); setFormPageMode('members'); }}
-                      className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded cursor-pointer">Anggota</button>
-                    <button onClick={() => { setSelectedFormBiro({ biroName: biro.name, deptName: selectedDept.name }); setFormPageMode('form'); }}
-                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded cursor-pointer">Form</button>
+
+            {/* Panel Rencana Tidak Masuk Minggu Ini (Time Off + Rencana dari Google Sheet) */}
+            <DeptWeeklyTimeOffPanel
+              deptName={selectedDept.name}
+              members={allDeptMembers}
+              wb={timeOffWorkbook}
+              sisaCuti={sisaCuti}
+            />
+
+            {/* Baris Kadep (Hanya Tombol Rekap Absensi, sesuai departemen Kabiro) */}
+            {(() => {
+              const kadepList = getKadepForDept(allParsedFromExcel, selectedDept.name);
+              if (kadepList.length > 0) {
+                const allowedKadep = isMyDept(selectedDept.name);
+                return (
+                  <div className={`bg-slate-900 border rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2 transition ${
+                    allowedKadep ? 'border-slate-800 hover:border-purple-500/50' : 'border-slate-800/60 opacity-60 bg-slate-950/40'
+                  }`}>
+                    <div className="flex items-center gap-2">
+                      <div className={`w-8 h-8 rounded-lg border flex items-center justify-center font-bold text-xs ${
+                        allowedKadep ? 'bg-purple-500/10 border-purple-500/20 text-purple-400' : 'bg-slate-900 border-slate-800 text-slate-500'
+                      }`}>K</div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`font-semibold text-sm ${allowedKadep ? 'text-white' : 'text-slate-400'}`}>Kepala {selectedDept.name}</span>
+                          {allowedKadep ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30">Kadep Anda</span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-mono text-slate-500 bg-slate-900 border border-slate-800 flex items-center gap-1">
+                              <Lock className="w-2.5 h-2.5 text-slate-500" /> Terkunci
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400">{kadepList.length} Pegawai</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {allowedKadep ? (
+                        <button
+                          onClick={() => {
+                            setSelectedFormBiro({ biroName: `Kepala ${selectedDept.name}`, deptName: selectedDept.name });
+                            setFormPageMode('absensi');
+                          }}
+                          className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded cursor-pointer transition flex items-center gap-1"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>Rekap Absensi</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 italic py-1 px-2">Tidak memiliki akses</span>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              }
+              return null;
+            })()}
+
+            <div className="space-y-2">
+              {selectedDept.biros.map((biro) => {
+                const allowed = isMyBiro(biro.name);
+                return (
+                  <div key={biro.id} className={`bg-slate-900 border rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition ${
+                    allowed ? 'border-slate-800 hover:border-blue-500/50' : 'border-slate-800/60 opacity-60 bg-slate-950/40'
+                  }`}>
+                    <div className="flex items-center gap-2">
+                      <span className={`font-semibold text-sm ${allowed ? 'text-white' : 'text-slate-400'}`}>{biro.name}</span>
+                      {allowed ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/15 text-blue-400 border border-blue-500/30">Biro Anda</span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono text-slate-500 bg-slate-900 border border-slate-800 flex items-center gap-1">
+                          <Lock className="w-2.5 h-2.5 text-slate-500" /> Terkunci
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {allowed ? (
+                        <>
+                          <button onClick={() => { setSelectedFormBiro({ biroName: biro.name, deptName: selectedDept.name }); setFormPageMode('members'); }}
+                            className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded cursor-pointer transition">Anggota</button>
+                          <button onClick={() => { setSelectedFormBiro({ biroName: biro.name, deptName: selectedDept.name }); setFormPageMode('form'); }}
+                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded cursor-pointer transition">Form</button>
+                          <button onClick={() => { setSelectedFormBiro({ biroName: biro.name, deptName: selectedDept.name }); setFormPageMode('absensi'); }}
+                            className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded cursor-pointer transition flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            <span>Rekap Absensi</span>
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 italic py-1 px-2">Tidak memiliki akses</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -1704,13 +2251,23 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
               <div className="flex items-center gap-2 flex-wrap">
                 {/* TOMBOL UPLOAD & PLANNER DIHAPUS UNTUK KABIRO */}
                 <div className="flex gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
-                  <button onClick={() => setFormPageMode('members')}
-                    className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'members' ? 'bg-blue-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
-                    Anggota ({currentBiroMembers.length})
-                  </button>
-                  <button onClick={() => setFormPageMode('form')}
-                    className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'form' ? 'bg-emerald-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
-                    Form
+                  {/* Sembunyikan tab Anggota & Form khusus untuk Kadep */}
+                  {!selectedFormBiro.biroName.startsWith('Kepala ') && (
+                    <>
+                      <button onClick={() => setFormPageMode('members')}
+                        className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'members' ? 'bg-blue-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
+                        Anggota ({currentBiroMembers.length})
+                      </button>
+                      <button onClick={() => setFormPageMode('form')}
+                        className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'form' ? 'bg-emerald-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
+                        Form
+                      </button>
+                    </>
+                  )}
+                  <button onClick={() => setFormPageMode('absensi')}
+                    className={`px-3 py-1 rounded transition cursor-pointer flex items-center gap-1.5 ${formPageMode === 'absensi' ? 'bg-purple-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
+                    <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Rekap Absensi &amp; Cuti</span>
                   </button>
                 </div>
               </div>
@@ -1746,6 +2303,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                 <thead><tr className="text-slate-400 border-b border-slate-800">
                                   <th className="py-2 px-2.5 w-8">#</th>
                                   <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
+                                  <th className="py-2 px-2.5">Type</th>
                                   <th className="py-2 px-2.5">Proyek</th>
                                   <th className="py-2 px-2.5">Deskripsi</th>
                                   <th className="py-2 px-2.5 text-center font-mono">Rev</th>
@@ -1763,7 +2321,17 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                     return (
                                       <tr key={task.id} className="hover:bg-slate-900/40">
                                         <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
-                                        <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
+                                        <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-slate-500 font-normal">-</span>}</td>
+                                        <td className="py-2 px-2.5">
+                                          <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                            task.type === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                            task.type === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                            task.type === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                            'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                          }`}>
+                                            {task.type || 'Drawing'}
+                                          </span>
+                                        </td>
                                         <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
                                         <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
                                         <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
@@ -1839,87 +2407,212 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
             {formPageMode === 'form' && (
               <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
                 <form onSubmit={handleSubmitForm} className="space-y-4 text-xs">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="md:col-span-2">
-                      <label className="block text-slate-400 mb-1">Nama Personel (Organik)</label>
-                      <SearchableSelect options={currentBiroMembers.map(p => ({ value: p.nama, label: `${p.nama} (${p.status})` }))}
-                        value={formData.nama} onChange={(val) => setFormData(prev => ({ ...prev, nama: val }))}
-                        placeholder="Ketik nama personel organik..." required />
+                  {/* 1. Informasi Personel & Proyek */}
+                  <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
+                    <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
+                      <Users className="w-3.5 h-3.5 text-blue-400" />
+                      <span>1. Informasi Personel &amp; Proyek</span>
                     </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Kode Proyek</label>
-                      <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
-                        placeholder="Ketik kode proyek (contoh: M000313)..." required />
-                    </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Plan JO</label>
-                      <input type="text" inputMode="numeric" value={formData.jo}
-                        onChange={(e) => setFormData(prev => ({ ...prev, jo: e.target.value.replace(/[^0-9]/g, '') }))}
-                        placeholder="Contoh: 300426" required
-                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
-                    </div>
-                    <div className="md:col-span-2">
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-400">Deskripsi</label>
-                        {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Google Drive...</span>}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="md:col-span-2">
+                        <label className="block text-slate-400 mb-1">Nama Personel (Organik) <span className="text-rose-400">*</span></label>
+                        <SearchableSelect
+                          options={currentBiroMembers.map(p => ({ value: p.nama, label: `${p.nama} (${p.status})` }))}
+                          value={formData.nama}
+                          onChange={(val) => setFormData(prev => ({ ...prev, nama: val }))}
+                          allowCustom
+                          customAddLabel="+ Tambah Personel Organik"
+                          onAddCustom={(val) => {
+                            const trimmed = val.trim();
+                            if (trimmed) setFormData(prev => ({ ...prev, nama: trimmed }));
+                          }}
+                          placeholder="Ketik atau pilih nama personel organik..."
+                          required
+                        />
                       </div>
-                      <SearchableSelect options={dynamicTaskOptions} value={formData.taskName} onChange={handleDeskripsiChange}
-                        placeholder="Ketik no dwg atau nama gambar (misal: Shaft Protection)..." required />
-                    </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
-                      <input type="text" value={formData.rev}
-                        onChange={(e) => {
-                          const newRev = e.target.value;
-                          const cleanProj = cleanText(formData.kodeProyek || '');
-                          const rows = drawingControlMap[cleanProj] || [];
-                          let autoRel = '';
-                          const exactMatch = rows.find(r => {
-                            const cFull = cleanText(r.fullDeskripsi); const cName = cleanText(r.drawingName);
-                            const isRevMatch = String(r.rev || '0').trim() === String(newRev).trim();
-                            const isNameMatch = cFull === cleanText(formData.taskName) || (cName && cleanText(formData.taskName).includes(cName));
-                            return isNameMatch && isRevMatch;
-                          });
-                          if (exactMatch && exactMatch.finishDate) autoRel = parseToStandardDate(exactMatch.finishDate);
-                          else autoRel = '';
-                          setFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
-                        }}
-                        placeholder="0" className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
-                    </div>
-                    <div className="hidden">
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-400">Release (Tanggal-Bulan-Tahun)</label>
-                        <div className="flex items-center gap-1.5">
-                          {formData.release && <span className="text-[10px] text-cyan-300 font-mono font-semibold">{formatDisplayDate(formData.release)}</span>}
-                          <button type="button" onClick={() => handleDeskripsiChange(formData.taskName)}
-                            className="px-1.5 py-0.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded text-[10px] flex items-center gap-1 cursor-pointer" title="Tarik ulang dari Link Drive">
-                            <Sparkles className="w-2.5 h-2.5" /> Dari Drive
-                          </button>
-                        </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">Kode Proyek <span className="text-rose-400">*</span></label>
+                        <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
+                          placeholder="Ketik kode proyek (contoh: M000313)..." required />
                       </div>
-                      <input type="date" value={formData.release} onChange={(e) => setFormData(prev => ({ ...prev, release: e.target.value }))}
-                        style={{ colorScheme: 'dark' }} className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
-                    </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Plan Start</label>
-                      <input type="date" value={formData.startDate} onChange={(e) => setFormData(prev => ({ ...prev, startDate: e.target.value }))}
-                        required style={{ colorScheme: 'dark' }}
-                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
-                    </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Plan Finish</label>
-                      <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
-                        required style={{ colorScheme: 'dark' }}
-                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                      <div>
+                        <label className="block text-slate-400 mb-1">Type Pekerjaan <span className="text-rose-400">*</span></label>
+                        <select
+                          value={formData.type || 'Drawing'}
+                          onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                        >
+                          {TASK_TYPE_OPTIONS.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
                   </div>
+
+                  {/* 2. Detail Gambar & Deskripsi */}
+                  <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
+                    <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>2. Detail Gambar &amp; Deskripsi Tugas</span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Drawing Number</label>
+                          {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
+                        </div>
+                        <SearchableSelect
+                          options={formDrawingOpts.numberOptions}
+                          value={formData.drawingNumber}
+                          onChange={handleDrawingNumberChange}
+                          allowCustom
+                          customAddLabel="+ Tambah Drawing Number"
+                          onAddCustom={(val) => setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, val))}
+                          placeholder="Ketik / pilih no dwg (misal: E25291.01100)..."
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Drawing Name</label>
+                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                        </div>
+                        {isDrawingNumberExisting ? (
+                          <input
+                            type="text"
+                            readOnly
+                            value={formData.drawingName}
+                            title="Otomatis terkunci dari data Drawing Control"
+                            className="w-full px-3 py-2 bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 cursor-not-allowed font-medium"
+                          />
+                        ) : (
+                          <SearchableSelect
+                            options={formDrawingOpts.nameOptions}
+                            value={formData.drawingName}
+                            onChange={handleDrawingNameChange}
+                            allowCustom
+                            customAddLabel="+ Tambah Drawing Name"
+                            onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
+                            placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
+                            required={!formData.drawingNumber}
+                          />
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Rev (Revisi)</label>
+                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari kolom rev</span>}
+                        </div>
+                        <input type="text" value={formData.rev}
+                          onChange={(e) => {
+                            const newRev = e.target.value;
+                            const cleanProj = cleanText(formData.kodeProyek || '');
+                            const rows = drawingControlMap[cleanProj] || [];
+                            let autoRel = '';
+                            const exactMatch = rows.find(r => {
+                              const cFull = cleanText(r.fullDeskripsi); const cName = cleanText(r.drawingName);
+                              const isRevMatch = String(r.rev || '0').trim() === String(newRev).trim();
+                              const isNameMatch = cFull === cleanText(formData.taskName) || (cName && cleanText(formData.taskName).includes(cName));
+                              return isNameMatch && isRevMatch;
+                            });
+                            if (exactMatch && exactMatch.finishDate) autoRel = parseToStandardDate(exactMatch.finishDate);
+                            else autoRel = '';
+                            setFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
+                          }}
+                          readOnly={isDrawingNumberExisting}
+                          placeholder="0"
+                          className={`w-full px-3 py-2 rounded-lg font-mono ${
+                            isDrawingNumberExisting
+                              ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                              : 'bg-slate-950 border border-slate-700 text-white'
+                          }`} />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
+                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                        </div>
+                        <input type="text" inputMode="decimal" value={formData.jo}
+                          onChange={(e) => {
+                            const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                            const calcFinish = calculatePlanFinish(formData.startDate, newJo);
+                            setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                          }}
+                          placeholder="Contoh: 300426" required
+                          readOnly={isDrawingNumberExisting}
+                          className={`w-full px-3 py-2 rounded-lg font-mono ${
+                            isDrawingNumberExisting
+                              ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                              : 'bg-slate-950 border border-slate-700 text-white'
+                          }`} />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
+                          <span className="text-[10px] text-cyan-400 font-mono">Bisa diedit</span>
+                        </div>
+                        <input
+                          type="text"
+                          value={formData.taskName}
+                          onChange={(e) => setFormData(prev => ({ ...prev, taskName: e.target.value }))}
+                          placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3. Jadwal Pelaksanaan */}
+                  <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
+                    <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
+                      <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>3. Jadwal Pelaksanaan</span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-slate-400 mb-1">Plan Start <span className="text-rose-400">*</span></label>
+                        <input type="date" value={formData.startDate}
+                          onChange={(e) => {
+                            const newStart = e.target.value;
+                            const calcFinish = calculatePlanFinish(newStart, formData.jo);
+                            setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                          }}
+                          required style={{ colorScheme: 'dark' }}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
+                          {formData.jo && formData.startDate && (
+                            <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
+                          )}
+                        </div>
+                        <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
+                          required style={{ colorScheme: 'dark' }}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="flex justify-end pt-2">
-                    <button type="submit" className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg cursor-pointer">
+                    <button type="submit" className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg cursor-pointer transition shadow-md">
                       Simpan Tugas
                     </button>
                   </div>
                 </form>
               </div>
+            )}
+
+            {formPageMode === 'absensi' && (
+              <CutiSakitPanel
+                biroName={selectedFormBiro.biroName}
+                members={currentBiroMembers}
+                wb={timeOffWorkbook}
+                sisaCuti={sisaCuti}
+              />
             )}
           </div>
         )}
@@ -1939,36 +2632,226 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
             </div>
 
             <form onSubmit={handleSaveEdit} className="p-4 space-y-3.5 text-xs">
-              <div>
-                <label className="block text-slate-400 mb-1">Kode Proyek</label>
-                <SearchableSelect
-                  options={projectOptions}
-                  value={editFormData.project}
-                  onChange={(val) => {
-                    setEditFormData(prev => ({ ...prev, project: val }));
-                    fetchDrawingControlForProject(val);
-                  }}
-                  placeholder="Ketik kode proyek..."
-                  required
-                />
-              </div>
-
+              {/* Baris 1: Type & Proyek */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">
-                    {accessMode === 'organik' ? 'Plan JO' : 'Nomor JO'}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={editFormData.jo}
-                    onChange={(e) => setEditFormData(prev => ({ ...prev, jo: e.target.value.replace(/[^0-9]/g, '') }))}
+                  <label className="block text-slate-400 mb-1">Type Pekerjaan <span className="text-rose-400">*</span></label>
+                  <select
+                    value={editFormData.type || 'Drawing'}
+                    onChange={(e) => setEditFormData(prev => ({ ...prev, type: e.target.value }))}
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                  >
+                    {TASK_TYPE_OPTIONS.map(opt => (
+                      <option key={opt} value={opt}>{opt}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Kode Proyek <span className="text-rose-400">*</span></label>
+                  <SearchableSelect
+                    options={projectOptions}
+                    value={editFormData.project}
+                    onChange={(val) => {
+                      setEditFormData(prev => ({ ...prev, project: val }));
+                      fetchDrawingControlForProject(val);
+                    }}
+                    placeholder="Ketik kode proyek..."
                     required
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
                   />
                 </div>
+              </div>
 
+              {/* Baris 2: Drawing Number & Drawing Name */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
+                  <label className="block text-slate-400 mb-1">Drawing Number</label>
+                  <SearchableSelect
+                    options={editDrawingOpts.numberOptions}
+                    value={editFormData.drawingNumber}
+                    onChange={(val) => {
+                      const cleanProj = cleanText(editFormData.project || '');
+                      const rows = drawingControlMap[cleanProj] || [];
+                      let nextName = editFormData.drawingName;
+                      let newRelease = editFormData.release;
+                      let newRev = editFormData.rev;
+                      const cNo = cleanText(val);
+                      if (cNo && rows.length > 0) {
+                        const matchingRows = rows.filter(r => cleanText(r.noDwg) === cNo);
+                        if (matchingRows.length > 0) {
+                          const currentEditRev = String(editFormData.rev || '0').trim();
+                          const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
+                          const matchAny = matchRev || matchingRows[matchingRows.length - 1];
+                          if (matchAny) {
+                            if (matchAny.drawingName) nextName = matchAny.drawingName;
+                            if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
+                            if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
+                          }
+                        }
+                      }
+                      const combined = combineDrawingParts(val, nextName);
+                      const plan = findDrawingPlanInfo(rows, val, nextName, newRev);
+                      const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
+                      const effectiveStart = plan.planStart || editFormData.startDate;
+                      let autoEnd = plan.planFinish || editFormData.endDate;
+                      if (effectiveStart && resolvedJo) {
+                        const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
+                        if (calcFinish) autoEnd = calcFinish;
+                      }
+                      setEditFormData(prev => ({
+                        ...prev,
+                        drawingNumber: val,
+                        drawingName: nextName,
+                        taskName: combined,
+                        release: newRelease,
+                        rev: plan.rev || newRev,
+                        startDate: effectiveStart,
+                        endDate: autoEnd,
+                        jo: resolvedJo,
+                      }));
+                    }}
+                    allowCustom
+                    customAddLabel="+ Tambah Drawing Number"
+                    onAddCustom={(val) => setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, val))}
+                    placeholder="Ketik nomor gambar..."
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-400">Drawing Name</label>
+                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                  </div>
+                  {isEditDrawingNumberExisting ? (
+                    <input
+                      type="text"
+                      readOnly
+                      value={editFormData.drawingName}
+                      title="Otomatis terkunci dari data Drawing Control"
+                      className="w-full px-3 py-2 bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 cursor-not-allowed font-medium"
+                    />
+                  ) : (
+                    <SearchableSelect
+                      options={editDrawingOpts.nameOptions}
+                      value={editFormData.drawingName}
+                      onChange={(val) => {
+                        const cleanProj = cleanText(editFormData.project || '');
+                        const rows = drawingControlMap[cleanProj] || [];
+                        let nextNo = editFormData.drawingNumber;
+                        let newRelease = editFormData.release;
+                        let newRev = editFormData.rev;
+                        const cName = cleanText(val);
+                        if (cName && rows.length > 0) {
+                          const matchingRows = rows.filter(r => cleanText(r.drawingName) === cName);
+                          if (matchingRows.length > 0) {
+                            const currentEditRev = String(editFormData.rev || '0').trim();
+                            const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
+                            const matchAny = matchRev || matchingRows[matchingRows.length - 1];
+                            if (matchAny) {
+                              if (matchAny.noDwg) nextNo = matchAny.noDwg;
+                              if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
+                              if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
+                            }
+                          }
+                        }
+                        const combined = combineDrawingParts(nextNo, val);
+                        const plan = findDrawingPlanInfo(rows, nextNo, val, newRev);
+                        const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
+                        const effectiveStart = plan.planStart || editFormData.startDate;
+                        let autoEnd = plan.planFinish || editFormData.endDate;
+                        if (effectiveStart && resolvedJo) {
+                          const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
+                          if (calcFinish) autoEnd = calcFinish;
+                        }
+                        setEditFormData(prev => ({
+                          ...prev,
+                          drawingNumber: nextNo,
+                          drawingName: val,
+                          taskName: combined,
+                          release: newRelease,
+                          rev: plan.rev || newRev,
+                          startDate: effectiveStart,
+                          endDate: autoEnd,
+                          jo: resolvedJo,
+                        }));
+                      }}
+                      allowCustom
+                      customAddLabel="+ Tambah Drawing Name"
+                      onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
+                      placeholder="Ketik nama gambar..."
+                      required={!editFormData.drawingNumber}
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Baris 3: Rev, Plan JO, dan Jobcard */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {accessMode === 'organik' && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-400">Rev (Revisi)</label>
+                      {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                    </div>
+                    <input
+                      type="text"
+                      value={editFormData.rev}
+                      onChange={(e) => {
+                        const newRev = e.target.value;
+                        const cleanProj = cleanText(editFormData.project || '');
+                        const rows = drawingControlMap[cleanProj] || [];
+                        let autoRel = '';
+                        const exactMatch = rows.find(r => {
+                          const cFull = cleanText(r.fullDeskripsi);
+                          const cDwg = cleanText(r.noDwg);
+                          const cName = cleanText(r.drawingName);
+                          const rowRev = String(r.rev || '0').trim();
+                          const isRevMatch = rowRev === String(newRev).trim();
+                          const isNameMatch = cleanText(editFormData.taskName).includes(cDwg) || cleanText(editFormData.taskName).includes(cName) || cFull.includes(cleanText(editFormData.taskName));
+                          return isNameMatch && isRevMatch;
+                        });
+                        if (exactMatch && exactMatch.finishDate) {
+                          autoRel = parseToStandardDate(exactMatch.finishDate);
+                        } else {
+                          autoRel = '';
+                        }
+                        setEditFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
+                      }}
+                      readOnly={isEditDrawingNumberExisting}
+                      placeholder="0"
+                      className={`w-full px-3 py-2 rounded-lg font-mono ${
+                        isEditDrawingNumberExisting
+                          ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                          : 'bg-slate-950 border border-slate-700 text-white'
+                      }`}
+                    />
+                  </div>
+                )}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-400">
+                      {accessMode === 'organik' ? 'Plan JO' : 'Nomor JO'}
+                    </label>
+                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={editFormData.jo}
+                    onChange={(e) => {
+                      const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                      const calcFinish = calculatePlanFinish(editFormData.startDate, newJo);
+                      setEditFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                    }}
+                    readOnly={isEditDrawingNumberExisting}
+                    required={accessMode !== 'organik'}
+                    placeholder={accessMode === 'organik' ? 'Contoh: 300426' : ''}
+                    className={`w-full px-3 py-2 rounded-lg font-mono ${
+                      isEditDrawingNumberExisting
+                        ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                        : 'bg-slate-950 border border-slate-700 text-white'
+                    }`}
+                  />
+                </div>
+                <div className={accessMode === 'organik' ? '' : 'col-span-1'}>
                   <label className="block text-slate-400 mb-1">
                     {accessMode === 'organik' ? 'Jobcard' : 'Kode WO'}
                   </label>
@@ -1982,113 +2865,49 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                 </div>
               </div>
 
+              {/* Baris 4: Deskripsi Tugas (Bebas Diedit, Opsional) */}
               <div>
-                <label className="block text-slate-400 mb-1">Deskripsi</label>
-                <SearchableSelect
-                  options={dynamicTaskOptions}
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
+                  <span className="text-[10px] text-cyan-400 font-mono">Bisa diedit</span>
+                </div>
+                <input
+                  type="text"
                   value={editFormData.taskName}
-                  onChange={(val) => {
-                    const cleanProj = cleanText(editFormData.project || '');
-                    const rows = drawingControlMap[cleanProj] || [];
-                    let newRelease = '';
-                    let newRev = editFormData.rev;
-
-                    const cleanTarget = cleanText(val);
-                    const currentEditRev = String(editFormData.rev || '0').trim();
-
-                    const exactMatch = rows.find(r => {
-                      const cFull = cleanText(r.fullDeskripsi);
-                      const cDwg = cleanText(r.noDwg);
-                      const cName = cleanText(r.drawingName);
-                      const rowRev = String(r.rev || '0').trim();
-
-                      const isRevMatch = rowRev === currentEditRev;
-                      const isNameMatch = cleanTarget.includes(cDwg) || cleanTarget.includes(cName) || cFull.includes(cleanTarget) || cleanTarget.includes(cFull);
-
-                      return isNameMatch && isRevMatch;
-                    });
-
-                    if (exactMatch && exactMatch.finishDate) {
-                      newRelease = parseToStandardDate(exactMatch.finishDate);
-                      if (exactMatch.rev) newRev = exactMatch.rev;
-                    } else {
-                      newRelease = '';
-                    }
-
-                    setEditFormData(prev => ({ ...prev, taskName: val, release: newRelease, rev: newRev }));
-                  }}
-                  placeholder="Ketik deskripsi gambar..."
-                  required
+                  onChange={(e) => setEditFormData(prev => ({ ...prev, taskName: e.target.value }))}
+                  placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
                 />
               </div>
 
-              {accessMode === 'organik' && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
-                    <input
-                      type="text"
-                      value={editFormData.rev}
-                      onChange={(e) => {
-                        const newRev = e.target.value;
-                        const cleanProj = cleanText(editFormData.project || '');
-                        const rows = drawingControlMap[cleanProj] || [];
-                        let autoRel = '';
-
-                        const exactMatch = rows.find(r => {
-                          const cFull = cleanText(r.fullDeskripsi);
-                          const cDwg = cleanText(r.noDwg);
-                          const cName = cleanText(r.drawingName);
-                          const rowRev = String(r.rev || '0').trim();
-                          const isRevMatch = rowRev === String(newRev).trim();
-                          const isNameMatch = cleanText(editFormData.taskName).includes(cDwg) || cleanText(editFormData.taskName).includes(cName) || cFull.includes(cleanText(editFormData.taskName));
-                          return isNameMatch && isRevMatch;
-                        });
-
-                        if (exactMatch && exactMatch.finishDate) {
-                          autoRel = parseToStandardDate(exactMatch.finishDate);
-                        } else {
-                          autoRel = '';
-                        }
-
-                        setEditFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
-                      }}
-                      placeholder="0"
-                      className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
-                    />
-                  </div>
-                  <div className="hidden">
-                    <label className="block text-slate-400 mb-1">Release</label>
-                    <input
-                      type="date"
-                      value={editFormData.release}
-                      onChange={(e) => setEditFormData(prev => ({ ...prev, release: e.target.value }))}
-                      style={{ colorScheme: 'dark' }}
-                      className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
-                    />
-                  </div>
-                </div>
-              )}
-
+              {/* Baris 5: Jadwal Start & Finish */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-400 mb-1">
-                    {accessMode === 'organik' ? 'Plan Start' : 'Tanggal Mulai'}
+                    {accessMode === 'organik' ? 'Plan Start' : 'Tanggal Mulai'} <span className="text-rose-400">*</span>
                   </label>
                   <input
                     type="date"
                     value={editFormData.startDate}
-                    onChange={(e) => setEditFormData(prev => ({ ...prev, startDate: e.target.value }))}
+                    onChange={(e) => {
+                      const newStart = e.target.value;
+                      const calcFinish = calculatePlanFinish(newStart, editFormData.jo);
+                      setEditFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                    }}
                     required
                     style={{ colorScheme: 'dark' }}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
                   />
                 </div>
-
                 <div>
-                  <label className="block text-slate-400 mb-1">
-                    {accessMode === 'organik' ? 'Plan Finish' : 'Tanggal Selesai'}
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-400">
+                      {accessMode === 'organik' ? 'Plan Finish' : 'Tanggal Selesai'} <span className="text-rose-400">*</span>
+                    </label>
+                    {editFormData.jo && editFormData.startDate && (
+                      <span className="text-[10px] text-cyan-400 font-mono">Otomatis · Bisa diedit</span>
+                    )}
+                  </div>
                   <input
                     type="date"
                     value={editFormData.endDate}
@@ -2104,13 +2923,13 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                 <button
                   type="button"
                   onClick={() => setEditingTask(null)}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-lg cursor-pointer"
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-lg cursor-pointer transition"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg cursor-pointer"
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg cursor-pointer transition shadow-md"
                 >
                   Simpan Perubahan
                 </button>
