@@ -13,14 +13,16 @@
 @layer base {
   html {
     scroll-behavior: smooth;
-    background-color: #0b111e;
-    color: #e2e8f0;
+    background-color: #f8fafc;
+    color: #0f172a;
+    color-scheme: light;
   }
   body {
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    background-color: #0b111e;
+    background-color: #f8fafc;
+    color: #0f172a;
     letter-spacing: -0.01em;
     line-height: 1.5;
   }
@@ -39,20 +41,161 @@
     font-weight: 600;
     letter-spacing: 0.02em;
   }
-  /* Penyempurnaan kontras & ketajaman komponen agar terlihat seperti aplikasi engineering profesional (bukan template AI) */
-  .bg-slate-950 {
-    background-color: #0b111e !important;
+  input, select, textarea {
+    color-scheme: light !important;
   }
-  .bg-slate-900 {
-    background-color: #111927 !important;
+
+  /* ===== MODE TERANG (LIGHT MODE) GLOBAL ===== */
+  .bg-slate-950,
+  .bg-slate-950\/90,
+  .bg-slate-950\/80,
+  .bg-slate-950\/75,
+  .bg-slate-950\/60,
+  .bg-slate-950\/50,
+  .bg-slate-950\/40 {
+    background-color: #f8fafc !important;
   }
-  .border-slate-800 {
-    border-color: #1e293b !important;
+
+  .bg-slate-900,
+  .bg-slate-900\/95,
+  .bg-slate-900\/90,
+  .bg-slate-900\/80,
+  .bg-slate-900\/70,
+  .bg-slate-900\/60,
+  .bg-slate-900\/50,
+  .bg-slate-900\/40 {
+    background-color: #ffffff !important;
   }
-  .border-slate-700 {
-    border-color: #293548 !important;
+
+  .bg-slate-800,
+  .bg-slate-800\/80,
+  .bg-slate-800\/60,
+  .bg-slate-800\/50,
+  .bg-slate-800\/40 {
+    background-color: #f1f5f9 !important;
   }
-  /* Radius yang lebih tegas & rapi (tidak terlalu bulat seperti template AI) */
+
+  .hover\:bg-slate-800:hover,
+  .hover\:bg-slate-800\/40:hover,
+  .hover\:bg-slate-700:hover,
+  .hover\:bg-slate-900\/50:hover,
+  .hover\:bg-slate-950\/50:hover,
+  .hover\:bg-slate-950\/60:hover {
+    background-color: #e2e8f0 !important;
+  }
+
+  .border-slate-800,
+  .border-slate-800\/80,
+  .border-slate-800\/60 {
+    border-color: #e2e8f0 !important;
+  }
+
+  .border-slate-700,
+  .border-slate-700\/80 {
+    border-color: #cbd5e1 !important;
+  }
+
+  .divide-slate-800 > :not([hidden]) ~ :not([hidden]),
+  .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]) {
+    border-color: #e2e8f0 !important;
+  }
+
+  /* Teks utama & sekunder di mode terang */
+  .text-white,
+  .text-slate-100 {
+    color: #0f172a !important;
+  }
+  .text-slate-200 {
+    color: #1e293b !important;
+  }
+  .text-slate-300 {
+    color: #334155 !important;
+  }
+  .text-slate-400 {
+    color: #475569 !important;
+  }
+  .text-slate-500,
+  .text-slate-600 {
+    color: #64748b !important;
+  }
+  .hover\:text-white:hover {
+    color: #0f172a !important;
+  }
+
+  /* Aksen warna agar tetap tajam & mudah dibaca di atas latar putih */
+  .text-blue-300,
+  .text-blue-400 {
+    color: #1d4ed8 !important;
+  }
+  .text-sky-300,
+  .text-sky-400 {
+    color: #0369a1 !important;
+  }
+  .text-cyan-300,
+  .text-cyan-400 {
+    color: #0e7490 !important;
+  }
+  .text-emerald-300,
+  .text-emerald-400 {
+    color: #047857 !important;
+  }
+  .text-purple-300,
+  .text-purple-400 {
+    color: #7e22ce !important;
+  }
+  .text-violet-300,
+  .text-violet-400 {
+    color: #6d28d9 !important;
+  }
+  .text-indigo-300,
+  .text-indigo-400 {
+    color: #4338ca !important;
+  }
+  .text-amber-300,
+  .text-amber-400 {
+    color: #b45309 !important;
+  }
+  .text-rose-300,
+  .text-rose-400 {
+    color: #be123c !important;
+  }
+  .text-red-300,
+  .text-red-400 {
+    color: #dc2626 !important;
+  }
+
+  /* Pertahankan teks putih pada tombol & badge berwarna solid */
+  .bg-blue-600.text-white, .bg-blue-500.text-white, .bg-blue-700.text-white,
+  .bg-emerald-600.text-white, .bg-emerald-500.text-white, .bg-emerald-700.text-white,
+  .bg-purple-600.text-white, .bg-purple-500.text-white, .bg-purple-700.text-white,
+  .bg-indigo-600.text-white, .bg-indigo-500.text-white, .bg-indigo-700.text-white,
+  .bg-rose-600.text-white, .bg-rose-500.text-white,
+  .bg-red-600.text-white, .bg-red-500.text-white,
+  .bg-amber-600.text-white, .bg-amber-500.text-white,
+  .bg-cyan-600.text-white, .bg-cyan-500.text-white,
+  .bg-sky-600.text-white, .bg-sky-500.text-white,
+  .bg-teal-600.text-white, .bg-teal-500.text-white,
+  .bg-violet-600.text-white, .bg-violet-500.text-white,
+  .bg-green-600.text-white, .bg-green-500.text-white,
+  .bg-blue-600 .text-white, .bg-emerald-600 .text-white, .bg-purple-600 .text-white,
+  .bg-indigo-600 .text-white, .bg-rose-600 .text-white, .bg-amber-600 .text-white,
+  .bg-purple-600 .text-cyan-400, .bg-blue-600 .text-cyan-400, .bg-indigo-600 .text-cyan-400,
+  .hover\:bg-blue-600:hover.hover\:text-white:hover {
+    color: #ffffff !important;
+  }
+
+  /* Shadow halus untuk kartu putih */
+  .bg-slate-900.border {
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  }
+
+  /* Overlay modal sedikit lebih lembut di mode terang */
+  .bg-black\/75,
+  .bg-black\/80 {
+    background-color: rgba(15, 23, 42, 0.45) !important;
+  }
+
+  /* Radius yang lebih tegas & rapi */
   .rounded-2xl {
     border-radius: 0.75rem !important;
   }
@@ -89,18 +232,18 @@
   }
 }
 
-/* Custom scrollbar dark mode yang bersih & nyaman digunakan */
+/* Custom scrollbar light mode yang bersih & nyaman digunakan */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #0b111e;
+  background: #f1f5f9;
 }
 ::-webkit-scrollbar-thumb {
-  background: #283548;
+  background: #cbd5e1;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3b4d66;
+  background: #94a3b8;
 }
