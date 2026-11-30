@@ -9,7 +9,7 @@ import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEE
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
   Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles,
-  FileSpreadsheet, Users, Search, TrendingUp, Download
+  FileSpreadsheet, Users, Search, TrendingUp, Download, Upload
 } from 'lucide-react';
 
 const excelGlobUrls = import.meta.glob('./*.xlsx', {
@@ -1824,6 +1824,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const [showRekapInputKabiro, setShowRekapInputKabiro] = useState(false);
   const [rekapFilterBiro, setRekapFilterBiro] = useState<string>('all');
   const [rekapSearchText, setRekapSearchText] = useState<string>('');
+  const [isImportingJobcard, setIsImportingJobcard] = useState(false);
   const [editingReleaseId, setEditingReleaseId] = useState<string | null>(null);
   const [editingReleaseVal, setEditingReleaseVal] = useState<string>('');
   const [drawingControlMap, setDrawingControlMap] = useState<Record<string, DrawingControlRow[]>>({});
@@ -3210,7 +3211,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
           'Plan Start': t.startDate || '-',
           'Plan Finish': t.endDate || '-',
           'Plan JO': t.jo || '-',
-          'Jobcard': '', // Dikosongkan sesuai permintaan user
+          'Jobcard': t.kodeJc || '',
+          'ID Tugas': t.id,
         };
       });
 
@@ -3229,6 +3231,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         { wch: 14 },  // Plan Finish
         { wch: 12 },  // Plan JO
         { wch: 18 },  // Jobcard
+        { wch: 38 },  // ID Tugas
       ];
 
       const wb = XLSX.utils.book_new();
@@ -3239,6 +3242,186 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       XLSX.writeFile(wb, `Form_Penugasan_Kabiro${biroSuffix}_${dateStr}.xlsx`);
     } catch (err: any) {
       alert('Gagal mengekspor file excel: ' + (err?.message || err));
+    }
+  };
+
+  const handleImportJobcardExcel = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsImportingJobcard(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const sheetName = wb.SheetNames[0];
+      if (!sheetName) {
+        alert('File Excel tidak memiliki sheet.');
+        return;
+      }
+      const sheet = wb.Sheets[sheetName];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: '' });
+      if (rawRows.length === 0) {
+        alert('File Excel kosong.');
+        return;
+      }
+
+      const getVal = (row: Record<string, any>, candidates: string[]): string => {
+        for (const [k, v] of Object.entries(row)) {
+          const nk = String(k).trim().toLowerCase().replace(/\s+/g, ' ');
+          if (candidates.includes(nk)) {
+            return String(v ?? '').trim();
+          }
+        }
+        return '';
+      };
+
+      // Kumpulkan semua task dari manualTasks (prioritaskan yang belum punya jobcard)
+      const allTasks: TaskItem[] = [];
+      Object.values(manualTasks).forEach(tasks => {
+        allTasks.push(...tasks);
+      });
+      const sortedCandidates = [
+        ...allTasks.filter(isFormInputTask),
+        ...allTasks.filter(t => !isFormInputTask(t)),
+      ];
+
+      const matchedTaskIds = new Set<string>();
+      const updates: { task: TaskItem; kodeJc: string }[] = [];
+      const notFoundRows: string[] = [];
+      let emptyJcRows = 0;
+
+      rawRows.forEach((row, idx) => {
+        const rawJc = getVal(row, ['jobcard', 'kode jobcard', 'kode_jc', 'kode jc', 'no jobcard', 'jc']);
+        const kodeJc = rawJc.trim().toUpperCase();
+        if (!kodeJc || kodeJc === '-') {
+          emptyJcRows++;
+          return;
+        }
+
+        const rowId = getVal(row, ['id tugas', 'task id', 'id']);
+        const rowBiro = getVal(row, ['biro']);
+        const rowPic = getVal(row, ['nama personel', 'personel', 'pic', 'nama']);
+        const rowProject = getVal(row, ['kode proyek', 'proyek', 'project']);
+        const rowDwgNum = getVal(row, ['drawing number', 'no. drawing', 'no drawing']);
+        const rowDwgName = getVal(row, ['drawing name', 'nama drawing']);
+        const rowDesc = getVal(row, ['deskripsi', 'deskripsi tugas']);
+        const rowStart = getVal(row, ['plan start', 'start date']);
+        const rowRev = getVal(row, ['rev']);
+
+        let matched: TaskItem | undefined;
+
+        // 1. Cocokkan langsung berdasarkan ID Tugas (paling akurat)
+        if (rowId) {
+          matched = sortedCandidates.find(t => t.id === rowId && !matchedTaskIds.has(t.id));
+        }
+
+        // 2. Fallback: cocokkan berdasarkan kombinasi Personel + Proyek + Drawing/Deskripsi (untuk file Excel lama tanpa ID Tugas)
+        if (!matched && rowPic) {
+          const cPic = cleanText(rowPic);
+          const cProj = cleanText(rowProject);
+          const cBiro = cleanText(rowBiro);
+          const cDwgNum = cleanText(rowDwgNum);
+          const cDwgName = cleanText(rowDwgName);
+          const cDesc = cleanText(rowDesc);
+
+          const pool = sortedCandidates.filter(t => {
+            if (matchedTaskIds.has(t.id)) return false;
+            if (cleanText(t.pic) !== cPic) return false;
+            if (cProj && cProj !== '-' && cleanText(t.project) !== cProj) return false;
+            if (cBiro && cBiro !== '-' && cleanText(t.biroName) !== cBiro) return false;
+            return true;
+          });
+
+          // Cari yang paling cocok berdasarkan drawing number / drawing name / deskripsi
+          matched = pool.find(t => {
+            const parts = splitTaskToDrawingParts(t.taskName || '');
+            const tNum = cleanText(parts.drawingNumber || '');
+            const tName = cleanText(parts.drawingName || t.taskName || '');
+            const tDesc = cleanText(t.deskripsi || t.taskName || '');
+            const numOk = cDwgNum && cDwgNum !== '-' && tNum && tNum === cDwgNum;
+            const nameOk = cDwgName && cDwgName !== '-' && tName && tName === cDwgName;
+            const descOk = cDesc && cDesc !== '-' && tDesc && tDesc === cDesc;
+            if (rowStart && rowStart !== '-' && t.startDate && t.startDate !== rowStart) {
+              return false;
+            }
+            if (rowRev && rowRev !== '-' && String(t.rev ?? '0') !== String(rowRev)) {
+              return false;
+            }
+            return Boolean(numOk || nameOk || descOk);
+          }) || pool.find(t => {
+            const parts = splitTaskToDrawingParts(t.taskName || '');
+            const tNum = cleanText(parts.drawingNumber || '');
+            const tName = cleanText(parts.drawingName || t.taskName || '');
+            const tDesc = cleanText(t.deskripsi || t.taskName || '');
+            return Boolean(
+              (cDwgNum && cDwgNum !== '-' && tNum === cDwgNum) ||
+              (cDwgName && cDwgName !== '-' && tName === cDwgName) ||
+              (cDesc && cDesc !== '-' && tDesc === cDesc)
+            );
+          }) || (pool.length === 1 ? pool[0] : undefined);
+        }
+
+        if (matched) {
+          matchedTaskIds.add(matched.id);
+          updates.push({ task: matched, kodeJc });
+        } else {
+          notFoundRows.push(`Baris ${idx + 2} (${rowPic || '-'} / ${kodeJc})`);
+        }
+      });
+
+      if (updates.length === 0) {
+        alert(
+          emptyJcRows === rawRows.length
+            ? 'Kolom "Jobcard" di file Excel masih kosong semua.'
+            : `Tidak ada baris yang cocok dengan data tugas.\n${notFoundRows.slice(0, 5).join('\n')}`
+        );
+        return;
+      }
+
+      let successCount = 0;
+      const failedMsgs: string[] = [];
+      const updatedMap = new Map<string, { kodeJc: string; jo?: string }>();
+
+      for (const { task, kodeJc } of updates) {
+        const hp = hourPlannerMap[cleanText(kodeJc)];
+        const payload: any = { kode_jc: kodeJc, status: 'approved' };
+        if (hp) payload.jo = String(hp.hour);
+        const { error } = await supabase.from('job_cards').update(payload).eq('id', task.id);
+        if (error) {
+          failedMsgs.push(`${task.pic} (${kodeJc}): ${error.message}`);
+        } else {
+          successCount++;
+          updatedMap.set(task.id, { kodeJc, ...(hp ? { jo: String(hp.hour) } : {}) });
+        }
+      }
+
+      if (updatedMap.size > 0) {
+        setManualTasks(prev => {
+          const next = { ...prev };
+          Object.keys(next).forEach(k => {
+            next[k] = next[k].map(t => {
+              const u = updatedMap.get(t.id);
+              return u ? { ...t, kodeJc: u.kodeJc, status: 'approved', ...(u.jo ? { jo: u.jo } : {}) } : t;
+            });
+          });
+          return next;
+        });
+        await loadAllJobCards();
+      }
+
+      let summary = `Berhasil mengupdate ${successCount} Jobcard secara otomatis!`;
+      if (emptyJcRows > 0) summary += `\n• ${emptyJcRows} baris dilewati (kolom Jobcard kosong).`;
+      if (notFoundRows.length > 0) {
+        summary += `\n• ${notFoundRows.length} baris tidak ditemukan datanya:\n  ${notFoundRows.slice(0, 5).join('\n  ')}${notFoundRows.length > 5 ? '\n  ...' : ''}`;
+      }
+      if (failedMsgs.length > 0) {
+        summary += `\n• ${failedMsgs.length} gagal disimpan ke database:\n  ${failedMsgs.slice(0, 3).join('\n  ')}`;
+      }
+      alert(summary);
+    } catch (err: any) {
+      alert('Gagal membaca file Excel Jobcard: ' + (err?.message || err));
+    } finally {
+      setIsImportingJobcard(false);
+      e.target.value = '';
     }
   };
 
@@ -3993,10 +4176,10 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   type="button"
                   onClick={() => setShowRekapInputKabiro(true)}
                   className="px-3 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition shadow-sm"
-                  title="Lihat rekap seluruh inputan form dari Kabiro dan Export Excel"
+                  title="Lihat rekap inputan form Kabiro, Export Excel, dan Import Jobcard"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Inputan Form Kabiro</span>
+                  <span>Update Jobcard</span>
                 </button>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
@@ -4693,17 +4876,17 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                 </div>
                 <div>
                   <h3 className="font-bold text-sm text-white flex items-center gap-2">
-                    Rekapitulasi Inputan Form Kabiro (Organik)
+                    Update Jobcard (Inputan Form Kabiro - Organik)
                     <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
                       {filteredRekapTasks.length} Tugas
                     </span>
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Daftar seluruh inputan form penugasan pegawai Organik (PKWTT &amp; PKWT) dari Kepala Biro
+                    Export inputan form pegawai Organik, isi kolom Jobcard di Excel, lalu Import kembali agar terisi otomatis
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => handleExportFormExcel(rekapFilterBiro === 'all' ? null : rekapFilterBiro)}
@@ -4713,6 +4896,20 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   <Download className="w-3.5 h-3.5" />
                   <span>Export Excel Form</span>
                 </button>
+                <label
+                  className={`px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-sm cursor-pointer ${isImportingJobcard ? 'opacity-60 pointer-events-none' : ''}`}
+                  title="Import file Excel yang sudah diisi kolom Jobcard agar terisi otomatis"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{isImportingJobcard ? 'Mengimpor...' : 'Import Excel Jobcard'}</span>
+                  <input
+                    type="file"
+                    accept=".xlsx, .xls"
+                    onChange={handleImportJobcardExcel}
+                    disabled={isImportingJobcard}
+                    className="hidden"
+                  />
+                </label>
                 <button
                   type="button"
                   onClick={() => setShowRekapInputKabiro(false)}
