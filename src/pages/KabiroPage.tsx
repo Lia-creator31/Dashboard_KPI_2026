@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, findDrawingPlanInfo, calculatePlanFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
 import KpiDashboardPage from './KpiDashboardPage';
-import { DeptWeeklyTimeOffPanel, CutiSakitPanel, fetchSisaCuti, SisaCutiData } from './RendalPage';
+import { DeptWeeklyTimeOffPanel, CutiSakitPanel, fetchSisaCuti, SisaCutiData, getKadepForDept, isPimpinanDivDept } from './RendalPage';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
   Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles, Search, TrendingUp,
@@ -804,7 +804,11 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   }, [getSubconMembersForBiro]);
 
   const getBiroMembers = useCallback((biroName: string) => {
-    const list = allParsedFromExcel.filter(p => isBiroMatch(p.biro, biroName) && !p.status.toLowerCase().includes('outsourcing'));
+    const list = allParsedFromExcel.filter(p =>
+      isBiroMatch(p.biro, biroName) &&
+      !p.status.toLowerCase().includes('outsourcing') &&
+      !isPimpinanDivDept(p.jabatan)
+    );
     if (list.length === 0 && user && user.nama && isBiroMatch(detectedKabiroInfo?.biroName || '', biroName)) {
       return [{
         nama: user.nama,
@@ -820,15 +824,16 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
 
   const allDeptMembers = useMemo(() => {
     if (!selectedDept) return [];
+    const kadeps = getKadepForDept(allParsedFromExcel, selectedDept.name);
     const biroMembers = selectedDept.biros.flatMap(biro => getBiroMembers(biro.name));
     const seen = new Set<string>();
-    return biroMembers.filter(p => {
+    return [...kadeps, ...biroMembers].filter(p => {
       const id = p.nip || p.nama;
       if (seen.has(id)) return false;
       seen.add(id);
       return true;
     });
-  }, [selectedDept, getBiroMembers]);
+  }, [selectedDept, allParsedFromExcel, getBiroMembers]);
 
   const toggleAccordion = (cardKey: string) => {
     setExpandedCards(prev => ({ ...prev, [cardKey]: !prev[cardKey] }));
@@ -1278,6 +1283,13 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     return isBiroMatch(biroName, detectedKabiroInfo.biroName);
   }, [detectedKabiroInfo]);
 
+  // Helper untuk memeriksa apakah suatu departemen adalah milik Kabiro yang sedang login
+  const isMyDept = useCallback((deptName: string) => {
+    if (!detectedKabiroInfo) return true;
+    if (detectedKabiroInfo.dept && detectedKabiroInfo.dept.name === deptName) return true;
+    return isBiroMatch(deptName, detectedKabiroInfo.deptName);
+  }, [detectedKabiroInfo]);
+
   // Semua departemen tetap ditampilkan
   const filteredDepartments = (departmentsData || []).filter(dept => dept.name.toLowerCase().includes(searchQuery.toLowerCase()));
   const filteredSubconDepartments = (departmentsData || []).filter(dept => dept.name.toLowerCase().includes(subconSearch.toLowerCase()));
@@ -1290,7 +1302,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const currentActiveBiroKey = useMemo(() => cleanText(currentActiveBiroName), [currentActiveBiroName]);
   const currentActiveBiroTasks = useMemo(() => manualTasks[currentActiveBiroKey] || [], [manualTasks, currentActiveBiroKey]);
   
-  const currentBiroMembers = selectedFormBiro ? getBiroMembers(selectedFormBiro.biroName) : [];
+  // Memastikan data Kadep muncul saat diklik
+  const currentBiroMembers = useMemo(() => {
+    if (!selectedFormBiro) return [];
+    if (selectedFormBiro.biroName.startsWith('Kepala ')) {
+      return getKadepForDept(allParsedFromExcel, selectedFormBiro.deptName);
+    }
+    return getBiroMembers(selectedFormBiro.biroName);
+  }, [selectedFormBiro, allParsedFromExcel, getBiroMembers]);
   const [customSubconNames, setCustomSubconNames] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('custom_subcon_members_v1') || '[]');
@@ -2124,6 +2143,55 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
               sisaCuti={sisaCuti}
             />
 
+            {/* Baris Kadep (Hanya Tombol Rekap Absensi, sesuai departemen Kabiro) */}
+            {(() => {
+              const kadepList = getKadepForDept(allParsedFromExcel, selectedDept.name);
+              if (kadepList.length > 0) {
+                const allowedKadep = isMyDept(selectedDept.name);
+                return (
+                  <div className={`bg-slate-900 border rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2 transition ${
+                    allowedKadep ? 'border-slate-800 hover:border-purple-500/50' : 'border-slate-800/60 opacity-60 bg-slate-950/40'
+                  }`}>
+                    <div className="flex items-center gap-2">
+                      <div className={`w-8 h-8 rounded-lg border flex items-center justify-center font-bold text-xs ${
+                        allowedKadep ? 'bg-purple-500/10 border-purple-500/20 text-purple-400' : 'bg-slate-900 border-slate-800 text-slate-500'
+                      }`}>K</div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`font-semibold text-sm ${allowedKadep ? 'text-white' : 'text-slate-400'}`}>Kepala {selectedDept.name}</span>
+                          {allowedKadep ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30">Kadep Anda</span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-mono text-slate-500 bg-slate-900 border border-slate-800 flex items-center gap-1">
+                              <Lock className="w-2.5 h-2.5 text-slate-500" /> Terkunci
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400">{kadepList.length} Pegawai</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {allowedKadep ? (
+                        <button
+                          onClick={() => {
+                            setSelectedFormBiro({ biroName: `Kepala ${selectedDept.name}`, deptName: selectedDept.name });
+                            setFormPageMode('absensi');
+                          }}
+                          className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded cursor-pointer transition flex items-center gap-1"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>Rekap Absensi</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 italic py-1 px-2">Tidak memiliki akses</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+              return null;
+            })()}
+
             <div className="space-y-2">
               {selectedDept.biros.map((biro) => {
                 const allowed = isMyBiro(biro.name);
@@ -2183,14 +2251,19 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
               <div className="flex items-center gap-2 flex-wrap">
                 {/* TOMBOL UPLOAD & PLANNER DIHAPUS UNTUK KABIRO */}
                 <div className="flex gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
-                  <button onClick={() => setFormPageMode('members')}
-                    className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'members' ? 'bg-blue-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
-                    Anggota ({currentBiroMembers.length})
-                  </button>
-                  <button onClick={() => setFormPageMode('form')}
-                    className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'form' ? 'bg-emerald-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
-                    Form
-                  </button>
+                  {/* Sembunyikan tab Anggota & Form khusus untuk Kadep */}
+                  {!selectedFormBiro.biroName.startsWith('Kepala ') && (
+                    <>
+                      <button onClick={() => setFormPageMode('members')}
+                        className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'members' ? 'bg-blue-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
+                        Anggota ({currentBiroMembers.length})
+                      </button>
+                      <button onClick={() => setFormPageMode('form')}
+                        className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'form' ? 'bg-emerald-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
+                        Form
+                      </button>
+                    </>
+                  )}
                   <button onClick={() => setFormPageMode('absensi')}
                     className={`px-3 py-1 rounded transition cursor-pointer flex items-center gap-1.5 ${formPageMode === 'absensi' ? 'bg-purple-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
                     <Clock className="w-3.5 h-3.5 text-cyan-400" />
@@ -2796,77 +2869,4 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
-                  <span className="text-[10px] text-cyan-400 font-mono">Bisa diedit</span>
-                </div>
-                <input
-                  type="text"
-                  value={editFormData.taskName}
-                  onChange={(e) => setEditFormData(prev => ({ ...prev, taskName: e.target.value }))}
-                  placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              {/* Baris 5: Jadwal Start & Finish */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-400 mb-1">
-                    {accessMode === 'organik' ? 'Plan Start' : 'Tanggal Mulai'} <span className="text-rose-400">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    value={editFormData.startDate}
-                    onChange={(e) => {
-                      const newStart = e.target.value;
-                      const calcFinish = calculatePlanFinish(newStart, editFormData.jo);
-                      setEditFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
-                    }}
-                    required
-                    style={{ colorScheme: 'dark' }}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-400">
-                      {accessMode === 'organik' ? 'Plan Finish' : 'Tanggal Selesai'} <span className="text-rose-400">*</span>
-                    </label>
-                    {editFormData.jo && editFormData.startDate && (
-                      <span className="text-[10px] text-cyan-400 font-mono">Otomatis · Bisa diedit</span>
-                    )}
-                  </div>
-                  <input
-                    type="date"
-                    value={editFormData.endDate}
-                    onChange={(e) => setEditFormData(prev => ({ ...prev, endDate: e.target.value }))}
-                    required
-                    style={{ colorScheme: 'dark' }}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-800 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingTask(null)}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-lg cursor-pointer transition"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg cursor-pointer transition shadow-md"
-                >
-                  Simpan Perubahan
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-      
-      {/* MODAL PLANNER TELAH DIHAPUS SEPENUHNYA UNTUK KABIRO */}
-    </div>
-  );
-}
+ 
