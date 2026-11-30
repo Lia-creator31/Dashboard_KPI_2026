@@ -610,13 +610,13 @@ function Donut({ value, size = 120, color, text, stroke = 10 }: {
   const label = text ?? (value === null ? '—' : String(Math.round(value)));
   return (
     <svg width={size} height={size} viewBox="0 0 120 120" role="img" aria-label={label}>
-      <circle cx="60" cy="60" r={r} fill="none" stroke="#24324f" strokeWidth={stroke} />
+      <circle cx="60" cy="60" r={r} fill="none" stroke="#e2e8f0" strokeWidth={stroke} />
       {dash > 0 && (
         <circle cx="60" cy="60" r={r} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round"
           strokeDasharray={`${dash} ${c}`} transform="rotate(-90 60 60)" />
       )}
-      <text x="60" y="60" textAnchor="middle" dominantBaseline="central" fontSize={size >= 150 ? 34 : size >= 100 ? 26 : 20}
-        fontWeight={800} fill="#e6edf7">{label}</text>
+      <text x="60" y="60" textAnchor="middle" dominantBaseline="central" fontSize={size >= 150 ? 36 : size >= 100 ? 28 : 22}
+        fontWeight={900} fill="#0f172a">{label}</text>
     </svg>
   );
 }
@@ -624,7 +624,7 @@ function Donut({ value, size = 120, color, text, stroke = 10 }: {
 function Pill({ score }: { score: number | null }) {
   const cat = getCategory(score);
   return (
-    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full text-slate-950 whitespace-nowrap" style={{ background: cat.color }}>
+    <span className="text-xs font-bold px-3 py-0.5 rounded-full text-slate-950 whitespace-nowrap" style={{ background: cat.color }}>
       {cat.label}
     </span>
   );
@@ -672,9 +672,9 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
         <div className="overflow-x-auto pb-1">
           <div className="flex gap-2" style={{ minWidth: rows.length * 64 + 36 }}>
             {/* Sumbu Y */}
-            <div className="relative shrink-0 w-7" style={{ height: H }}>
+            <div className="relative shrink-0 w-8" style={{ height: H }}>
               {[100, 75, 50, 25, 0].map(t => (
-                <span key={t} className="absolute right-0 text-[9px] text-slate-500 -translate-y-1/2" style={{ top: `${100 - t}%` }}>{t}</span>
+                <span key={t} className="absolute right-0 text-[11px] font-semibold text-slate-500 -translate-y-1/2" style={{ top: `${100 - t}%` }}>{t}</span>
               ))}
             </div>
             <div className="flex-1 min-w-0">
@@ -695,13 +695,13 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                       style={{ opacity: dim ? 0.45 : 1 }}>
                       {r.kpi !== null ? (
                         <>
-                          <div className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[44px] rounded-t-md ${isSel ? 'ring-2 ring-white' : ''}`}
+                          <div className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[44px] rounded-t-md ${isSel ? 'ring-2 ring-blue-600' : ''}`}
                             style={{ height: `${Math.max(0, Math.min(100, r.kpi))}%`, background: cat.color }} />
-                          <span className="absolute left-0 right-0 text-center text-[10px] font-bold text-slate-100"
+                          <span className="absolute left-0 right-0 text-center text-xs font-extrabold text-slate-100"
                             style={{ bottom: `calc(${Math.max(0, Math.min(100, r.kpi))}% + 2px)` }}>{fmt(r.kpi, 0)}</span>
                         </>
                       ) : (
-                        <span className="absolute left-0 right-0 bottom-1 text-center text-[10px] text-slate-500">—</span>
+                        <span className="absolute left-0 right-0 bottom-1 text-center text-xs text-slate-500">—</span>
                       )}
                     </div>
                   );
@@ -712,7 +712,7 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                 {rows.map(r => (
                   <div key={r.project} title={r.project}
                     onClick={() => setSelected(prev => (prev === r.project ? null : r.project))}
-                    className={`flex-1 min-w-[52px] text-center text-[10px] font-mono truncate cursor-pointer ${selected === r.project ? 'text-white font-bold' : 'text-emerald-400'}`}>
+                    className={`flex-1 min-w-[52px] text-center text-xs font-mono font-semibold truncate cursor-pointer ${selected === r.project ? 'text-white font-bold' : 'text-emerald-400'}`}>
                     {r.project}
                   </div>
                 ))}
