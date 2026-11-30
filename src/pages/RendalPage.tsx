@@ -1822,6 +1822,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const [showKpi, setShowKpi] = useState(false);
   const [showRekapDivisi, setShowRekapDivisi] = useState(user.role === 'rekap');
   const [showRekapInputKabiro, setShowRekapInputKabiro] = useState(false);
+  const [rekapTab, setRekapTab] = useState<'export' | 'import'>('export');
+  const [recentlyImportedIds, setRecentlyImportedIds] = useState<string[]>([]);
   const [rekapFilterBiro, setRekapFilterBiro] = useState<string>('all');
   const [rekapSearchText, setRekapSearchText] = useState<string>('');
   const [isImportingJobcard, setIsImportingJobcard] = useState(false);
@@ -3163,22 +3165,27 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     loadAllJobCards();
   };
 
-  const isFormInputTask = (t: TaskItem): boolean => {
-    // Khusus tugas pegawai Organik saja (Outsourcing gausah dimasukkan)
-    // 1. Exclude jika Work Order Subkon/Outsourcing (prefix WO-...)
+  const isOrganicTask = (t: TaskItem): boolean => {
+    // Khusus tugas pegawai Organik saja (Outsourcing tidak dimasukkan)
     if (SUBCON_WO_PREFIX_RE.test(String(t.kodeJc || '').trim())) {
       return false;
     }
-    // 2. Exclude jika nama personil terdaftar sebagai outsourcing
     const cleanPic = cleanText(t.pic || '');
     if (cleanPic && dynamicOutsourcingList.some(os => cleanText(os.nama) === cleanPic)) {
       return false;
     }
-    // 3. Hanya tugas Organik hasil isian form (status 'pending' atau belum memiliki kode Jobcard)
-    if (t.status === 'pending' || !t.kodeJc || t.kodeJc.trim() === '' || t.kodeJc === '-') {
-      return true;
-    }
-    return false;
+    return true;
+  };
+
+  const isFormInputTask = (t: TaskItem): boolean => {
+    if (!isOrganicTask(t)) return false;
+    // Tugas Organik yang belum memiliki kode Jobcard / masih pending
+    return t.status === 'pending' || !t.kodeJc || t.kodeJc.trim() === '' || t.kodeJc === '-';
+  };
+
+  const isFilledJobcardTask = (t: TaskItem): boolean => {
+    if (!isOrganicTask(t)) return false;
+    return Boolean(t.kodeJc && t.kodeJc.trim() !== '' && t.kodeJc !== '-');
   };
 
   const handleExportFormExcel = (targetBiro?: string | null) => {
@@ -3405,6 +3412,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
           });
           return next;
         });
+        setRecentlyImportedIds(Array.from(updatedMap.keys()));
+        setRekapTab('import');
         await loadAllJobCards();
       }
 
@@ -3425,27 +3434,51 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     }
   };
 
+  const pendingJobcardCount = useMemo(() => {
+    let count = 0;
+    Object.values(manualTasks).forEach(tasks => {
+      tasks.forEach(t => { if (isFormInputTask(t)) count++; });
+    });
+    return count;
+  }, [manualTasks, dynamicOutsourcingList]);
+
+  const filledJobcardCount = useMemo(() => {
+    let count = 0;
+    Object.values(manualTasks).forEach(tasks => {
+      tasks.forEach(t => { if (isFilledJobcardTask(t)) count++; });
+    });
+    return count;
+  }, [manualTasks, dynamicOutsourcingList]);
+
   const formBiroNames = useMemo(() => {
     const set = new Set<string>();
+    const pred = rekapTab === 'export' ? isFormInputTask : isFilledJobcardTask;
     Object.values(manualTasks).forEach(tasks => {
       tasks.forEach(t => {
-        if (isFormInputTask(t) && t.biroName) {
+        if (pred(t) && t.biroName) {
           set.add(t.biroName);
         }
       });
     });
     return Array.from(set).sort();
-  }, [manualTasks]);
+  }, [manualTasks, rekapTab, dynamicOutsourcingList]);
 
   const filteredRekapTasks = useMemo(() => {
     const list: TaskItem[] = [];
+    const pred = rekapTab === 'export' ? isFormInputTask : isFilledJobcardTask;
     Object.entries(manualTasks).forEach(([bKey, tasks]) => {
       if (rekapFilterBiro !== 'all' && cleanText(bKey) !== cleanText(rekapFilterBiro)) {
         return;
       }
-      const formOnly = tasks.filter(isFormInputTask);
-      list.push(...formOnly);
+      const matched = tasks.filter(pred);
+      list.push(...matched);
     });
+
+    // Di tab Import, tampilkan data yang baru saja diimport di paling atas
+    if (rekapTab === 'import' && recentlyImportedIds.length > 0) {
+      const recentSet = new Set(recentlyImportedIds);
+      list.sort((a, b) => Number(recentSet.has(b.id)) - Number(recentSet.has(a.id)));
+    }
 
     if (!rekapSearchText.trim()) return list;
     const q = rekapSearchText.toLowerCase();
@@ -3458,7 +3491,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       (t.deskripsi && t.deskripsi.toLowerCase().includes(q)) ||
       (t.kodeJc && t.kodeJc.toLowerCase().includes(q))
     );
-  }, [manualTasks, rekapFilterBiro, rekapSearchText]);
+  }, [manualTasks, rekapTab, rekapFilterBiro, rekapSearchText, recentlyImportedIds, dynamicOutsourcingList]);
 
   const filteredDepartments = (departmentsData || []).filter(dept => dept.name.toLowerCase().includes(searchQuery.toLowerCase()));
   const filteredSubconDepartments = (departmentsData || []).filter(dept => dept.name.toLowerCase().includes(subconSearch.toLowerCase()));
@@ -4876,40 +4909,45 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                 </div>
                 <div>
                   <h3 className="font-bold text-sm text-white flex items-center gap-2">
-                    Update Jobcard (Inputan Form Kabiro - Organik)
+                    Update Jobcard (Organik)
                     <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
                       {filteredRekapTasks.length} Tugas
                     </span>
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Export inputan form pegawai Organik, isi kolom Jobcard di Excel, lalu Import kembali agar terisi otomatis
+                    {rekapTab === 'export'
+                      ? 'Daftar tugas yang belum memiliki Jobcard — Export ke Excel lalu isi kolom Jobcard'
+                      : 'Daftar tugas yang sudah terisi Jobcard — Import file Excel agar Jobcard terisi otomatis dan tetap tampil di sini'}
                   </p>
                 </div>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => handleExportFormExcel(rekapFilterBiro === 'all' ? null : rekapFilterBiro)}
-                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-sm cursor-pointer"
-                  title="Export data form ini ke file Excel (kolom diperlebar, Jobcard kosong)"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export Excel Form</span>
-                </button>
-                <label
-                  className={`px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-sm cursor-pointer ${isImportingJobcard ? 'opacity-60 pointer-events-none' : ''}`}
-                  title="Import file Excel yang sudah diisi kolom Jobcard agar terisi otomatis"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{isImportingJobcard ? 'Mengimpor...' : 'Import Excel Jobcard'}</span>
-                  <input
-                    type="file"
-                    accept=".xlsx, .xls"
-                    onChange={handleImportJobcardExcel}
-                    disabled={isImportingJobcard}
-                    className="hidden"
-                  />
-                </label>
+                {rekapTab === 'export' ? (
+                  <button
+                    type="button"
+                    onClick={() => handleExportFormExcel(rekapFilterBiro === 'all' ? null : rekapFilterBiro)}
+                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-sm cursor-pointer"
+                    title="Export data form yang belum ada Jobcard ke file Excel"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export Excel Form</span>
+                  </button>
+                ) : (
+                  <label
+                    className={`px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-sm cursor-pointer ${isImportingJobcard ? 'opacity-60 pointer-events-none' : ''}`}
+                    title="Import file Excel yang sudah diisi kolom Jobcard agar terisi otomatis"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{isImportingJobcard ? 'Mengimpor...' : 'Import Excel Jobcard'}</span>
+                    <input
+                      type="file"
+                      accept=".xlsx, .xls"
+                      onChange={handleImportJobcardExcel}
+                      disabled={isImportingJobcard}
+                      className="hidden"
+                    />
+                  </label>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowRekapInputKabiro(false)}
@@ -4918,6 +4956,40 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   <X className="w-5 h-5" />
                 </button>
               </div>
+            </div>
+
+            {/* Sub-halaman Tab Export & Import (dalam 1 fitur Update Jobcard) */}
+            <div className="px-4 pt-2.5 bg-slate-950 border-b border-slate-800 flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => { setRekapTab('export'); setRekapFilterBiro('all'); }}
+                className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
+                  rekapTab === 'export'
+                    ? 'border-emerald-500 text-emerald-400 bg-slate-900'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export (Belum Ada Jobcard)</span>
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-400">
+                  {pendingJobcardCount}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setRekapTab('import'); setRekapFilterBiro('all'); }}
+                className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
+                  rekapTab === 'import'
+                    ? 'border-blue-500 text-blue-400 bg-slate-900'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Import (Jobcard Terisi)</span>
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400">
+                  {filledJobcardCount}
+                </span>
+              </button>
             </div>
 
             {/* Filter and Search Bar */}
@@ -4985,8 +5057,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                     <tbody className="divide-y divide-slate-800/80 text-slate-300">
                       {filteredRekapTasks.map((t, idx) => {
                         const parts = splitTaskToDrawingParts(t.taskName || '');
+                        const isRecentlyImported = rekapTab === 'import' && recentlyImportedIds.includes(t.id);
                         return (
-                          <tr key={t.id || idx} className="hover:bg-slate-900/50 transition">
+                          <tr key={t.id || idx} className={`hover:bg-slate-900/50 transition ${isRecentlyImported ? 'bg-emerald-500/10' : ''}`}>
                             <td className="py-2.5 px-3 text-slate-500 text-center font-mono">{idx + 1}</td>
                             <td className="py-2.5 px-3 font-medium text-slate-200 whitespace-nowrap">{t.biroName || '-'}</td>
                             <td className="py-2.5 px-3 font-semibold text-white whitespace-nowrap">{t.pic || '-'}</td>
@@ -5012,9 +5085,16 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                             <td className="py-2.5 px-2 text-center font-mono text-amber-300">{t.jo || '-'}</td>
                             <td className="py-2.5 px-3 text-center whitespace-nowrap">
                               {t.kodeJc ? (
-                                <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono text-[11px]">
-                                  {t.kodeJc}
-                                </span>
+                                <div className="inline-flex items-center gap-1">
+                                  <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono text-[11px] font-semibold">
+                                    {t.kodeJc}
+                                  </span>
+                                  {isRecentlyImported && (
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 border border-blue-500/30 text-[10px] font-bold">
+                                      Baru
+                                    </span>
+                                  )}
+                                </div>
                               ) : (
                                 <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px]">
                                   Kosong di Excel
