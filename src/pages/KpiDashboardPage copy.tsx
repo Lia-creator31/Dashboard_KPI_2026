@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import * as XLSX from 'xlsx';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
-import { projectCandidates, dedupeRows } from '../lib/projectCandidates';
-import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers } from 'lucide-react';
+import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate } from '../lib/projectCandidates';
+import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X } from 'lucide-react';
+import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
 interface KpiDashboardPageProps {
   user: UserSession;
@@ -42,7 +45,9 @@ interface JobCardRow {
   rev: string;
   release: string;
   realJo: number;
+  typeDrawing?: string;
   fromRealisasi?: boolean;   // true = diambil dari file Realisasi JO (tidak ada di job_cards)
+  noJobcardDesc?: boolean;   // true = baris tanpa kode jobcard, deskripsi dari WO/Description
 }
 
 // Anggota organik dari master IM4 (dipakai agar semua anggota biro tampil walau belum punya job card)
@@ -50,6 +55,22 @@ interface MemberRow {
   nama: string;
   biro: string;
   dept: string;
+}
+
+interface MonthlyEfisiensiDetail {
+  month: string;
+  planReleaseScore: number;   // Nilai klasifikasi Plan Finish vs Release (%)
+  regAcc: number | null;      // % timesheet tidak overtime
+  otAcc: number | null;       // % timesheet overtime
+  tsScore: number | null;     // Ts (%) = ((Tidak OT + OT) / 2)
+  finalScore: number;         // Nilai Pertama% x Ts%
+  cardCount: number;
+  releaseDrawingPct: number | null;
+  releaseDrawingReleased: number;
+  releaseDrawingTotal: number;
+  nonReleaseDrawingPct: number | null;
+  nonReleaseDrawingReleased: number;
+  nonReleaseDrawingTotal: number;
 }
 
 interface PersonScore {
@@ -62,6 +83,13 @@ interface PersonScore {
   targetRev0: number;
   onTimeRev0: number;
   pendingCount: number;
+  releaseDrawingPct: number | null;
+  releaseDrawingReleased: number;
+  releaseDrawingTotal: number;
+  nonReleaseDrawingPct: number | null;
+  nonReleaseDrawingReleased: number;
+  nonReleaseDrawingTotal: number;
+  monthlyEfisiensi: MonthlyEfisiensiDetail[];
 }
 
 interface BiroScore {
@@ -146,140 +174,17 @@ function saveLocalRelease(id: string, val: string) {
 }
 
 /* ===== Sinkronisasi Release Drawing otomatis dari Google Drive ===== */
-const GAS_DRAWING_API_URL = 'https://script.google.com/macros/s/AKfycbx7bLS2vj_oeW4xDFp3a98A19pN347TuQHRceeFVxZZVC84E398vb4rqEK2SQ0JxMpD/exec';
-const GOOGLE_DRIVE_SHEETS = [
-  { id: '1CBL96MejQnswfg_sLIkwkK9K594S9hDWoSGDBIeIBNo', projectKey: 'M000313', title: 'Drawing Control GEOMARIN V (M000313)' },
-  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000304', title: 'Drawing Control FRIGATE 140 M (W000304-305)' },
-  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000305', title: 'Drawing Control FRIGATE 140 M (W000304-305)' },
-  { id: '19qiMBb1b7qmeRXkFNTbh-eKtVEKDUTgshloa116HQ48', projectKey: 'W000308', title: 'Drawing Control LPD UAE USED (W000308)' },
-  { id: '16rrjyU60BmzRIYFL3I1WRLkw_AfJPUwi8vZiJx2LYCg', projectKey: 'W000314', title: 'Drawing Control KSR 20 M ALU (W000314)' },
-  { id: '1uv2D4ECJ0z-NWP8byzXTkkM17MKD6f0r-RCtKjpG5Hs', projectKey: 'M000312', title: 'Drawing Control PENGAWASAN & PELAYANAN PULAU (M000312)' },
-  { id: '1eTO-dvVd3psdP4mFQc2ZQW_Z-lyooCb2TVjR4mYTbDw', projectKey: 'W000311', title: 'Drawing Control KSSR 18 M (W000311)' },
-  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKjpAMfo', projectKey: 'W000306', title: 'Drawing Control LD PN 124 M. (W000306-307)' },
-  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000307', title: 'Drawing Control LD PN 124 M. (W000306-307)' },
-  { id: '1l0ZoTCctHrmkruIkC4Gk1NtoqsugMVGABrsf3yb6PHo', projectKey: 'KSOT', title: 'Drawing Control KSOT' },
-  { id: '1jGNHh9HhSrPlEv7JZvtW8ToMU2ADrT0yE87tk9E53zY', projectKey: 'LCU', title: 'Drawing Control LCU LD PN 124 M' },
-  { id: '1XsrklFhcUkjgfEjuT4jDRWx6Uufsj8Jt', projectKey: 'FFBNW', title: 'Drawing Control FFBNW FRIGATE 140 M' },
-];
-
-interface DrawingControlRow {
-  noDwg: string;
-  drawingName: string;
-  fullDeskripsi: string;
-  rev: string;
-  finishDate: string;
-}
-
-const indoMonthsMap: Record<string, string> = {
-  jan: '01', januari: '01', january: '01', feb: '02', februari: '02', february: '02',
-  mar: '03', maret: '03', march: '03', apr: '04', april: '04', mei: '05', may: '05',
-  jun: '06', juni: '06', june: '06', jul: '07', juli: '07', july: '07',
-  agu: '08', ags: '08', agustus: '08', aug: '08', august: '08',
-  sep: '09', september: '09', okt: '10', oktober: '10', oct: '10', october: '10',
-  nov: '11', november: '11', des: '12', desember: '12', dec: '12', december: '12'
-};
-
-function parseDriveDate(val: any): string {
-  if (!val) return '';
-  let str = String(val).trim();
-  if (!str || str === '-' || str.toLowerCase() === 'nan') return '';
-  str = str.replace(/^(senin|selasa|rabu|kamis|jumat|sabtu|minggu|mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s*/i, '').trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
-  const mJs = str.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/);
-  if (mJs) {
-    const mon = indoMonthsMap[mJs[1].toLowerCase()] || indoMonthsMap[mJs[1].toLowerCase().slice(0, 3)] || '01';
-    return `${mJs[3]}-${mon}-${mJs[2].padStart(2, '0')}`;
-  }
-  const mDdMon = str.match(/^(\d{1,2})[-/\s]+([A-Za-z]+)[-/\s]+(\d{2,4})/);
-  if (mDdMon) {
-    let y = mDdMon[3]; if (y.length === 2) y = '20' + y;
-    const mon = indoMonthsMap[mDdMon[2].toLowerCase()] || indoMonthsMap[mDdMon[2].toLowerCase().slice(0, 3)] || '01';
-    return `${y}-${mon}-${mDdMon[1].padStart(2, '0')}`;
-  }
-  const mYMon = str.match(/^(\d{4})[-/\s]+([A-Za-z]+)[-/\s]+(\d{1,2})/);
-  if (mYMon) {
-    const mon = indoMonthsMap[mYMon[2].toLowerCase()] || indoMonthsMap[mYMon[2].toLowerCase().slice(0, 3)] || '01';
-    return `${mYMon[1]}-${mon}-${mYMon[3].padStart(2, '0')}`;
-  }
-  const mDmy = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-  if (mDmy) return `${mDmy[3]}-${mDmy[2].padStart(2, '0')}-${mDmy[1].padStart(2, '0')}`;
-  const mYmd = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-  if (mYmd) return `${mYmd[1]}-${mYmd[2].padStart(2, '0')}-${mYmd[3].padStart(2, '0')}`;
-  const num = Number(str);
-  if (!isNaN(num) && num > 30000 && num < 60000) {
-    return new Date(Math.round((num - 25569) * 86400 * 1000)).toISOString().split('T')[0];
-  }
-  return '';
-}
-
-const kpiDrawingCache = new Map<string, DrawingControlRow[]>();
+const parseDriveDate = parseDrawingControlDate;
 
 function isKnownDriveProject(projectCode: string): boolean {
+  if (findMatchingDriveSheet(projectCode)) return true;
   const cands = projectCandidates(projectCode);
   if (!cands.length) cands.push(projectCode);
-  return cands.some(c => {
-    const cp = cleanText(c);
-    return cp && GOOGLE_DRIVE_SHEETS.some(s => cleanText(s.projectKey) === cp || cp.includes(cleanText(s.projectKey)));
-  });
-}
-
-async function fetchDrawingRowsRaw(projectCode: string): Promise<DrawingControlRow[]> {
-  const cleanProj = cleanText(projectCode);
-  if (!cleanProj) return [];
-  try {
-    const res = await fetch(`${GAS_DRAWING_API_URL}?project=${encodeURIComponent(projectCode.trim())}`);
-    if (res.ok) {
-      const json = await res.json();
-      if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-        return json.data.map((item: any) => ({
-          noDwg: String(item.noDwg || '').trim(),
-          drawingName: String(item.drawingName || '').trim(),
-          fullDeskripsi: String(item.deskripsi || item.fullDeskripsi || `${item.noDwg || ''}-${item.drawingName || ''}`).trim(),
-          rev: String(item.rev || '0').trim(),
-          finishDate: String(item.finishDate || '').trim(),
-        }));
-      }
-    }
-  } catch {}
-  const match = GOOGLE_DRIVE_SHEETS.find(s => cleanText(s.projectKey) === cleanProj || cleanProj.includes(cleanText(s.projectKey)));
-  if (match) {
-    try {
-      const res = await fetch(`https://docs.google.com/spreadsheets/d/${match.id}/gviz/tq?tqx=out:csv&sheet=Drawing%20Control%20(2)`);
-      if (res.ok) {
-        const wb = XLSX.read(await res.text(), { type: 'string' });
-        const rawRows: any[][] = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
-        const rows: DrawingControlRow[] = [];
-        for (let r = 1; r < rawRows.length; r++) {
-          const row = rawRows[r]; if (!row) continue;
-          const noDwg = String(row[0] || '').trim();
-          const dwgName = String(row[1] || '').trim();
-          if (!noDwg && !dwgName) continue;
-          rows.push({
-            noDwg, drawingName: dwgName,
-            fullDeskripsi: (noDwg && dwgName) ? `${noDwg}-${dwgName}` : (dwgName || noDwg),
-            rev: String(row[14] || '0').trim(),
-            finishDate: String(row[15] || '').trim(),
-          });
-        }
-        if (rows.length > 0) return rows;
-      }
-    } catch {}
-  }
-  return [];
+  return cands.some(c => !!findMatchingDriveSheet(c));
 }
 
 async function fetchDrawingRowsFor(projectCode: string): Promise<DrawingControlRow[]> {
-  const cacheKey = cleanText(projectCode);
-  if (cacheKey && kpiDrawingCache.has(cacheKey)) {
-    const cached = kpiDrawingCache.get(cacheKey)!;
-    if (cached.length > 0) return cached;
-  }
-  const cands = projectCandidates(projectCode);
-  if (!cands.length) cands.push(projectCode);
-  const results = await Promise.all(cands.map(c => fetchDrawingRowsRaw(c).catch(() => [] as DrawingControlRow[])));
-  const deduped = dedupeRows(results.flat());
-  if (cacheKey && deduped.length > 0) kpiDrawingCache.set(cacheKey, deduped);
-  return deduped;
+  return fetchDrawingControlRowsForProject(projectCode);
 }
 
 function normalizeDrawingSpacing(desc: string): string {
@@ -292,11 +197,17 @@ function normalizeDrawingSpacing(desc: string): string {
 function extractDrawingNumber(desc: string): string {
   let s = normalizeDrawingSpacing(desc);
   s = s.replace(/^R(?:EV)?\.?\s*\d{0,2}\s*[-\s_:]\s*/i, '');
+  // Hilangkan kode proyek di awal deskripsi (mis. "W000314 - E25291.01100_ R0_..." atau "KCR60M - E25291.01100...") agar yang terambil adalah nomor gambarnya
+  s = s.replace(/^[WM]\d{4,6}\s*[-–—_:/]\s*/i, '');
+  s = s.replace(/^(?:KSOT|LCU|W?FFBNW\d*)\s*[-–—_:/]\s*/i, '');
+  s = s.replace(/^[A-Z]{2,12}\d{0,6}\s*[-–—_:/]\s*(?=[A-Z]{1,4}\d{2,}[A-Z0-9]*\.)/i, '');
+  s = s.replace(/^R(?:EV)?\.?\s*\d{0,2}\s*[-\s_:]\s*/i, '');
+  // Prioritaskan nomor gambar berformat titik (mis. E25291.01100, EC123C.6) di mana pun posisinya
+  const mDot = s.match(/\b[A-Z]{1,4}\d{2,}[A-Z0-9]*(?:\.[A-Z0-9]+)+/i);
+  if (mDot) return mDot[0].toUpperCase();
   const m = s.match(/^[A-Z]{1,4}\d{3,}[A-Z0-9]*(?:\.[A-Z0-9]+)*/i);
   if (m) return m[0].toUpperCase();
-  const mMid = s.match(/\b[A-Z]{1,4}\d{2,}[A-Z0-9]*(?:\.[A-Z0-9]+)+\b/i);
-  if (mMid) return mMid[0].toUpperCase();
-  const first = s.split(/\s+-\s+|\s+/)[0] || '';
+  const first = s.split(/\s+-\s+|\s+|_/)[0] || '';
   return /\d/.test(first) && first.length >= 4 ? first.toUpperCase() : '';
 }
 
@@ -305,7 +216,13 @@ const drawingKey = (v: string) => cleanText(extractDrawingNumber(v) || v);
 function findReleaseInRows(rows: DrawingControlRow[], taskName: string, rev: string | number): string {
   if (!rows || rows.length === 0 || !taskName) return '';
   const wanted = drawingKey(taskName);
+  // Hilangkan kode proyek di awal deskripsi (mis. "M000313 - Bonjean Table" -> "Bonjean Table") untuk pencocokan nama gambar
+  const strippedTask = (taskName || '')
+    .replace(/^[WM]\d{4,6}\s*[-–—_:/]\s*/i, '')
+    .replace(/^[A-Z0-9]{2,12}(?:-[A-Z0-9]{2,8})?\s*[-–—_:/]\s*/i, '')
+    .trim();
   const cleanTarget = cleanText(taskName);
+  const cleanStripped = cleanText(strippedTask);
   if (!wanted && !cleanTarget) return '';
   const toNum = (v: any) => { const n = parseInt(String(v ?? '').replace(/[^0-9]/g, ''), 10); return isNaN(n) ? 0 : n; };
   const wantRev = toNum(rev);
@@ -313,9 +230,12 @@ function findReleaseInRows(rows: DrawingControlRow[], taskName: string, rev: str
     if (toNum(r.rev) !== wantRev) return false;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(parseDriveDate(r.finishDate))) return false;
     const rKey = drawingKey(r.noDwg);
-    if (wanted && rKey === wanted) return true;
+    if (wanted && rKey && rKey === wanted) return true;
     const cDwg = cleanText(r.noDwg);
     if (cDwg && cDwg.length >= 5 && cleanTarget.includes(cDwg)) return true;
+    // Cadangan: jika di deskripsi tertulis Nama Gambar (mis. "M000313 - Bonjean Table"), cocokkan dengan kolom DRAWING NAME
+    const cName = cleanText(r.drawingName);
+    if (cName && cName.length >= 5 && (cName === cleanStripped || cleanTarget.includes(cName) || (cleanStripped.length >= 5 && cName.includes(cleanStripped)))) return true;
     return false;
   });
   return hit ? parseDriveDate(hit.finishDate) : '';
@@ -412,6 +332,8 @@ interface RealisasiRow {
   project: string;
   jobcard: string;
   taskName: string;
+  woDesc: string;      // Work Order/Description (selalu diisi, bahkan saat tanpa jobcard)
+  noJobcard: boolean;  // true = baris ini tidak punya kode jobcard
   hours: number;
 }
 
@@ -452,22 +374,65 @@ function parseRealisasiRows(wb: XLSX.WorkBook | null): RealisasiRow[] {
       }
     }
     if (headerIdx === -1 || cName === -1) return;   // tanpa kolom nama -> tidak bisa per pegawai
+
+    // Cari kolom Work Order/Description untuk deskripsi fallback (terutama saat tanpa jobcard)
+    let cWoDesc = -1;
+    if (headerIdx !== -1) {
+      const h = (rows[headerIdx] || []).map(v => String(v).trim().toLowerCase());
+      cWoDesc = h.findIndex(c => c === 'work order/description' || c === 'wo/description' || c === 'description');
+      // Jangan bentrok dengan cTask yang mungkin sudah diset ke kolom yang sama
+    }
+
+    // Kelompokkan jam per (nama, jobcard) untuk baris DENGAN jobcard
+    // Untuk baris TANPA jobcard, kumpulkan deskripsi unik per (nama, project)
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r]; if (!row) continue;
       const nama = splitUserCell(row[cName]);
       if (!nama) continue;
       const jcRaw = String(row[cJc] ?? '').trim();
-      if (!jcRaw || jcRaw.toLowerCase() === 'nan' || jcRaw.toLowerCase().includes('jobcard')) continue;
+      const woDesc = (cWoDesc !== -1 ? String(row[cWoDesc] ?? '').trim() : '') ||
+                     (cTask !== -1 ? String(row[cTask] ?? '').trim() : '');
+      const isEmptyJc = !jcRaw || jcRaw.toLowerCase() === 'nan' || jcRaw.toLowerCase().includes('jobcard');
+      if (isEmptyJc) {
+        // Baris tanpa jobcard: rekam sebagai entri noJobcard untuk ditampilkan sebagai deskripsi
+        const proj = cProj !== -1 ? extractProjectCodeFromCell(row[cProj]) : '';
+        if (!woDesc) continue; // skip baris benar-benar kosong
+        out.push({
+          nama,
+          project: proj,
+          jobcard: '',
+          taskName: woDesc,
+          woDesc,
+          noJobcard: true,
+          hours: (cEff !== -1 ? Math.abs(parseNumber(row[cEff])) : 0) + (cOt !== -1 ? Math.abs(parseNumber(row[cOt])) : 0),
+        });
+        continue;
+      }
       out.push({
         nama,
         project: cProj !== -1 ? extractProjectCodeFromCell(row[cProj]) : '',
         jobcard: jcRaw.replace(/\s+/g, ' ').toUpperCase(),
-        taskName: (cDwgCtrl !== -1 ? String(row[cDwgCtrl] ?? '').trim() : '') || (cTask !== -1 ? String(row[cTask] ?? '').trim() : ''),
+        taskName: (cDwgCtrl !== -1 ? String(row[cDwgCtrl] ?? '').trim() : '') || woDesc,
+        woDesc,
+        noJobcard: false,
         hours: (cEff !== -1 ? Math.abs(parseNumber(row[cEff])) : 0) + (cOt !== -1 ? Math.abs(parseNumber(row[cOt])) : 0),
       });
     }
   });
   return out;
+}
+
+/* Ekstrak kode proyek dari deskripsi CORP2026 (misal "W000314 - E25291.01100..." -> "W000314") */
+function extractProjectFromDesc(desc: string): string {
+  if (!desc) return '';
+  const known = findDrawingProjectInDescription(desc);
+  if (known) return known;
+  // Cari kode proyek standar: 1 huruf + angka (M000312, W000307, E260N002, dsb.)
+  const m = desc.match(/\b([A-Z]\d{4,}[A-Z0-9]*)\b/);
+  if (m) return m[1];
+  // Fallback: token pertama yang mengandung angka
+  const first = desc.split(/[\s\-–—]+/)[0] || '';
+  return /[A-Z].*\d/.test(first) && first.length >= 4 ? first.toUpperCase() : '';
 }
 
 async function loadHourPlanner(): Promise<Record<string, { hour: number; start?: string; end?: string }>> {
@@ -552,22 +517,148 @@ async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
 }
 
 /* ====================== Perhitungan skor ====================== */
-function scorePerson(name: string, biro: string, cards: JobCardRow[]): PersonScore {
+/**
+ * Klasifikasi nilai ketepatan Plan Finish vs Release Date:
+ * diffDays = Release Date - Plan Finish (dalam hari)
+ * - Release <= Plan Finish - 1 hari (diffDays <= -1): 130%
+ * - Release == Plan Finish          (diffDays === 0): 100%
+ * - Release terlambat 1 s/d 7 hari  (1 <= diffDays <= 7): 80%
+ * - Release terlambat > 7 hari / belum release: 69%
+ */
+function calcPlanVsReleaseScore(planFinish: string, releaseDate: string): number | null {
+  const pf = normalizeDate(planFinish);
+  if (!pf) return null;
+  const rd = normalizeDate(releaseDate);
+  // Jika release date belum update / belum release, tetap diberi nilai 69%
+  if (!rd) return 69;
+  const [py, pm, pd] = pf.split('-').map(Number);
+  const [ry, rm, rdNum] = rd.split('-').map(Number);
+  if (!py || !pm || !pd || !ry || !rm || !rdNum) return 69;
+  const pfMs = Date.UTC(py, pm - 1, pd);
+  const rdMs = Date.UTC(ry, rm - 1, rdNum);
+  const diffDays = Math.round((rdMs - pfMs) / 86400000);
+  if (diffDays <= -1) return 130;
+  if (diffDays === 0) return 100;
+  if (diffDays >= 1 && diffDays <= 7) return 80;
+  return 69;
+}
+
+function isoDateToMonthName(iso: string): string | null {
+  const norm = normalizeDate(iso);
+  if (!norm) return null;
+  const m = Number(norm.slice(5, 7));
+  if (!m || m < 1 || m > 12) return null;
+  return MONTH_ORDER[m - 1] || null;
+}
+
+function scorePerson(
+  name: string,
+  biro: string,
+  cards: JobCardRow[],
+  timesheetAllData: Record<string, MonthTimesheetData> = {}
+): PersonScore {
   const valid = cards.filter(c => !REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '');
 
-  // A = Planned JO / Actual JO x 100%
-  const aCards = valid.filter(c =>
-    c.plannedJo > 0 && c.realJo > 0 &&
-    (!A_ONLY_FROM_RELEASED || c.release !== '') &&
-    (!A_ONLY_REV0 || Number(c.rev) === 0)
-  );
-  const sumPlan = aCards.reduce((s, c) => s + c.plannedJo, 0);
-  const sumReal = aCards.reduce((s, c) => s + c.realJo, 0);
-  const a = aCards.length ? Math.min((sumPlan / sumReal) * 100, CAP_EFFICIENCY) : null;
+  // Peta nilai Ts bulanan per personil:
+  // Ts = ((% Timesheet Tidak Overtime + % Timesheet Overtime) / 2) x 100%
+  const personTsMonths = getPersonMonthlyTimesheet(name, timesheetAllData);
+  const tsByMonth = new Map<string, { regAcc: number | null; otAcc: number | null; ts: number | null }>();
+  personTsMonths.forEach(pm => {
+    const regAcc = pm.regular ? pm.regular.accomplishment : null;
+    const otAcc = pm.overtime ? pm.overtime.accomplishment : null;
+    let ts: number | null = null;
+    if (regAcc !== null && otAcc !== null) {
+      ts = ((regAcc / 100 + otAcc / 100) / 2) * 100;
+    } else if (regAcc !== null) {
+      ts = regAcc;
+    } else if (otAcc !== null) {
+      ts = otAcc;
+    }
+    tsByMonth.set(pm.month, { regAcc, otAcc, ts });
+  });
 
-  // B = jumlah drawing yang sudah ada tanggal release / total list drawing x 100% (semua revisi)
-  const targets = valid.filter(c => !c.fromRealisasi);   // jobcard dari Realisasi saja tidak punya daftar drawing
-  const onTime = targets.filter(c => c.release !== '');   // = drawing yang sudah release
+  const isDrawingType = (c: JobCardRow) =>
+    (c.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing';
+
+  // A = Efisiensi JO bulanan:
+  // 1) Klasifikasi Plan Finish vs Release Date (130% / 100% / 80% / 69%) dirata-rata per bulan
+  // 2) Ts bulanan = ((% Tidak Overtime + % Overtime) / 2) x 100%
+  // 3) Hasil bulanan = Nilai Pertama% x Ts%
+  const byMonth = new Map<string, number[]>();
+  const byMonthCards = new Map<string, JobCardRow[]>();
+  valid.forEach(c => {
+    if ((c as any).noJobcardDesc) return;
+    if (A_ONLY_REV0 && Number(c.rev) !== 0) return;
+    const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(c.release);
+    if (mName) {
+      if (!byMonthCards.has(mName)) byMonthCards.set(mName, []);
+      byMonthCards.get(mName)!.push(c);
+    }
+    const score = calcPlanVsReleaseScore(c.endDate, c.release);
+    if (score === null || !mName) return;
+    if (!byMonth.has(mName)) byMonth.set(mName, []);
+    byMonth.get(mName)!.push(score);
+  });
+
+  const monthlyEfisiensi: MonthlyEfisiensiDetail[] = [];
+  const orderedMonths = Array.from(byMonth.keys()).sort((m1, m2) => {
+    const i1 = MONTH_ORDER.indexOf(m1);
+    const i2 = MONTH_ORDER.indexOf(m2);
+    if (i1 !== -1 && i2 !== -1) return i1 - i2;
+    return m1.localeCompare(m2);
+  });
+
+  orderedMonths.forEach(month => {
+    const scores = byMonth.get(month) || [];
+    if (scores.length === 0) return;
+    const planReleaseScore = scores.reduce((s, v) => s + v, 0) / scores.length;
+    const tsInfo = tsByMonth.get(month);
+    const tsScore = tsInfo?.ts ?? null;
+    const finalScore = tsScore !== null
+      ? (planReleaseScore / 100) * (tsScore / 100) * 100
+      : planReleaseScore;
+
+    const mCards = byMonthCards.get(month) || [];
+    const dwgCards = mCards.filter(isDrawingType);
+    const nonDwgCards = mCards.filter(c => !isDrawingType(c));
+    const dwgRel = dwgCards.filter(c => c.release !== '').length;
+    const nonDwgRel = nonDwgCards.filter(c => c.release !== '').length;
+
+    monthlyEfisiensi.push({
+      month,
+      planReleaseScore,
+      regAcc: tsInfo?.regAcc ?? null,
+      otAcc: tsInfo?.otAcc ?? null,
+      tsScore,
+      finalScore,
+      cardCount: scores.length,
+      releaseDrawingPct: dwgCards.length > 0 ? (dwgRel / dwgCards.length) * 100 : null,
+      releaseDrawingReleased: dwgRel,
+      releaseDrawingTotal: dwgCards.length,
+      nonReleaseDrawingPct: nonDwgCards.length > 0 ? (nonDwgRel / nonDwgCards.length) * 100 : null,
+      nonReleaseDrawingReleased: nonDwgRel,
+      nonReleaseDrawingTotal: nonDwgCards.length,
+    });
+  });
+
+  const a = monthlyEfisiensi.length
+    ? Math.min(
+        monthlyEfisiensi.reduce((s, d) => s + d.finalScore, 0) / monthlyEfisiensi.length,
+        CAP_EFFICIENCY
+      )
+    : null;
+
+  // B = Release Drawing dibagi 2 berdasarkan Type Drawing:
+  // - Type "Drawing"       -> Penilaian Release Drawing
+  // - Selain "Drawing"     -> Penilaian Non Release Drawing
+  const targets = valid.filter(c => !(c as any).noJobcardDesc);
+  const onTime = targets.filter(c => c.release !== '');   // = seluruh item yang sudah release
+  const drawingTargets = targets.filter(isDrawingType);
+  const drawingReleased = drawingTargets.filter(c => c.release !== '').length;
+  const nonDrawingTargets = targets.filter(c => !isDrawingType(c));
+  const nonDrawingReleased = nonDrawingTargets.filter(c => c.release !== '').length;
+  const releaseDrawingPct = drawingTargets.length ? (drawingReleased / drawingTargets.length) * 100 : null;
+  const nonReleaseDrawingPct = nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null;
   const b = targets.length ? (onTime.length / targets.length) * 100 : null;
 
   let kpi: number | null = null;
@@ -580,11 +671,24 @@ function scorePerson(name: string, biro: string, cards: JobCardRow[]): PersonSco
     targetRev0: targets.length,
     onTimeRev0: onTime.length,
     pendingCount: cards.length - valid.length,
+    releaseDrawingPct,
+    releaseDrawingReleased: drawingReleased,
+    releaseDrawingTotal: drawingTargets.length,
+    nonReleaseDrawingPct,
+    nonReleaseDrawingReleased: nonDrawingReleased,
+    nonReleaseDrawingTotal: nonDrawingTargets.length,
+    monthlyEfisiensi,
   };
 }
 
 // memberNames = anggota biro dari master IM4 yang belum punya job card; tetap ditampilkan (skor "Belum lengkap")
-function buildBiroScore(id: string, name: string, cards: JobCardRow[], memberNames: string[] = []): BiroScore {
+function buildBiroScore(
+  id: string,
+  name: string,
+  cards: JobCardRow[],
+  memberNames: string[] = [],
+  timesheetAllData: Record<string, MonthTimesheetData> = {}
+): BiroScore {
   const byPerson = new Map<string, JobCardRow[]>();
   cards.forEach(c => {
     const pk = cleanText(c.pic);
@@ -592,12 +696,12 @@ function buildBiroScore(id: string, name: string, cards: JobCardRow[], memberNam
     byPerson.get(pk)!.push(c);
   });
   const persons: PersonScore[] = [];
-  byPerson.forEach(list => persons.push(scorePerson(list[0].pic, name, list)));
+  byPerson.forEach(list => persons.push(scorePerson(list[0].pic, name, list, timesheetAllData)));
 
   const seen = new Set(byPerson.keys());
   memberNames.forEach(n => {
     const k = cleanText(n);
-    if (!seen.has(k)) { seen.add(k); persons.push(scorePerson(n, name, [])); }
+    if (!seen.has(k)) { seen.add(k); persons.push(scorePerson(n, name, [], timesheetAllData)); }
   });
 
   persons.sort((x, y) => (y.kpi ?? -1) - (x.kpi ?? -1) || x.name.localeCompare(y.name));
@@ -624,7 +728,10 @@ function buildDeptScore(id: string, name: string, biros: BiroScore[]): DeptScore
 
 /* KPI per proyek untuk sekumpulan jobcard (biro / departemen / divisi).
    Tiap orang dihitung KPI-nya di proyek itu, lalu dirata-rata. */
-function buildProjectScores(cards: JobCardRow[]): ProjectScore[] {
+function buildProjectScores(
+  cards: JobCardRow[],
+  timesheetAllData: Record<string, MonthTimesheetData> = {}
+): ProjectScore[] {
   const byProj = new Map<string, Map<string, JobCardRow[]>>();
   cards.forEach(c => {
     const proj = c.project || '(tanpa proyek)';
@@ -637,11 +744,11 @@ function buildProjectScores(cards: JobCardRow[]): ProjectScore[] {
   const out: ProjectScore[] = [];
   byProj.forEach((pm, project) => {
     const persons: PersonScore[] = [];
-    pm.forEach(list => persons.push(scorePerson(list[0].pic, list[0].biro, list)));
+    pm.forEach(list => persons.push(scorePerson(list[0].pic, list[0].biro, list, timesheetAllData)));
     persons.sort((x, y) => (y.kpi ?? -1) - (x.kpi ?? -1) || x.name.localeCompare(y.name));
     let total = 0, released = 0;
     persons.forEach(pr => {
-      const valid = pr.cards.filter(c => (!REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '') && !c.fromRealisasi);
+      const valid = pr.cards.filter(c => (!REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '') && !(c as any).noJobcardDesc);
       total += valid.length;
       released += valid.filter(c => c.release !== '').length;
     });
@@ -667,13 +774,13 @@ function Donut({ value, size = 120, color, text, stroke = 10 }: {
   const label = text ?? (value === null ? '—' : String(Math.round(value)));
   return (
     <svg width={size} height={size} viewBox="0 0 120 120" role="img" aria-label={label}>
-      <circle cx="60" cy="60" r={r} fill="none" stroke="#24324f" strokeWidth={stroke} />
+      <circle cx="60" cy="60" r={r} fill="none" stroke="#e2e8f0" strokeWidth={stroke} />
       {dash > 0 && (
         <circle cx="60" cy="60" r={r} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round"
           strokeDasharray={`${dash} ${c}`} transform="rotate(-90 60 60)" />
       )}
-      <text x="60" y="60" textAnchor="middle" dominantBaseline="central" fontSize={size >= 150 ? 34 : size >= 100 ? 26 : 20}
-        fontWeight={800} fill="#e6edf7">{label}</text>
+      <text x="60" y="60" textAnchor="middle" dominantBaseline="central" fontSize={size >= 150 ? 36 : size >= 100 ? 28 : 22}
+        fontWeight={900} fill="#0f172a">{label}</text>
     </svg>
   );
 }
@@ -681,7 +788,7 @@ function Donut({ value, size = 120, color, text, stroke = 10 }: {
 function Pill({ score }: { score: number | null }) {
   const cat = getCategory(score);
   return (
-    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full text-slate-950 whitespace-nowrap" style={{ background: cat.color }}>
+    <span className="text-xs font-bold px-3 py-0.5 rounded-full text-slate-950 whitespace-nowrap" style={{ background: cat.color }}>
       {cat.label}
     </span>
   );
@@ -729,9 +836,9 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
         <div className="overflow-x-auto pb-1">
           <div className="flex gap-2" style={{ minWidth: rows.length * 64 + 36 }}>
             {/* Sumbu Y */}
-            <div className="relative shrink-0 w-7" style={{ height: H }}>
+            <div className="relative shrink-0 w-8" style={{ height: H }}>
               {[100, 75, 50, 25, 0].map(t => (
-                <span key={t} className="absolute right-0 text-[9px] text-slate-500 -translate-y-1/2" style={{ top: `${100 - t}%` }}>{t}</span>
+                <span key={t} className="absolute right-0 text-[11px] font-semibold text-slate-500 -translate-y-1/2" style={{ top: `${100 - t}%` }}>{t}</span>
               ))}
             </div>
             <div className="flex-1 min-w-0">
@@ -752,13 +859,13 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                       style={{ opacity: dim ? 0.45 : 1 }}>
                       {r.kpi !== null ? (
                         <>
-                          <div className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[44px] rounded-t-md ${isSel ? 'ring-2 ring-white' : ''}`}
+                          <div className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[44px] rounded-t-md ${isSel ? 'ring-2 ring-blue-600' : ''}`}
                             style={{ height: `${Math.max(0, Math.min(100, r.kpi))}%`, background: cat.color }} />
-                          <span className="absolute left-0 right-0 text-center text-[10px] font-bold text-slate-100"
+                          <span className="absolute left-0 right-0 text-center text-xs font-extrabold text-slate-100"
                             style={{ bottom: `calc(${Math.max(0, Math.min(100, r.kpi))}% + 2px)` }}>{fmt(r.kpi, 0)}</span>
                         </>
                       ) : (
-                        <span className="absolute left-0 right-0 bottom-1 text-center text-[10px] text-slate-500">—</span>
+                        <span className="absolute left-0 right-0 bottom-1 text-center text-xs text-slate-500">—</span>
                       )}
                     </div>
                   );
@@ -769,7 +876,7 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                 {rows.map(r => (
                   <div key={r.project} title={r.project}
                     onClick={() => setSelected(prev => (prev === r.project ? null : r.project))}
-                    className={`flex-1 min-w-[52px] text-center text-[10px] font-mono truncate cursor-pointer ${selected === r.project ? 'text-white font-bold' : 'text-emerald-400'}`}>
+                    className={`flex-1 min-w-[52px] text-center text-xs font-mono font-semibold truncate cursor-pointer ${selected === r.project ? 'text-white font-bold' : 'text-emerald-400'}`}>
                     {r.project}
                   </div>
                 ))}
@@ -860,22 +967,65 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   const [selectedBiro, setSelectedBiro] = useState<string | null>(null);
   const [selectedPerson, setSelectedPerson] = useState<string | null>(null);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
+  const [showAllPersonnel, setShowAllPersonnel] = useState(false);
+  const [personnelSortOrder, setPersonnelSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [personnelSearch, setPersonnelSearch] = useState('');
+  const [timesheetAllData, setTimesheetAllData] = useState(() => getAllTimesheetData());
+  const [timesheetDetailModal, setTimesheetDetailModal] = useState<{
+    month: string;
+    personName: string;
+    kind: 'overtime' | 'regular';
+    accomplishment: number;
+    otHours?: number;
+    tsHours?: number;
+    expectedTs?: number;
+    totalTs?: number;
+  } | null>(null);
+
+  useEffect(() => {
+    loadTimesheetFromDatabase().then(data => {
+      if (data && Object.keys(data).length > 0) {
+        setTimesheetAllData(data);
+      }
+    });
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === TIMESHEET_STORAGE_KEY) {
+        setTimesheetAllData(getAllTimesheetData());
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
   const toggleProject = (k: string) => setExpandedProjects(prev => ({ ...prev, [k]: !prev[k] }));
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
     setErrorMsg('');
     try {
-      const [jcRes, tsRes, lineRes, wbRes, im4Wb, hourPlanner] = await Promise.all([
-        supabase.from('job_cards').select('*'),
+      // Ambil SELURUH baris job_cards dengan paginasi (karena Supabase membatasi 1000 baris per query jika tanpa range)
+      const fetchAllJcRows = async () => {
+        const all: any[] = [];
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await supabase.from('job_cards').select('*').range(from, from + 999);
+          if (error) throw error;
+          all.push(...(data || []));
+          if (!data || data.length < 1000) break;
+        }
+        return all;
+      };
+
+      const [jcAllData, tsRes, lineRes, wbRes, im4Wb, hourPlanner, dbTimesheet] = await Promise.all([
+        fetchAllJcRows(),
         supabase.from('outsourcing_timesheets').select('id, status'),
         supabase.from('outsourcing_timesheet_lines').select('timesheet_id, work_order_code, effective_hours, overtime_hours'),
         supabase.storage.from(MASTER_BUCKET).download('realisasi.xlsx'),
         loadIm4Workbook(),
         loadHourPlanner(),
+        loadTimesheetFromDatabase(),
       ]);
-
-      if (jcRes.error) throw jcRes.error;
+      if (dbTimesheet && Object.keys(dbTimesheet).length > 0) {
+        setTimesheetAllData(dbTimesheet);
+      }
 
       // Daftar pegawai organik (dan anggota per biro) dari master IM4
       const { organic, outsourcing, members: memberList } = parseMemberNames(im4Wb);
@@ -943,8 +1093,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
       const revLocal = getLocalMap('task_rev_map');
       const releaseLocal = getLocalMap('task_release_map');
+      const typeLocal = getLocalMap('task_type_map');
 
-      const rows: JobCardRow[] = (jcRes.data || []).map((row: any) => {
+      const rows: JobCardRow[] = (jcAllData || []).map((row: any) => {
         const kodeJc = String(row.kode_jc || '').trim();
         const key = cleanText(kodeJc);
         const rawRev = row.rev !== undefined && row.rev !== null && String(row.rev).trim() !== ''
@@ -969,6 +1120,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           rev: rawRev.trim() || '0',
           release: normalizeDate(rawRelease),
           realJo: key ? realHoursFor(pic, key) + (tsMap.get(key) || 0) : 0,
+          typeDrawing: row.type || typeLocal[row.id] || 'Drawing',
         };
       }).filter((r: JobCardRow) => {
         if (r.pic === '') return false;
@@ -980,13 +1132,24 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       if (INCLUDE_REALISASI_JOBCARDS && realRows.length > 0) {
         const existing = new Set(rows.filter(r => r.kodeJc).map(r => `${cleanText(r.pic)}|${cleanText(r.kodeJc)}`));
         const extra = new Map<string, JobCardRow>();
-        realRows.forEach(r => {
+
+        // === Baris DENGAN jobcard: sudah ada kode Jobcard dari file yang diimpor ===
+        realRows.filter(r => !r.noJobcard).forEach(r => {
           const m = resolveMember(r.nama);
           if (!m) return;   // bukan pegawai organik IM4
           const jcKey = cleanText(r.jobcard);
           const k = `${cleanText(m.nama)}|${jcKey}`;
-          if (existing.has(k) || extra.has(k)) return;
+          if (existing.has(k)) return;
+          if (extra.has(k)) {
+            // Jika baris sebelumnya di extra deskripsinya belum punya nomor gambar dan baris ini punya, perbarui deskripsinya
+            const cur = extra.get(k)!;
+            if (r.taskName && (!cur.taskName || (!extractDrawingNumber(cur.taskName) && extractDrawingNumber(r.taskName)))) {
+              cur.taskName = r.taskName;
+            }
+            return;
+          }
           const hp = hourPlanner[jcKey];
+          const revMatch = (r.taskName || '').match(/(?:^|[\s_-])R(?:EV)?\.?\s*(\d{1,2})(?:$|[\s_-])/i);
           extra.set(k, {
             id: `realisasi-${k}`,
             biro: m.biro || 'Tanpa Biro',
@@ -997,43 +1160,112 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             endDate: normalizeDate(hp?.end),
             plannedJo: planFromHourPlanner(jcKey),
             kodeJc: r.jobcard,
-            rev: '0',
+            rev: revMatch ? String(parseInt(revMatch[1], 10)) : '0',
             release: '',
             realJo: realHoursFor(m.nama, jcKey) + (tsMap.get(jcKey) || 0),
-            fromRealisasi: true,
+            typeDrawing: 'Drawing',
+            fromRealisasi: false,
           });
         });
-        rows.push(...extra.values());
+
+        // === Baris TANPA jobcard: tampilkan sebagai penugasan dengan deskripsi ===
+        // Khusus CORP2026: baca deskripsi, cari kode proyek dari Drawing Control Drive
+        // Kelompokkan per (nama, project, woDesc) agar tidak duplikat per hari
+        const noJcSeen = new Map<string, JobCardRow>();
+        realRows.filter(r => r.noJobcard && r.woDesc).forEach(r => {
+          const m = resolveMember(r.nama);
+          if (!m) return;
+
+          // Tentukan proyek: dari kolom Project atau ekstrak dari deskripsi
+          let proj = r.project;
+          const isCorp = proj.toUpperCase().startsWith('CORP');
+
+          // Untuk CORP2026: coba ekstrak kode proyek dari deskripsi (misal "W000307 - INPUT PDM...")
+          let derivedProjFromDesc = '';
+          if (isCorp) {
+            derivedProjFromDesc = extractProjectFromDesc(r.woDesc);
+          }
+
+          const effectiveProj = derivedProjFromDesc || proj;
+          // Kunci unik: nama + project efektif + deskripsi (dedupe baris harian)
+          const descKey = cleanText(r.woDesc.slice(0, 60));
+          const k = `nojc|${cleanText(m.nama)}|${cleanText(effectiveProj)}|${descKey}`;
+          if (noJcSeen.has(k)) {
+            // Akumulasi jam
+            const ex = noJcSeen.get(k)!;
+            ex.realJo += r.hours;
+            return;
+          }
+          noJcSeen.set(k, {
+            id: `nojc-${k}`,
+            biro: m.biro || 'Tanpa Biro',
+            pic: m.nama,
+            project: effectiveProj,
+            taskName: r.woDesc,       // deskripsi sebagai nama task
+            startDate: '',
+            endDate: '',
+            plannedJo: 0,
+            kodeJc: '',               // tidak punya kode jobcard
+            rev: '0',
+            release: '',
+            realJo: r.hours,
+            typeDrawing: 'Drawing',
+            fromRealisasi: true,
+            noJobcardDesc: true,      // flag: ini baris tanpa jobcard dengan deskripsi
+          } as any);
+        });
+        rows.push(...extra.values(), ...noJcSeen.values());
       }
 
       setCards(rows);
 
       // Sinkronisasi otomatis tanggal Release dari Google Drive untuk kartu yang belum punya release
-      const missingRelease = rows.filter(r => r.project && r.taskName && !r.release);
+      // 1) Jika proyek adalah CORP2026 dan di deskripsi ada nama proyek (mis. W000314), cari di proyek tsb.
+      // 2) Khusus CORP2026 yang tidak menulis kode proyek di deskripsi tapi punya nomor gambar (mis. "E90961.92009 - LIGHTWEIGHT ESTIMATION"),
+      //    cari satu per satu di seluruh proyek Drawing Control yang ada di link Google Drive.
+      const missingRelease = rows.filter(r => (r.project || r.taskName) && r.taskName && !r.release);
       if (missingRelease.length > 0) {
-        const projects = Array.from(new Set(missingRelease.map(r => r.project))).sort((a, b) =>
+        const targetProjOf = (r: JobCardRow) => resolveDrawingProject(r.project, r.taskName);
+        const needsAllDriveSearch = missingRelease.some(r => isCorpProject(targetProjOf(r)) && !!extractDrawingNumber(r.taskName));
+        const baseProjs = missingRelease.map(targetProjOf).filter(p => p && !isCorpProject(p));
+        const projects = Array.from(new Set(needsAllDriveSearch ? [...baseProjs, ...ALL_DRIVE_PROJECT_KEYS] : baseProjs)).sort((a, b) =>
           (isKnownDriveProject(b) ? 1 : 0) - (isKnownDriveProject(a) ? 1 : 0)
         );
         (async () => {
+          const rowsByProj = new Map<string, DrawingControlRow[]>();
           for (let i = 0; i < projects.length; i += 4) {
             const batchProjs = projects.slice(i, i + 4);
-            const rowsByProj = new Map<string, DrawingControlRow[]>();
             await Promise.all(batchProjs.map(async p => {
               try { rowsByProj.set(p, await fetchDrawingRowsFor(p)); } catch { rowsByProj.set(p, []); }
             }));
             const batchFound = new Map<string, string>();
-            missingRelease.filter(r => batchProjs.includes(r.project)).forEach(r => {
-              const rel = findReleaseInRows(rowsByProj.get(r.project) || [], r.taskName, r.rev || '0');
-              if (rel) batchFound.set(r.id, rel);
+            missingRelease.forEach(r => {
+              if (r.release || batchFound.has(r.id)) return;
+              const effProj = targetProjOf(r);
+              if (!isCorpProject(effProj)) {
+                if (!batchProjs.includes(effProj)) return;
+                const rel = findReleaseInRows(rowsByProj.get(effProj) || [], r.taskName, r.rev || '0');
+                if (rel) batchFound.set(r.id, rel);
+              } else if (extractDrawingNumber(r.taskName)) {
+                // Proyek masih CORP2026 tapi ada nomor gambar -> cek satu per satu di setiap proyek Drive yang sudah dimuat
+                for (const p of batchProjs) {
+                  const rel = findReleaseInRows(rowsByProj.get(p) || [], r.taskName, r.rev || '0');
+                  if (rel) { batchFound.set(r.id, rel); break; }
+                }
+              }
             });
             if (batchFound.size > 0) {
+              batchFound.forEach((rel, id) => {
+                const card = missingRelease.find(x => x.id === id);
+                if (card) card.release = rel;
+              });
               setCards(prev => prev.map(c => batchFound.has(c.id) ? { ...c, release: batchFound.get(c.id)! } : c));
               const ids = Array.from(batchFound.keys());
               for (let j = 0; j < ids.length; j += 10) {
                 await Promise.all(ids.slice(j, j + 10).map(async id => {
                   const rel = batchFound.get(id)!;
                   saveLocalRelease(id, rel);
-                  if (!id.startsWith('realisasi-')) {
+                  if (!id.startsWith('realisasi-') && !id.startsWith('nojc-')) {
                     try { await supabase.from('job_cards').update({ release: rel }).eq('id', id); } catch {}
                   }
                 }));
@@ -1120,7 +1352,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     const result: DeptScore[] = depts.map(d => {
       const biros = d.biros.map(b => {
         const k = `${d.id}|${b.id}`;
-        return buildBiroScore(String(b.id), b.name, bucket.get(k) || [], memberBucket.get(k) || []);
+        return buildBiroScore(String(b.id), b.name, bucket.get(k) || [], memberBucket.get(k) || [], timesheetAllData);
       });
       return buildDeptScore(String(d.id), d.name, biros);
     });
@@ -1131,29 +1363,160 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     if (otherNames.size > 0) {
       const biros: BiroScore[] = [];
       otherNames.forEach(name =>
-        biros.push(buildBiroScore(`other-${cleanText(name)}`, name, unmapped.get(name) || [], memberUnmapped.get(name) || [])));
+        biros.push(buildBiroScore(`other-${cleanText(name)}`, name, unmapped.get(name) || [], memberUnmapped.get(name) || [], timesheetAllData)));
       biros.sort((x, y) => x.name.localeCompare(y.name));
       result.push(buildDeptScore(OTHER_DEPT_ID, 'Lainnya (belum terpetakan)', biros));
     }
     return result;
-  }, [cards, period, members]);
+  }, [cards, period, members, timesheetAllData]);
 
   const activeDept = deptScores.find(d => d.id === selectedDept) || null;
   const activeBiro = activeDept?.biros.find(b => b.id === selectedBiro) || null;
   const activePerson = activeBiro?.persons.find(p => p.name === selectedPerson) || null;
 
-  const allPersons = deptScores.flatMap(d => d.biros.flatMap(b => b.persons));
+  const allPersonsWithMeta = useMemo(() => {
+    return deptScores.flatMap(d =>
+      d.biros.flatMap(b =>
+        b.persons.map(p => ({ person: p, deptId: d.id, deptName: d.name, biroId: b.id, biroName: b.name }))
+      )
+    );
+  }, [deptScores]);
+
+  const sortedAllPersons = useMemo(() => {
+    const q = personnelSearch.trim().toLowerCase();
+    const filtered = q
+      ? allPersonsWithMeta.filter(x =>
+          x.person.name.toLowerCase().includes(q) ||
+          x.biroName.toLowerCase().includes(q) ||
+          x.deptName.toLowerCase().includes(q)
+        )
+      : [...allPersonsWithMeta];
+    filtered.sort((x, y) => {
+      const kx = x.person.kpi;
+      const ky = y.person.kpi;
+      // Personel yang belum punya nilai KPI (null) selalu ditaruh di bagian paling bawah
+      if (kx === null && ky === null) return x.person.name.localeCompare(y.person.name);
+      if (kx === null) return 1;
+      if (ky === null) return -1;
+      return personnelSortOrder === 'desc'
+        ? (ky - kx) || x.person.name.localeCompare(y.person.name)
+        : (kx - ky) || x.person.name.localeCompare(y.person.name);
+    });
+    return filtered;
+  }, [allPersonsWithMeta, personnelSortOrder, personnelSearch]);
+  const allPersons = useMemo(() => allPersonsWithMeta.map(x => x.person), [allPersonsWithMeta]);
+
+  const buildPersonnelExportData = () => {
+    const periodText = period === 'all' ? 'Semua Periode' : periodLabel(period);
+    const orderText = personnelSortOrder === 'desc' ? 'Tertinggi ke Terendah' : 'Terendah ke Tertinggi';
+    const head = [
+      'No',
+      'Nama Personel',
+      'Biro',
+      'Departemen',
+      'A - Efisiensi JO (%)',
+      'B - Release Drawing (%)',
+      'Drawing Release',
+      'Skor KPI',
+      'Kategori',
+      'Jumlah Tugas',
+    ];
+    const rows = sortedAllPersons.map((item, idx) => {
+      const p = item.person;
+      const cat = getCategory(p.kpi);
+      const descOnlyCount = p.cards.filter(c => !!(c as any).noJobcardDesc).length;
+      const realCardCount = p.cards.length - descOnlyCount;
+      return [
+        idx + 1,
+        p.name,
+        item.biroName,
+        item.deptName,
+        p.a !== null ? Number(p.a.toFixed(1)) : '-',
+        p.b !== null ? Number(p.b.toFixed(1)) : '-',
+        p.targetRev0 > 0 ? `${p.onTimeRev0}/${p.targetRev0}` : '-',
+        p.kpi !== null ? Number(p.kpi.toFixed(1)) : '-',
+        cat.label,
+        realCardCount,
+      ];
+    });
+    return { head, rows, periodText, orderText };
+  };
+
+  const exportPersonnelExcel = () => {
+    const { head, rows, periodText, orderText } = buildPersonnelExportData();
+    const ws = XLSX.utils.aoa_to_sheet([head, ...rows]);
+    ws['!cols'] = [
+      { wch: 6 },
+      { wch: 32 },
+      { wch: 36 },
+      { wch: 40 },
+      { wch: 20 },
+      { wch: 22 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 16 },
+      { wch: 14 },
+    ];
+    const wbOut = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wbOut, ws, 'Peringkat KPI');
+    const safePeriod = periodText.replace(/\s+/g, '_');
+    const safeOrder = personnelSortOrder === 'desc' ? 'Tertinggi_Terendah' : 'Terendah_Tertinggi';
+    XLSX.writeFile(wbOut, `Peringkat_KPI_Personel_Divisi_Desain_${safeOrder}_${safePeriod}.xlsx`);
+    void orderText;
+  };
+
+  const exportPersonnelPdf = () => {
+    const { head, rows, periodText, orderText } = buildPersonnelExportData();
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+
+    doc.setFontSize(13);
+    doc.text('PERINGKAT KPI SELURUH PERSONEL DIVISI DESAIN', 40, 34);
+    doc.setFontSize(8.5);
+    doc.text(
+      `Urutan: ${orderText}  |  Periode: ${periodText}  |  Total Personel: ${rows.length} orang  |  Dicetak: ${new Date().toLocaleDateString('id-ID')}`,
+      40,
+      49
+    );
+
+    autoTable(doc, {
+      head: [head],
+      body: rows,
+      startY: 58,
+      theme: 'grid',
+      styles: { fontSize: 7.5, cellPadding: 3.5, valign: 'middle' },
+      headStyles: { fillColor: [30, 41, 59], textColor: 255, halign: 'center' },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 28 },
+        4: { halign: 'right', cellWidth: 65 },
+        5: { halign: 'right', cellWidth: 70 },
+        6: { halign: 'center', cellWidth: 55 },
+        7: { halign: 'right', cellWidth: 50, fontStyle: 'bold' },
+        8: { halign: 'center', cellWidth: 65 },
+        9: { halign: 'center', cellWidth: 48 },
+      },
+      didDrawPage: () => {
+        const p = doc.getNumberOfPages();
+        doc.setFontSize(8);
+        doc.text(`Hal. ${p}`, doc.internal.pageSize.getWidth() - 60, doc.internal.pageSize.getHeight() - 18);
+      },
+    });
+
+    const safePeriod = periodText.replace(/\s+/g, '_');
+    const safeOrder = personnelSortOrder === 'desc' ? 'Tertinggi_Terendah' : 'Terendah_Tertinggi';
+    doc.save(`Peringkat_KPI_Personel_Divisi_Desain_${safeOrder}_${safePeriod}.pdf`);
+  };
+
   const divisionProjects = useMemo(
-    () => buildProjectScores(deptScores.flatMap(d => d.biros.flatMap(b => b.persons.flatMap(p => p.cards)))),
-    [deptScores]
+    () => buildProjectScores(deptScores.flatMap(d => d.biros.flatMap(b => b.persons.flatMap(p => p.cards))), timesheetAllData),
+    [deptScores, timesheetAllData]
   );
   const deptProjects = useMemo(
-    () => activeDept ? buildProjectScores(activeDept.biros.flatMap(b => b.persons.flatMap(p => p.cards))) : [],
-    [activeDept]
+    () => activeDept ? buildProjectScores(activeDept.biros.flatMap(b => b.persons.flatMap(p => p.cards)), timesheetAllData) : [],
+    [activeDept, timesheetAllData]
   );
   const biroProjects = useMemo(
-    () => activeBiro ? buildProjectScores(activeBiro.persons.flatMap(p => p.cards)) : [],
-    [activeBiro]
+    () => activeBiro ? buildProjectScores(activeBiro.persons.flatMap(p => p.cards), timesheetAllData) : [],
+    [activeBiro, timesheetAllData]
   );
   const divisionKpi = avg(allPersons.map(p => p.kpi));
 
@@ -1171,8 +1534,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   ];
 
   const cardStatus = (c: JobCardRow): { text: string; cls: string } => {
+    if ((c as any).noJobcardDesc) return { text: 'Deskripsi kegiatan (tanpa Jobcard)', cls: 'text-slate-400' };
     if (REQUIRE_JOBCARD_CODE && !c.kodeJc) return { text: 'Menunggu Planner', cls: 'text-rose-300' };
-    if (c.fromRealisasi) return { text: 'Dari Realisasi JO (belum diinput di Form)', cls: 'text-sky-300' };
     if (!c.release) return { text: 'Belum release', cls: 'text-amber-300' };
     return { text: `Sudah release (Rev ${c.rev})`, cls: 'text-emerald-300' };
   };
@@ -1184,25 +1547,27 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen font-sans">
-      <header className="sticky top-0 z-30 bg-slate-900/90 backdrop-blur border-b border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between">
+      <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="p-1.5 bg-purple-600 rounded-lg text-white"><Building2 className="w-4 h-4" /></div>
-            <span className="font-bold text-sm text-white">DASHBOARD KPI INDIVIDUAL</span>
-            <span className="text-xs text-slate-400 hidden sm:inline">— {user.nama}</span>
+            <div className="p-1.5 bg-blue-600/15 border border-blue-500/30 rounded-md text-blue-400"><Building2 className="w-4 h-4" /></div>
+            <span className="font-bold text-sm text-white tracking-tight">DIVISI DESAIN</span>
+            <span className="text-slate-700">|</span>
+            <span className="text-xs font-medium text-slate-300">Dashboard KPI Individual</span>
           </div>
           <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-400 hidden sm:inline mr-1">{user.nama}</span>
             {onBack && (
               <button onClick={onBack}
-                className="px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700 cursor-pointer">
-                Ke Portal
+                className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition flex items-center gap-1">
+                <ArrowLeft className="w-3.5 h-3.5" /> Ke Portal
               </button>
             )}
             <button onClick={loadData} title="Muat ulang data"
-              className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700 cursor-pointer">
+              className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md border border-slate-700 cursor-pointer transition">
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             </button>
-            <button onClick={onLogout} className="px-3 py-1 text-xs bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 rounded-lg border border-rose-500/30 cursor-pointer">
+            <button onClick={onLogout} className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-rose-600/20 text-slate-300 hover:text-rose-300 rounded-md border border-slate-700 hover:border-rose-500/30 cursor-pointer transition">
               Keluar
             </button>
           </div>
@@ -1244,7 +1609,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               {periodOptions.map(p => <option key={p} value={p}>{periodLabel(p)} (Plan Finish)</option>)}
             </select>
             {legend.map(l => (
-              <span key={l.label} className="text-[10px] font-bold px-2.5 py-0.5 rounded-full text-slate-950" style={{ background: l.color }}>
+              <span key={l.label} className="text-xs font-bold px-3 py-1 rounded-full text-slate-950" style={{ background: l.color }}>
                 {l.label} {l.range}
               </span>
             ))}
@@ -1276,6 +1641,123 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               </div>
             </div>
             <ProjectBarChart key="division" className="lg:col-span-8" title="KPI per proyek — Divisi Desain" rows={divisionProjects} />
+            </div>
+
+            {/* Tombol & Panel Peringkat KPI Seluruh Personel Divisi Desain */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
+              <div className="flex items-center justify-between flex-wrap gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 bg-blue-500/10 text-blue-400 rounded-xl border border-blue-500/20">
+                    <Users className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-white">Peringkat KPI Personel ({allPersons.length} orang)</h2>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {showAllPersonnel && (
+                    <>
+                      <input
+                        type="text"
+                        value={personnelSearch}
+                        onChange={(e) => setPersonnelSearch(e.target.value)}
+                        placeholder="Cari nama, biro, departemen..."
+                        className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500 w-56"
+                      />
+                      <button
+                        onClick={() => setPersonnelSortOrder(prev => (prev === 'desc' ? 'asc' : 'desc'))}
+                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                        title="Balik urutan peringkat KPI"
+                      >
+                        <ArrowUpDown className="w-3.5 h-3.5" />
+                        {personnelSortOrder === 'desc' ? 'Tertinggi → Terendah' : 'Terendah → Tertinggi'}
+                      </button>
+                      <button
+                        onClick={exportPersonnelExcel}
+                        className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                        title="Download Peringkat KPI ke file Excel (.xlsx)"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        Export Excel
+                      </button>
+                      <button
+                        onClick={exportPersonnelPdf}
+                        className="px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                        title="Download Peringkat KPI ke file PDF (.pdf)"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Export PDF
+                      </button>
+                    </>
+                  )}
+                  <button
+                    onClick={() => setShowAllPersonnel(prev => !prev)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition flex items-center gap-1.5 ${
+                      showAllPersonnel
+                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    {showAllPersonnel ? 'Sembunyikan Daftar Personel' : `Lihat Semua Personel (${allPersons.length})`}
+                  </button>
+                </div>
+              </div>
+
+              {showAllPersonnel && (
+                <div className="space-y-2 pt-2 border-t border-slate-800 max-h-[540px] overflow-y-auto pr-1">
+                  {sortedAllPersons.length === 0 ? (
+                    <div className="text-xs text-slate-500 italic py-6 text-center">Tidak ada personel yang cocok dengan pencarian.</div>
+                  ) : (
+                    sortedAllPersons.map((item, idx) => {
+                      const p = item.person;
+                      const cat = getCategory(p.kpi);
+                      const descOnlyCount = p.cards.filter(c => !!(c as any).noJobcardDesc).length;
+                      const realCardCount = p.cards.length - descOnlyCount;
+                      return (
+                        <div
+                          key={`${item.deptId}-${item.biroId}-${p.name}`}
+                          onClick={() => {
+                            setSelectedDept(item.deptId);
+                            setSelectedBiro(item.biroId);
+                            setSelectedPerson(p.name);
+                          }}
+                          className="p-3 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-3 flex-wrap">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="w-7 h-7 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 font-mono text-xs font-bold flex items-center justify-center shrink-0">
+                                {idx + 1}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="font-semibold text-sm text-white truncate">{p.name}</div>
+                                <div className="text-[11px] text-slate-400 truncate">
+                                  {item.biroName} · <span className="text-slate-500">{item.deptName}</span>
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <span className="font-extrabold text-white text-sm">{fmt(p.kpi)}</span>
+                              <Pill score={p.kpi} />
+                              <ChevronRight className="w-4 h-4 text-slate-500" />
+                            </div>
+                          </div>
+                          <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+                            <div className="h-2 rounded-full" style={{ width: `${Math.max(0, Math.min(100, p.kpi ?? 0))}%`, background: cat.color }} />
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            A {fmt(p.a)}{p.a !== null && '%'} · B {fmt(p.b)}{p.b !== null && '%'}
+                            {realCardCount > 0 && <span className="text-slate-400"> · {realCardCount} tugas</span>}
+                            {p.cards.length === 0 && <span className="text-slate-600"> · belum ada penugasan</span>}
+                            {realCardCount === 0 && descOnlyCount > 0 && <span className="text-slate-400"> · {descOnlyCount} deskripsi kegiatan</span>}
+                            {realCardCount > 0 && descOnlyCount > 0 && <span className="text-slate-400"> · +{descOnlyCount} deskripsi kegiatan</span>}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1385,6 +1867,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               )}
               {activeBiro.persons.map(p => {
                 const cat = getCategory(p.kpi);
+                // Hitung berapa kartu yang hanya berisi deskripsi (tanpa jobcard)
+                const descOnlyCount = p.cards.filter(c => !!(c as any).noJobcardDesc).length;
+                const realCardCount = p.cards.length - descOnlyCount;
                 return (
                   <div key={p.name} onClick={() => setSelectedPerson(p.name)}
                     className="p-3 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2">
@@ -1401,6 +1886,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     <div className="text-[11px] text-slate-500">
                       A {fmt(p.a)}{p.a !== null && '%'} · B {fmt(p.b)}{p.b !== null && '%'}
                       {p.cards.length === 0 && <span className="text-slate-600"> · belum ada penugasan</span>}
+                      {realCardCount === 0 && descOnlyCount > 0 && <span className="text-slate-400"> · {descOnlyCount} deskripsi kegiatan (belum ada Jobcard)</span>}
+                      {realCardCount > 0 && descOnlyCount > 0 && <span className="text-slate-400"> · +{descOnlyCount} deskripsi kegiatan</span>}
                       {p.pendingCount > 0 && <span className="text-rose-300"> · {p.pendingCount} menunggu Planner</span>}
                     </div>
                   </div>
@@ -1418,7 +1905,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <Donut value={activePerson.a} size={130} color="#34d399" text={activePerson.a === null ? '—' : `${Math.round(activePerson.a)}%`} />
                 <div className="text-xs font-bold text-white">A · Efisiensi JO</div>
                 <div className="text-[11px] text-slate-400">
-                  {activePerson.a === null ? 'Belum ada jobcard dengan Plan JO dan Real JO' : 'Planned JO ÷ Actual JO'}
+                  {activePerson.a === null
+                    ? 'Belum ada jobcard dengan Plan Finish & Release Date'
+                    : 'Klasifikasi Plan Finish vs Release × Ts Bulanan'}
                 </div>
               </div>
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
@@ -1427,8 +1916,30 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="text-[11px] text-slate-400">
                   {activePerson.targetRev0 === 0
                     ? 'Belum ada drawing dalam daftar'
-                    : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} drawing sudah release`}
+                    : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} total item sudah release`}
                 </div>
+                {activePerson.targetRev0 > 0 && (
+                  <div className="w-full pt-2.5 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2.5">
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
+                      <div className="text-slate-400 text-xs font-semibold">Release Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-amber-400 mt-0.5">
+                        {activePerson.releaseDrawingPct !== null ? `${Math.round(activePerson.releaseDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
+                        {activePerson.releaseDrawingReleased}/{activePerson.releaseDrawingTotal} (Drawing)
+                      </div>
+                    </div>
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
+                      <div className="text-slate-400 text-xs font-semibold">Non Release Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-purple-400 mt-0.5">
+                        {activePerson.nonReleaseDrawingPct !== null ? `${Math.round(activePerson.nonReleaseDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
+                        {activePerson.nonReleaseDrawingReleased}/{activePerson.nonReleaseDrawingTotal} (Non-Dwg)
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
                 <Donut value={activePerson.kpi} size={130} color={getCategory(activePerson.kpi).color} text={fmt(activePerson.kpi, 0)} />
@@ -1437,6 +1948,82 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 {activePerson.kpi === null && <div className="text-[11px] text-slate-400">Menunggu data A dan B</div>}
               </div>
             </div>
+
+            {/* Rincian Penilaian Efisiensi JO Bulanan */}
+            {activePerson.monthlyEfisiensi.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">Rincian Penilaian Efisiensi JO Bulanan</h2>
+                    <p className="text-xs text-slate-400">
+                      Nilai Klasifikasi (Plan Finish vs Release) × Ts Bulanan = Hasil Efisiensi JO
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-400">
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">≤ -1 hr: 130%</span>
+                    <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-semibold">Tepat: 100%</span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">+1–7 hr: 80%</span>
+                    <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-semibold">&gt; 7 hr / belum release: 69%</span>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-800">
+                        <th className="py-2 px-3">Bulan</th>
+                        <th className="py-2 px-3 text-center">Jumlah Jobcard</th>
+                        <th className="py-2 px-3 text-right">Tidak Overtime</th>
+                        <th className="py-2 px-3 text-right">Overtime</th>
+                        <th className="py-2 px-3 text-right">Nilai Ts</th>
+                        <th className="py-2 px-3 text-right">Hasil Efisiensi JO</th>
+                        <th className="py-2 px-3 text-right">Release Drawing</th>
+                        <th className="py-2 px-3 text-right">Non Release Drawing</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 text-slate-300">
+                      {activePerson.monthlyEfisiensi.map(row => (
+                        <tr key={row.month} className="hover:bg-slate-950/50">
+                          <td className="py-2 px-3 font-semibold text-white">{row.month}</td>
+                          <td className="py-2 px-3 text-center font-mono">{row.cardCount}</td>
+                          <td className="py-2 px-3 text-right font-mono text-sky-400">
+                            {row.regAcc !== null ? `${Math.round(row.regAcc * 10) / 10}%` : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-purple-400">
+                            {row.otAcc !== null ? `${Math.round(row.otAcc * 10) / 10}%` : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-semibold text-indigo-400">
+                            {row.tsScore !== null ? `${Math.round(row.tsScore * 10) / 10}%` : '— (belum ada TS)'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400">
+                            {Math.round(row.finalScore * 10) / 10}%
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-amber-400">
+                            {row.releaseDrawingPct !== null ? (
+                              <span>
+                                {Math.round(row.releaseDrawingPct * 10) / 10}%{' '}
+                                <span className="text-xs font-medium text-slate-500">
+                                  ({row.releaseDrawingReleased}/{row.releaseDrawingTotal})
+                                </span>
+                              </span>
+                            ) : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-purple-400">
+                            {row.nonReleaseDrawingPct !== null ? (
+                              <span>
+                                {Math.round(row.nonReleaseDrawingPct * 10) / 10}%{' '}
+                                <span className="text-xs font-medium text-slate-500">
+                                  ({row.nonReleaseDrawingReleased}/{row.nonReleaseDrawingTotal})
+                                </span>
+                              </span>
+                            ) : '-'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             {/* Rincian per proyek */}
             {(() => {
@@ -1447,7 +2034,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 if (!map.has(k)) map.set(k, { project: k, plan: 0, real: 0, total: 0, released: 0, cards: [] });
                 const r = map.get(k)!;
                 r.cards.push(c);
-                if (!c.fromRealisasi) {
+                if (!(c as any).noJobcardDesc) {
                   r.total += 1;
                   if (c.release !== '') r.released += 1;
                 }
@@ -1457,100 +2044,213 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 }
               });
               const rows = Array.from(map.values()).sort((x, y) => x.project.localeCompare(y.project));
-              if (rows.length === 0) return null;
+              const personTsMonths = getPersonMonthlyTimesheet(activePerson.name, timesheetAllData);
+              if (rows.length === 0 && personTsMonths.length === 0) return null;
               const maxJo = Math.max(1, ...rows.flatMap(r => [r.plan, r.real]));
               return (
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <h2 className="text-sm font-bold text-white">Rincian per proyek ({rows.length})</h2>
-                    <div className="flex items-center gap-3 text-[10px] text-slate-400">
-                      <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#a78bfa' }} /> Plan JO</span>
-                      <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#34d399' }} /> Real JO</span>
-                      <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#fbbf24' }} /> Release</span>
+                    <div className="flex items-center gap-4 text-xs font-semibold text-slate-300">
+                      <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-sm inline-block" style={{ background: '#a78bfa' }} /> Plan JO</span>
+                      <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-sm inline-block" style={{ background: '#34d399' }} /> Real JO</span>
+                      <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-sm inline-block" style={{ background: '#fbbf24' }} /> Release</span>
                     </div>
                   </div>
-                  <div className="space-y-3">
-                    {rows.map(r => {
-                      const ps = scorePerson(activePerson.name, activePerson.biro, r.cards);
-                      const eff = r.plan > 0 && r.real > 0 ? Math.min((r.plan / r.real) * 100, CAP_EFFICIENCY) : null;
-                      const relPct = r.total ? (r.released / r.total) * 100 : 0;
-                      return (
-                        <div key={r.project} className="space-y-2">
-                        <div onClick={() => toggleProject(r.project)}
-                          className="grid grid-cols-12 gap-3 items-center text-xs cursor-pointer hover:bg-slate-950/60 rounded-lg p-1.5 -m-1.5 transition">
-                          <div className="col-span-12 sm:col-span-2 font-mono font-bold text-emerald-400 flex items-center gap-1">
-                            <ChevronRight className={`w-3.5 h-3.5 text-slate-500 transition-transform ${expandedProjects[r.project] ? 'rotate-90 text-blue-400' : ''}`} />
-                            {r.project}
-                            <span className="text-[10px] font-normal text-slate-500">({r.total})</span>
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full text-slate-950 ml-1" style={{ background: getCategory(ps.kpi).color }}>
-                              KPI {fmt(ps.kpi, 0)}
-                            </span>
-                          </div>
-                          <div className="col-span-12 sm:col-span-6 space-y-1">
-                            <div className="flex items-center gap-2">
-                              <div className="flex-1 h-2.5 bg-slate-800 rounded-full overflow-hidden">
-                                <div className="h-2.5 rounded-full" style={{ width: `${(r.plan / maxJo) * 100}%`, background: '#a78bfa' }} />
+                  {rows.length > 0 ? (
+                    <div className="space-y-3">
+                      {rows.map(r => {
+                        const ps = scorePerson(activePerson.name, activePerson.biro, r.cards, timesheetAllData);
+                        const eff = ps.a;
+                        const relPct = r.total ? (r.released / r.total) * 100 : 0;
+                        return (
+                          <div key={r.project} className="space-y-2">
+                          <div onClick={() => toggleProject(r.project)}
+                            className="grid grid-cols-12 gap-3 items-center text-xs cursor-pointer hover:bg-slate-950/60 rounded-lg p-1.5 -m-1.5 transition">
+                            <div className="col-span-12 sm:col-span-2 font-mono font-bold text-emerald-400 flex items-center gap-1">
+                              <ChevronRight className={`w-3.5 h-3.5 text-slate-500 transition-transform ${expandedProjects[r.project] ? 'rotate-90 text-blue-400' : ''}`} />
+                              {r.project}
+                              <span className="text-[10px] font-normal text-slate-500">({r.total})</span>
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full text-slate-950 ml-1" style={{ background: getCategory(ps.kpi).color }}>
+                                KPI {fmt(ps.kpi, 0)}
+                              </span>
+                            </div>
+                            <div className="col-span-12 sm:col-span-6 space-y-1">
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1 h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                                  <div className="h-2.5 rounded-full" style={{ width: `${(r.plan / maxJo) * 100}%`, background: '#a78bfa' }} />
+                                </div>
+                                <span className="w-14 text-right font-mono text-violet-300">{r.plan ? Math.round(r.plan * 100) / 100 : '-'}</span>
                               </div>
-                              <span className="w-14 text-right font-mono text-violet-300">{r.plan ? Math.round(r.plan * 100) / 100 : '-'}</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <div className="flex-1 h-2.5 bg-slate-800 rounded-full overflow-hidden">
-                                <div className="h-2.5 rounded-full" style={{ width: `${(r.real / maxJo) * 100}%`, background: '#34d399' }} />
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1 h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                                  <div className="h-2.5 rounded-full" style={{ width: `${(r.real / maxJo) * 100}%`, background: '#34d399' }} />
+                                </div>
+                                <span className="w-14 text-right font-mono text-emerald-400">{r.real ? Math.round(r.real * 100) / 100 : '-'}</span>
                               </div>
-                              <span className="w-14 text-right font-mono text-emerald-400">{r.real ? Math.round(r.real * 100) / 100 : '-'}</span>
+                            </div>
+                            <div className="col-span-6 sm:col-span-1 text-center">
+                              <div className="font-bold text-slate-200">{eff === null ? '—' : `${Math.round(eff)}%`}</div>
+                              <div className="text-[10px] text-slate-500">A</div>
+                            </div>
+                            <div className="col-span-6 sm:col-span-3 space-y-1">
+                              <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                                <div className="h-2.5 rounded-full" style={{ width: `${relPct}%`, background: '#fbbf24' }} />
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono">{r.released}/{r.total} release</div>
                             </div>
                           </div>
-                          <div className="col-span-6 sm:col-span-1 text-center">
-                            <div className="font-bold text-slate-200">{eff === null ? '—' : `${Math.round(eff)}%`}</div>
-                            <div className="text-[10px] text-slate-500">A</div>
-                          </div>
-                          <div className="col-span-6 sm:col-span-3 space-y-1">
-                            <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
-                              <div className="h-2.5 rounded-full" style={{ width: `${relPct}%`, background: '#fbbf24' }} />
-                            </div>
-                            <div className="text-[10px] text-slate-400 font-mono">{r.released}/{r.total} release</div>
-                          </div>
-                        </div>
 
-                        {expandedProjects[r.project] && (
-                          <div className="ml-4 pl-3 border-l border-slate-700 space-y-2">
-                            {(() => {
-                              const maxCard = Math.max(1, ...r.cards.flatMap(c => [c.plannedJo, c.realJo]));
-                              return r.cards.map(c => {
-                                const st = cardStatus(c);
+                          {expandedProjects[r.project] && (
+                            <div className="ml-4 pl-3 border-l border-slate-700 space-y-2">
+                              {(() => {
+                                const maxCard = Math.max(1, ...r.cards.flatMap(c => [c.plannedJo, c.realJo]));
+                                return r.cards.map(c => {
+                                  const st = cardStatus(c);
+                                  const isDescOnly = !!(c as any).noJobcardDesc;
+                                  return (
+                                    <div key={c.id} className={`p-2.5 bg-slate-950 border rounded-lg space-y-1.5 text-xs ${isDescOnly ? 'border-slate-700/50 opacity-75' : 'border-slate-800'}`}>
+                                      <div className="flex items-start justify-between gap-3">
+                                        <div className="text-slate-200">{c.taskName || '-'}</div>
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          {!isDescOnly && <span className="font-mono text-[10px] text-slate-400">Rev {c.rev}</span>}
+                                          <span className={`text-[10px] font-semibold ${st.cls}`}>{st.text}</span>
+                                        </div>
+                                      </div>
+                                      {!isDescOnly && (
+                                        <>
+                                          <div className="flex items-center gap-2">
+                                            <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
+                                              <div className="h-2 rounded-full" style={{ width: `${(c.plannedJo / maxCard) * 100}%`, background: '#a78bfa' }} />
+                                            </div>
+                                            <span className="w-12 text-right font-mono text-violet-300">{c.plannedJo || '-'}</span>
+                                          </div>
+                                          <div className="flex items-center gap-2">
+                                            <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
+                                              <div className="h-2 rounded-full" style={{ width: `${(c.realJo / maxCard) * 100}%`, background: '#34d399' }} />
+                                            </div>
+                                            <span className="w-12 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</span>
+                                          </div>
+                                          <div className="text-[10px] text-slate-500 font-mono">
+                                            {c.kodeJc} · Plan Finish {formatDisplayDate(c.endDate)} · Release {formatDisplayDate(c.release)}
+                                          </div>
+                                        </>
+                                      )}
+                                      {isDescOnly && c.realJo > 0 && (
+                                        <div className="text-[10px] text-slate-500 font-mono">
+                                          Real JO: {Math.round(c.realJo * 100) / 100} jam
+                                          {c.release && ` · Drawing release: ${formatDisplayDate(c.release)}`}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                });
+                              })()}
+                            </div>
+                          )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-slate-500 italic py-1">Belum ada penugasan proyek pada periode terpilih.</div>
+                  )}
+
+                  {/* Section: Accomplishment Timesheet Bulanan */}
+                  <div className="pt-4 border-t border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-white flex items-center gap-1.5">
+                          <Clock className="w-4 h-4 text-emerald-400" />
+                          Accomplishment Timesheet Bulanan
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          Klik batang diagram untuk melihat detail jam/hari kerja
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-4 text-xs sm:text-sm font-semibold text-slate-200">
+                        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-sky-500 inline-block" /> Tidak Overtime</span>
+                        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-purple-500 inline-block" /> Overtime</span>
+                      </div>
+                    </div>
+
+                    {personTsMonths.length === 0 ? (
+                      <div className="text-xs text-slate-500 italic py-1">
+                        Belum ada data timesheet bulanan untuk {activePerson.name}. Gunakan tombol <b>Folder Timesheet</b> di Data Master untuk mengimpor folder bulan.
+                      </div>
+                    ) : (
+                      <div className="bg-slate-950 border border-slate-800/80 rounded-xl p-4">
+                        <div className="relative flex">
+                          {/* Sumbu Y */}
+                          <div className="flex flex-col justify-between h-48 mt-6 pr-2 text-xs font-mono text-slate-500 text-right w-11 shrink-0">
+                            <span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span>
+                          </div>
+                          <div className="relative flex-1 overflow-x-auto pt-6">
+                            {/* Garis bantu */}
+                            <div className="absolute inset-x-0 top-6 h-48 flex flex-col justify-between pointer-events-none">
+                              {[0, 1, 2, 3, 4].map(i => <div key={i} className="border-t border-dashed border-slate-800" />)}
+                            </div>
+                            <div className="relative flex items-end gap-5 h-48 px-2 min-w-max">
+                              {personTsMonths.map(pm => {
+                                const reg = pm.regular;
+                                const ot = pm.overtime;
+                                const barH = (v: number) => `${Math.max(2, Math.min(100, v))}%`;
                                 return (
-                                  <div key={c.id} className="p-2.5 bg-slate-950 border border-slate-800 rounded-lg space-y-1.5 text-xs">
-                                    <div className="flex items-start justify-between gap-3">
-                                      <div className="text-slate-200">{c.taskName || '-'}</div>
-                                      <div className="flex items-center gap-2 shrink-0">
-                                        <span className="font-mono text-[10px] text-slate-400">Rev {c.rev}</span>
-                                        <span className={`text-[10px] font-semibold ${st.cls}`}>{st.text}</span>
-                                      </div>
+                                  <div key={pm.month} className="flex items-end gap-2 h-full min-w-[68px] justify-center">
+                                    {/* Bar Tidak Overtime */}
+                                    <div className="flex flex-col items-center justify-end h-full w-7">
+                                      {reg ? (
+                                        <div className="relative w-full" style={{ height: barH(reg.accomplishment) }}><span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-sky-300">{Math.round(reg.accomplishment * 10) / 10}%</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => setTimesheetDetailModal({
+                                              month: pm.month,
+                                              personName: activePerson.name,
+                                              kind: 'regular',
+                                              accomplishment: reg.accomplishment,
+                                              expectedTs: reg.expectedTotalTimesheet,
+                                              totalTs: reg.totalOfTimesheet,
+                                            })}
+                                            title={`${pm.month} · Tidak Overtime ${Math.round(reg.accomplishment * 10) / 10}% — klik untuk detail`}
+                                            className="w-full h-full rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" /></div>
+                                      ) : (
+                                        <span className="text-[11px] text-slate-500 font-mono">-</span>
+                                      )}
                                     </div>
-                                    <div className="flex items-center gap-2">
-                                      <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
-                                        <div className="h-2 rounded-full" style={{ width: `${(c.plannedJo / maxCard) * 100}%`, background: '#a78bfa' }} />
-                                      </div>
-                                      <span className="w-12 text-right font-mono text-violet-300">{c.plannedJo || '-'}</span>
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                      <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
-                                        <div className="h-2 rounded-full" style={{ width: `${(c.realJo / maxCard) * 100}%`, background: '#34d399' }} />
-                                      </div>
-                                      <span className="w-12 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</span>
-                                    </div>
-                                    <div className="text-[10px] text-slate-500 font-mono">
-                                      {c.kodeJc} · Plan Finish {formatDisplayDate(c.endDate)} · Release {formatDisplayDate(c.release)}
+                                    {/* Bar Overtime */}
+                                    <div className="flex flex-col items-center justify-end h-full w-7">
+                                      {ot ? (
+                                        <div className="relative w-full" style={{ height: barH(ot.accomplishment) }}><span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-purple-300">{Math.round(ot.accomplishment * 10) / 10}%</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => setTimesheetDetailModal({
+                                              month: pm.month,
+                                              personName: activePerson.name,
+                                              kind: 'overtime',
+                                              accomplishment: ot.accomplishment,
+                                              otHours: ot.totalOvertimeHours,
+                                              tsHours: ot.totalTimesheetHours,
+                                            })}
+                                            title={`${pm.month} · Overtime ${Math.round(ot.accomplishment * 10) / 10}% — klik untuk detail`}
+                                            className="w-full h-full rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" /></div>
+                                      ) : (
+                                        <span className="text-[11px] text-slate-500 font-mono">-</span>
+                                      )}
                                     </div>
                                   </div>
                                 );
-                              });
-                            })()}
+                              })}
+                            </div>
+                            {/* Label bulan (sumbu X) */}
+                            <div className="flex gap-5 px-2 pt-2 border-t border-slate-700 min-w-max">
+                              {personTsMonths.map(pm => (
+                                <div key={pm.month} className="min-w-[68px] text-center text-xs font-semibold text-slate-300">{pm.month}</div>
+                              ))}
+                            </div>
                           </div>
-                        )}
                         </div>
-                      );
-                    })}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -1563,6 +2263,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   <thead>
                     <tr className="text-slate-400 border-b border-slate-800">
                       <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
+                      <th className="py-2 px-2.5">Type Drawing</th>
                       <th className="py-2 px-2.5">Proyek</th>
                       <th className="py-2 px-2.5">Deskripsi</th>
                       <th className="py-2 px-2.5 text-center">Rev</th>
@@ -1576,16 +2277,31 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   </thead>
                   <tbody className="divide-y divide-slate-800 text-slate-300">
                     {activePerson.cards.length === 0 && (
-                      <tr><td colSpan={10} className="py-6 text-center text-slate-500 italic">Belum ada penugasan pada periode terpilih.</td></tr>
+                      <tr><td colSpan={11} className="py-6 text-center text-slate-500 italic">Belum ada penugasan pada periode terpilih.</td></tr>
                     )}
                     {activePerson.cards.map(c => {
                       const st = cardStatus(c);
+                      const isDescOnly = !!(c as any).noJobcardDesc;
                       return (
-                        <tr key={c.id} className="hover:bg-slate-950/50">
-                          <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{c.kodeJc || <span className="text-rose-400 font-normal">-</span>}</td>
+                        <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
+                          <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
+                            {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
+                              {isDescOnly ? '(deskripsi)' : '-'}
+                            </span>}
+                          </td>
+                          <td className="py-2 px-2.5">
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                              c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                              c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                              c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                              'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                            }`}>
+                              {c.typeDrawing || 'Drawing'}
+                            </span>
+                          </td>
                           <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                           <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
-                          <td className="py-2 px-2.5 text-center font-mono">{c.rev}</td>
+                          <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
                           <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
                           <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
                           <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
@@ -1602,6 +2318,93 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           </div>
         )}
       </main>
+
+      {/* Modal Detail Saat Nilai Accomplishment (%) Dikelik */}
+      {timesheetDetailModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setTimesheetDetailModal(null)}
+        >
+          <div
+            className="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`px-2.5 py-0.5 text-xs font-bold uppercase rounded border ${
+                      timesheetDetailModal.kind === 'overtime'
+                        ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                        : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                    }`}
+                  >
+                    {timesheetDetailModal.kind === 'overtime' ? 'Overtime' : 'Tidak Overtime (Reguler)'}
+                  </span>
+                  <span className="text-xs font-semibold text-blue-400">Bulan {timesheetDetailModal.month}</span>
+                </div>
+                <h3 className="text-sm font-bold text-white mt-1.5">{timesheetDetailModal.personName}</h3>
+              </div>
+              <button
+                onClick={() => setTimesheetDetailModal(null)}
+                className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                <span className="text-xs text-slate-400">Accomplishment (%)</span>
+                <span className="text-base font-bold font-mono text-emerald-400">
+                  {Math.round(timesheetDetailModal.accomplishment * 10) / 10}%
+                </span>
+              </div>
+
+              {timesheetDetailModal.kind === 'overtime' ? (
+                <>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300">Total Overtime Hours</span>
+                    <span className="font-bold font-mono text-white">
+                      {(Math.round((timesheetDetailModal.otHours ?? 0) * 100) / 100).toLocaleString('id-ID')} jam
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300">Total Timesheet Hours</span>
+                    <span className="font-bold font-mono text-purple-300">
+                      {(Math.round((timesheetDetailModal.tsHours ?? 0) * 100) / 100).toLocaleString('id-ID')} jam
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300">Expected Total of Timesheet</span>
+                    <span className="font-bold font-mono text-white">
+                      {(Math.round((timesheetDetailModal.expectedTs ?? 0) * 100) / 100).toLocaleString('id-ID')} hari
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300">Total of Timesheet</span>
+                    <span className="font-bold font-mono text-sky-300">
+                      {(Math.round((timesheetDetailModal.totalTs ?? 0) * 100) / 100).toLocaleString('id-ID')} hari
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                onClick={() => setTimesheetDetailModal(null)}
+                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
