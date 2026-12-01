@@ -2879,7 +2879,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       if (rows.length > 0) {
         setDrawingControlMap(prev => ({ ...prev, [cleanProj]: rows }));
         const match = findMatchingDriveSheet(projectCode);
-        setActiveDrawingSheetTitle(match?.title || `Drawing Control ${projectCode}`);
+        setActiveDrawingSheetTitle((match?.title || projectCode).replace(/^drawing\s+control\s+/i, '').replace(/\.xlsx?$/i, '').trim());
       }
     } finally {
       setIsFetchingDrawing(false);
@@ -3765,37 +3765,85 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       </header>
       <main className="w-full px-6 py-6">
         {accessMode === 'landing' && (
-          <div className="w-full space-y-5 pt-2">
-            <div className="border-b border-slate-800 pb-3 flex items-center justify-between gap-2">
-              <h1 className="text-lg font-bold text-white">Pilih Portal</h1>
-              <span className="text-xs text-slate-400">{user.nama}</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div onClick={() => setAccessMode('organik')}
-                className="bg-slate-900 border border-slate-800 hover:border-blue-500/70 rounded-xl p-5 cursor-pointer text-left transition group flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="p-2.5 bg-blue-500/10 border border-blue-500/20 text-blue-400 rounded-lg">
-                    <Briefcase className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-white">Pegawai Organik</h3>
-                    <p className="text-xs text-slate-400">PKWTT &amp; PKWT</p>
-                  </div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-blue-400 group-hover:translate-x-0.5 transition" />
+          <div className="max-w-3xl mx-auto py-8 sm:py-14 space-y-8">
+            <div className="text-center space-y-2.5">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-semibold">
+                <Building2 className="w-3.5 h-3.5" />
+                <span>Portal Divisi Desain · Rendal</span>
               </div>
-              <div onClick={() => setAccessMode('subkon')}
-                className="bg-slate-900 border border-slate-800 hover:border-amber-500/70 rounded-xl p-5 cursor-pointer text-left transition group flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 text-amber-400 rounded-lg">
-                    <HardHat className="w-5 h-5" />
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+                Pilih Portal Penugasan
+              </h1>
+              <p className="text-sm text-slate-400 max-w-md mx-auto">
+                Selamat datang, <span className="font-semibold text-slate-200">{user.nama}</span>. Pilih kategori personel untuk mengelola penugasan &amp; KPI.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+              <div
+                onClick={() => setAccessMode('organik')}
+                className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
+              >
+                <div className="h-1.5 w-full bg-gradient-to-r from-blue-500 via-indigo-500 to-sky-400" />
+                <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
+                  <div className="space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="w-14 h-14 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center group-hover:scale-105 transition-transform">
+                        <Briefcase className="w-7 h-7" />
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-500/10 text-blue-400 border border-blue-500/20">
+                        PKWTT &amp; PKWT
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      <h3 className="text-lg font-extrabold text-white group-hover:text-blue-400 transition-colors">
+                        Pegawai Organik
+                      </h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Kelola penugasan jobcard, update jobcard Excel, rekap absensi &amp; cuti, serta dashboard KPI pegawai organik.
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-base font-bold text-white">Mitra / Subkon</h3>
-                    <p className="text-xs text-slate-400">Outsourcing</p>
+                  <div className="pt-4 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-blue-400">
+                    <span>Masuk Portal Organik</span>
+                    <span className="w-7 h-7 rounded-full bg-blue-500/10 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition">
+                      <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                    </span>
                   </div>
                 </div>
-                <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-amber-400 group-hover:translate-x-0.5 transition" />
+              </div>
+
+              <div
+                onClick={() => setAccessMode('subkon')}
+                className="bg-slate-900 border border-slate-800 hover:border-amber-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
+              >
+                <div className="h-1.5 w-full bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-400" />
+                <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
+                  <div className="space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center group-hover:scale-105 transition-transform">
+                        <HardHat className="w-7 h-7" />
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                        Outsourcing
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      <h3 className="text-lg font-extrabold text-white group-hover:text-amber-400 transition-colors">
+                        Mitra / Subkon
+                      </h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Kelola Work Order (WO), penugasan drafter mitra, monitoring timesheet, dan persetujuan release pekerjaan.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="pt-4 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-amber-400">
+                    <span>Masuk Portal Subkon</span>
+                    <span className="w-7 h-7 rounded-full bg-amber-500/10 flex items-center justify-center group-hover:bg-amber-600 group-hover:text-white transition">
+                      <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -4541,29 +4589,23 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
               <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
                 <form onSubmit={handleSubmitForm} className="space-y-4 text-xs">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* 1. Nama Personel */}
                     <div className="md:col-span-2">
-                      <label className="block text-slate-400 mb-1">Nama Personel (Organik)</label>
+                      <label className="block text-slate-400 mb-1">Nama Personel (Organik) <span className="text-rose-400">*</span></label>
                       <SearchableSelect options={currentBiroMembers.map(p => ({ value: p.nama, label: `${p.nama} (${p.status})` }))}
                         value={formData.nama} onChange={(val) => setFormData(prev => ({ ...prev, nama: val }))}
                         placeholder="Ketik nama personel organik..." required />
                     </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Kode Proyek</label>
+
+                    {/* 2. Kode Proyek */}
+                    <div className="md:col-span-2">
+                      <label className="block text-slate-400 mb-1">Kode Proyek <span className="text-rose-400">*</span></label>
                       <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
-                        placeholder="Ketik kode proyek (contoh: M000313)..." required />
+                        placeholder="Pilih atau ketik nama proyek..." required />
                     </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Plan JO</label>
-                      <input type="text" inputMode="decimal" value={formData.jo}
-                        onChange={(e) => {
-                          const newJo = e.target.value.replace(/[^0-9.]/g, '');
-                          const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                          setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
-                        }}
-                        placeholder="Contoh: 300426" required
-                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
-                    </div>
-                    <div>
+
+                    {/* 3. Drawing Number */}
+                    <div className="md:col-span-2">
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-slate-400">Drawing Number</label>
                         {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
@@ -4578,7 +4620,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         placeholder="Ketik / pilih no dwg (misal: E25291.01100)..."
                       />
                     </div>
-                    <div>
+
+                    {/* 4. Drawing Name */}
+                    <div className="md:col-span-2">
                       <label className="block text-slate-400 mb-1">Drawing Name</label>
                       <SearchableSelect
                         options={formDrawingOpts.nameOptions}
@@ -4590,6 +4634,31 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
                         required={!formData.drawingNumber}
                       />
+                    </div>
+
+                    {/* 5. Deskripsi */}
+                    <div className="md:col-span-2">
+                      <label className="block text-slate-400 mb-1">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
+                      <input
+                        type="text"
+                        value={formData.deskripsi}
+                        onChange={(e) => setFormData(prev => ({ ...prev, deskripsi: e.target.value }))}
+                        placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+
+                    {/* 6. Plan JO & Rev */}
+                    <div>
+                      <label className="block text-slate-400 mb-1">Plan JO <span className="text-rose-400">*</span></label>
+                      <input type="text" inputMode="decimal" value={formData.jo}
+                        onChange={(e) => {
+                          const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                          const calcFinish = calculatePlanFinish(formData.startDate, newJo);
+                          setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                        }}
+                        placeholder="Contoh: 24" required
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
                     </div>
                     <div>
                       <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
@@ -4611,6 +4680,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         }}
                         placeholder="0" className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
                     </div>
+
                     <div className="hidden">
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-slate-400">Release (Tanggal-Bulan-Tahun)</label>
@@ -4625,8 +4695,10 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       <input type="date" value={formData.release} onChange={(e) => setFormData(prev => ({ ...prev, release: e.target.value }))}
                         style={{ colorScheme: 'dark' }} className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
                     </div>
+
+                    {/* 7. Plan Start & Plan Finish */}
                     <div>
-                      <label className="block text-slate-400 mb-1">Plan Start</label>
+                      <label className="block text-slate-400 mb-1">Plan Start <span className="text-rose-400">*</span></label>
                       <input type="date" value={formData.startDate} onChange={(e) => {
                         const newStart = e.target.value;
                         const calcFinish = calculatePlanFinish(newStart, formData.jo);
@@ -4636,7 +4708,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
                     </div>
                     <div>
-                      <label className="block text-slate-400 mb-1">Plan Finish</label>
+                      <label className="block text-slate-400 mb-1">Plan Finish <span className="text-rose-400">*</span></label>
                       <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
                         required style={{ colorScheme: 'dark' }}
                         className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
