@@ -7,7 +7,7 @@ import { UserSession } from '../App';
 import { departmentsData } from '../data';
 import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate } from '../lib/projectCandidates';
 import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X } from 'lucide-react';
-import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase } from '../lib/timesheetAccomplishment';
+import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
 interface KpiDashboardPageProps {
   user: UserSession;
@@ -57,6 +57,16 @@ interface MemberRow {
   dept: string;
 }
 
+interface MonthlyEfisiensiDetail {
+  month: string;
+  planReleaseScore: number;   // Nilai klasifikasi Plan Finish vs Release (%)
+  regAcc: number | null;      // % timesheet tidak overtime
+  otAcc: number | null;       // % timesheet overtime
+  tsScore: number | null;     // Ts (%) = ((Tidak OT + OT) / 2)
+  finalScore: number;         // Nilai Pertama% x Ts%
+  cardCount: number;
+}
+
 interface PersonScore {
   name: string;
   biro: string;
@@ -67,6 +77,7 @@ interface PersonScore {
   targetRev0: number;
   onTimeRev0: number;
   pendingCount: number;
+  monthlyEfisiensi: MonthlyEfisiensiDetail[];
 }
 
 interface BiroScore {
@@ -494,18 +505,114 @@ async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
 }
 
 /* ====================== Perhitungan skor ====================== */
-function scorePerson(name: string, biro: string, cards: JobCardRow[]): PersonScore {
+/**
+ * Klasifikasi nilai ketepatan Plan Finish vs Release Date:
+ * diffDays = Release Date - Plan Finish (dalam hari)
+ * - Release <= Plan Finish - 1 hari (diffDays <= -1): 130%
+ * - Release == Plan Finish          (diffDays === 0): 100%
+ * - Release terlambat 1 s/d 7 hari  (1 <= diffDays <= 7): 80%
+ * - Release terlambat > 7 hari      (diffDays > 7): 69%
+ */
+function calcPlanVsReleaseScore(planFinish: string, releaseDate: string): number | null {
+  const pf = normalizeDate(planFinish);
+  const rd = normalizeDate(releaseDate);
+  if (!pf || !rd) return null;
+  const [py, pm, pd] = pf.split('-').map(Number);
+  const [ry, rm, rdNum] = rd.split('-').map(Number);
+  if (!py || !pm || !pd || !ry || !rm || !rdNum) return null;
+  const pfMs = Date.UTC(py, pm - 1, pd);
+  const rdMs = Date.UTC(ry, rm - 1, rdNum);
+  const diffDays = Math.round((rdMs - pfMs) / 86400000);
+  if (diffDays <= -1) return 130;
+  if (diffDays === 0) return 100;
+  if (diffDays >= 1 && diffDays <= 7) return 80;
+  return 69;
+}
+
+function isoDateToMonthName(iso: string): string | null {
+  const norm = normalizeDate(iso);
+  if (!norm) return null;
+  const m = Number(norm.slice(5, 7));
+  if (!m || m < 1 || m > 12) return null;
+  return MONTH_ORDER[m - 1] || null;
+}
+
+function scorePerson(
+  name: string,
+  biro: string,
+  cards: JobCardRow[],
+  timesheetAllData: Record<string, MonthTimesheetData> = {}
+): PersonScore {
   const valid = cards.filter(c => !REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '');
 
-  // A = Planned JO / Actual JO x 100%
-  const aCards = valid.filter(c =>
-    c.plannedJo > 0 && c.realJo > 0 &&
-    (!A_ONLY_FROM_RELEASED || c.release !== '') &&
-    (!A_ONLY_REV0 || Number(c.rev) === 0)
-  );
-  const sumPlan = aCards.reduce((s, c) => s + c.plannedJo, 0);
-  const sumReal = aCards.reduce((s, c) => s + c.realJo, 0);
-  const a = aCards.length ? Math.min((sumPlan / sumReal) * 100, CAP_EFFICIENCY) : null;
+  // Peta nilai Ts bulanan per personil:
+  // Ts = ((% Timesheet Tidak Overtime + % Timesheet Overtime) / 2) x 100%
+  const personTsMonths = getPersonMonthlyTimesheet(name, timesheetAllData);
+  const tsByMonth = new Map<string, { regAcc: number | null; otAcc: number | null; ts: number | null }>();
+  personTsMonths.forEach(pm => {
+    const regAcc = pm.regular ? pm.regular.accomplishment : null;
+    const otAcc = pm.overtime ? pm.overtime.accomplishment : null;
+    let ts: number | null = null;
+    if (regAcc !== null && otAcc !== null) {
+      ts = ((regAcc / 100 + otAcc / 100) / 2) * 100;
+    } else if (regAcc !== null) {
+      ts = regAcc;
+    } else if (otAcc !== null) {
+      ts = otAcc;
+    }
+    tsByMonth.set(pm.month, { regAcc, otAcc, ts });
+  });
+
+  // A = Efisiensi JO bulanan:
+  // 1) Klasifikasi Plan Finish vs Release Date (130% / 100% / 80% / 69%) dirata-rata per bulan
+  // 2) Ts bulanan = ((% Tidak Overtime + % Overtime) / 2) x 100%
+  // 3) Hasil bulanan = Nilai Pertama% x Ts%
+  const byMonth = new Map<string, number[]>();
+  valid.forEach(c => {
+    if ((c as any).noJobcardDesc) return;
+    if (A_ONLY_REV0 && Number(c.rev) !== 0) return;
+    const score = calcPlanVsReleaseScore(c.endDate, c.release);
+    if (score === null) return;
+    const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(c.release);
+    if (!mName) return;
+    if (!byMonth.has(mName)) byMonth.set(mName, []);
+    byMonth.get(mName)!.push(score);
+  });
+
+  const monthlyEfisiensi: MonthlyEfisiensiDetail[] = [];
+  const orderedMonths = Array.from(byMonth.keys()).sort((m1, m2) => {
+    const i1 = MONTH_ORDER.indexOf(m1);
+    const i2 = MONTH_ORDER.indexOf(m2);
+    if (i1 !== -1 && i2 !== -1) return i1 - i2;
+    return m1.localeCompare(m2);
+  });
+
+  orderedMonths.forEach(month => {
+    const scores = byMonth.get(month) || [];
+    if (scores.length === 0) return;
+    const planReleaseScore = scores.reduce((s, v) => s + v, 0) / scores.length;
+    const tsInfo = tsByMonth.get(month);
+    const tsScore = tsInfo?.ts ?? null;
+    const finalScore = tsScore !== null
+      ? (planReleaseScore / 100) * (tsScore / 100) * 100
+      : planReleaseScore;
+    monthlyEfisiensi.push({
+      month,
+      planReleaseScore,
+      regAcc: tsInfo?.regAcc ?? null,
+      otAcc: tsInfo?.otAcc ?? null,
+      tsScore,
+      finalScore,
+      cardCount: scores.length,
+    });
+  });
+
+  const a = monthlyEfisiensi.length
+    ? Math.min(
+        monthlyEfisiensi.reduce((s, d) => s + d.finalScore, 0) / monthlyEfisiensi.length,
+        CAP_EFFICIENCY
+      )
+    : null;
 
   // B = jumlah drawing yang sudah ada tanggal release / total list drawing x 100% (semua revisi)
   // Hanya mengecualikan baris deskripsi kegiatan yang benar-benar tanpa kode Jobcard (noJobcardDesc)
@@ -523,11 +630,18 @@ function scorePerson(name: string, biro: string, cards: JobCardRow[]): PersonSco
     targetRev0: targets.length,
     onTimeRev0: onTime.length,
     pendingCount: cards.length - valid.length,
+    monthlyEfisiensi,
   };
 }
 
 // memberNames = anggota biro dari master IM4 yang belum punya job card; tetap ditampilkan (skor "Belum lengkap")
-function buildBiroScore(id: string, name: string, cards: JobCardRow[], memberNames: string[] = []): BiroScore {
+function buildBiroScore(
+  id: string,
+  name: string,
+  cards: JobCardRow[],
+  memberNames: string[] = [],
+  timesheetAllData: Record<string, MonthTimesheetData> = {}
+): BiroScore {
   const byPerson = new Map<string, JobCardRow[]>();
   cards.forEach(c => {
     const pk = cleanText(c.pic);
@@ -535,12 +649,12 @@ function buildBiroScore(id: string, name: string, cards: JobCardRow[], memberNam
     byPerson.get(pk)!.push(c);
   });
   const persons: PersonScore[] = [];
-  byPerson.forEach(list => persons.push(scorePerson(list[0].pic, name, list)));
+  byPerson.forEach(list => persons.push(scorePerson(list[0].pic, name, list, timesheetAllData)));
 
   const seen = new Set(byPerson.keys());
   memberNames.forEach(n => {
     const k = cleanText(n);
-    if (!seen.has(k)) { seen.add(k); persons.push(scorePerson(n, name, [])); }
+    if (!seen.has(k)) { seen.add(k); persons.push(scorePerson(n, name, [], timesheetAllData)); }
   });
 
   persons.sort((x, y) => (y.kpi ?? -1) - (x.kpi ?? -1) || x.name.localeCompare(y.name));
@@ -567,7 +681,10 @@ function buildDeptScore(id: string, name: string, biros: BiroScore[]): DeptScore
 
 /* KPI per proyek untuk sekumpulan jobcard (biro / departemen / divisi).
    Tiap orang dihitung KPI-nya di proyek itu, lalu dirata-rata. */
-function buildProjectScores(cards: JobCardRow[]): ProjectScore[] {
+function buildProjectScores(
+  cards: JobCardRow[],
+  timesheetAllData: Record<string, MonthTimesheetData> = {}
+): ProjectScore[] {
   const byProj = new Map<string, Map<string, JobCardRow[]>>();
   cards.forEach(c => {
     const proj = c.project || '(tanpa proyek)';
@@ -580,7 +697,7 @@ function buildProjectScores(cards: JobCardRow[]): ProjectScore[] {
   const out: ProjectScore[] = [];
   byProj.forEach((pm, project) => {
     const persons: PersonScore[] = [];
-    pm.forEach(list => persons.push(scorePerson(list[0].pic, list[0].biro, list)));
+    pm.forEach(list => persons.push(scorePerson(list[0].pic, list[0].biro, list, timesheetAllData)));
     persons.sort((x, y) => (y.kpi ?? -1) - (x.kpi ?? -1) || x.name.localeCompare(y.name));
     let total = 0, released = 0;
     persons.forEach(pr => {
@@ -1188,7 +1305,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     const result: DeptScore[] = depts.map(d => {
       const biros = d.biros.map(b => {
         const k = `${d.id}|${b.id}`;
-        return buildBiroScore(String(b.id), b.name, bucket.get(k) || [], memberBucket.get(k) || []);
+        return buildBiroScore(String(b.id), b.name, bucket.get(k) || [], memberBucket.get(k) || [], timesheetAllData);
       });
       return buildDeptScore(String(d.id), d.name, biros);
     });
@@ -1199,12 +1316,12 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     if (otherNames.size > 0) {
       const biros: BiroScore[] = [];
       otherNames.forEach(name =>
-        biros.push(buildBiroScore(`other-${cleanText(name)}`, name, unmapped.get(name) || [], memberUnmapped.get(name) || [])));
+        biros.push(buildBiroScore(`other-${cleanText(name)}`, name, unmapped.get(name) || [], memberUnmapped.get(name) || [], timesheetAllData)));
       biros.sort((x, y) => x.name.localeCompare(y.name));
       result.push(buildDeptScore(OTHER_DEPT_ID, 'Lainnya (belum terpetakan)', biros));
     }
     return result;
-  }, [cards, period, members]);
+  }, [cards, period, members, timesheetAllData]);
 
   const activeDept = deptScores.find(d => d.id === selectedDept) || null;
   const activeBiro = activeDept?.biros.find(b => b.id === selectedBiro) || null;
@@ -1343,16 +1460,16 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const divisionProjects = useMemo(
-    () => buildProjectScores(deptScores.flatMap(d => d.biros.flatMap(b => b.persons.flatMap(p => p.cards)))),
-    [deptScores]
+    () => buildProjectScores(deptScores.flatMap(d => d.biros.flatMap(b => b.persons.flatMap(p => p.cards))), timesheetAllData),
+    [deptScores, timesheetAllData]
   );
   const deptProjects = useMemo(
-    () => activeDept ? buildProjectScores(activeDept.biros.flatMap(b => b.persons.flatMap(p => p.cards))) : [],
-    [activeDept]
+    () => activeDept ? buildProjectScores(activeDept.biros.flatMap(b => b.persons.flatMap(p => p.cards)), timesheetAllData) : [],
+    [activeDept, timesheetAllData]
   );
   const biroProjects = useMemo(
-    () => activeBiro ? buildProjectScores(activeBiro.persons.flatMap(p => p.cards)) : [],
-    [activeBiro]
+    () => activeBiro ? buildProjectScores(activeBiro.persons.flatMap(p => p.cards), timesheetAllData) : [],
+    [activeBiro, timesheetAllData]
   );
   const divisionKpi = avg(allPersons.map(p => p.kpi));
 
@@ -1741,7 +1858,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <Donut value={activePerson.a} size={130} color="#34d399" text={activePerson.a === null ? '—' : `${Math.round(activePerson.a)}%`} />
                 <div className="text-xs font-bold text-white">A · Efisiensi JO</div>
                 <div className="text-[11px] text-slate-400">
-                  {activePerson.a === null ? 'Belum ada jobcard dengan Plan JO dan Real JO' : 'Planned JO ÷ Actual JO'}
+                  {activePerson.a === null
+                    ? 'Belum ada jobcard dengan Plan Finish & Release Date'
+                    : 'Klasifikasi Plan Finish vs Release × Ts Bulanan'}
                 </div>
               </div>
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
@@ -1760,6 +1879,64 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 {activePerson.kpi === null && <div className="text-[11px] text-slate-400">Menunggu data A dan B</div>}
               </div>
             </div>
+
+            {/* Rincian Penilaian Efisiensi JO Bulanan */}
+            {activePerson.monthlyEfisiensi.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">Rincian Penilaian Efisiensi JO Bulanan</h2>
+                    <p className="text-xs text-slate-400">
+                      Nilai Klasifikasi (Plan Finish vs Release) × Ts Bulanan = Hasil Efisiensi JO
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-400">
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">≤ -1 hr: 130%</span>
+                    <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-semibold">Tepat: 100%</span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">+1–7 hr: 80%</span>
+                    <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-semibold">&gt; 7 hr: 69%</span>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-800">
+                        <th className="py-2 px-3">Bulan</th>
+                        <th className="py-2 px-3 text-center">Jumlah Jobcard</th>
+                        <th className="py-2 px-3 text-right">Nilai Klasifikasi</th>
+                        <th className="py-2 px-3 text-right">Tidak Overtime</th>
+                        <th className="py-2 px-3 text-right">Overtime</th>
+                        <th className="py-2 px-3 text-right">Nilai Ts</th>
+                        <th className="py-2 px-3 text-right">Hasil Efisiensi JO</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 text-slate-300">
+                      {activePerson.monthlyEfisiensi.map(row => (
+                        <tr key={row.month} className="hover:bg-slate-950/50">
+                          <td className="py-2 px-3 font-semibold text-white">{row.month}</td>
+                          <td className="py-2 px-3 text-center font-mono">{row.cardCount}</td>
+                          <td className="py-2 px-3 text-right font-mono font-semibold text-blue-400">
+                            {Math.round(row.planReleaseScore * 10) / 10}%
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-sky-400">
+                            {row.regAcc !== null ? `${Math.round(row.regAcc * 10) / 10}%` : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-purple-400">
+                            {row.otAcc !== null ? `${Math.round(row.otAcc * 10) / 10}%` : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-semibold text-indigo-400">
+                            {row.tsScore !== null ? `${Math.round(row.tsScore * 10) / 10}%` : '— (belum ada TS)'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400">
+                            {Math.round(row.finalScore * 10) / 10}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             {/* Rincian per proyek */}
             {(() => {
@@ -1796,8 +1973,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   {rows.length > 0 ? (
                     <div className="space-y-3">
                       {rows.map(r => {
-                        const ps = scorePerson(activePerson.name, activePerson.biro, r.cards);
-                        const eff = r.plan > 0 && r.real > 0 ? Math.min((r.plan / r.real) * 100, CAP_EFFICIENCY) : null;
+                        const ps = scorePerson(activePerson.name, activePerson.biro, r.cards, timesheetAllData);
+                        const eff = ps.a;
                         const relPct = r.total ? (r.released / r.total) * 100 : 0;
                         return (
                           <div key={r.project} className="space-y-2">
