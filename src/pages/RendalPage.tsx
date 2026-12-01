@@ -364,6 +364,15 @@ function getLocalScore(id: string): number | null {
   } catch { return null; }
 }
 
+function saveLocalScore(id: string, val: number | null) {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_non_drawing_score_map') || '{}');
+    if (val === null) delete map[id];
+    else map[id] = val;
+    localStorage.setItem('task_non_drawing_score_map', JSON.stringify(map));
+  } catch {}
+}
+
 function isBiroMatch(biro1: string, biro2: string): boolean {
   const b1 = (biro1 || '').toLowerCase().replace('&', ' dan ').trim();
   const b2 = (biro2 || '').toLowerCase().replace('&', ' dan ').trim();
@@ -1846,6 +1855,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const [isImportingJobcard, setIsImportingJobcard] = useState(false);
   const [editingReleaseId, setEditingReleaseId] = useState<string | null>(null);
   const [editingReleaseVal, setEditingReleaseVal] = useState<string>('');
+  const [editingScoreId, setEditingScoreId] = useState<string | null>(null);
+  const [editingScoreVal, setEditingScoreVal] = useState<string>('');
   const [drawingControlMap, setDrawingControlMap] = useState<Record<string, DrawingControlRow[]>>({});
   const [activeDrawingSheetTitle, setActiveDrawingSheetTitle] = useState<string>('');
   const [isFetchingDrawing, setIsFetchingDrawing] = useState<boolean>(false);
@@ -3041,6 +3052,29 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       release: autoRelease,
       rev: autoRev,
     }));
+  };
+
+  const handleQuickSaveScore = async (taskId: string, rawVal: string) => {
+    const trimmed = rawVal.trim();
+    const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
+    if (numVal !== null && (isNaN(numVal) || numVal < 0 || numVal > 130)) {
+      alert('Masukkan nilai Score antara 0 sampai 130.');
+      return;
+    }
+    saveLocalScore(taskId, numVal);
+    const { error } = await supabase.from('job_cards').update({ score: numVal }).eq('id', taskId);
+    if (error) {
+      await supabase.from('job_cards').update({ release: numVal !== null ? `SCORE:${numVal}` : '' }).eq('id', taskId);
+    }
+    setManualTasks(prev => {
+      const next = { ...prev };
+      Object.keys(next).forEach(k => {
+        next[k] = next[k].map(t => t.id === taskId ? { ...t, score: numVal } : t);
+      });
+      return next;
+    });
+    setEditingScoreId(null);
+    setEditingScoreVal('');
   };
 
   const handleQuickSaveRelease = async (taskId: string, newVal: string) => {
@@ -4531,118 +4565,236 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                               </div>
                             );
                           })()}
-                          {personTasks.length > 0 ? (
-                            <div className="overflow-x-auto">
-                              <table className="w-full text-left text-xs">
-                                <thead><tr className="text-slate-400 border-b border-slate-800">
-                                  <th className="py-2 px-2.5 w-8">#</th>
-                                  <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
-                                  <th className="py-2 px-2.5">Type</th>
-                                  <th className="py-2 px-2.5">Proyek</th>
-                                  <th className="py-2 px-2.5">Deskripsi</th>
-                                  <th className="py-2 px-2.5 text-center font-mono">Rev</th>
-                                  <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Start</th>
-                                  <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
-                                  <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
-                                  <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
-                                  <th className="py-2 px-2.5 font-mono text-cyan-300">Release / Score</th>
-                                  <th className="py-2 px-2.5 text-center w-20">Aksi</th>
-                                </tr></thead>
-                                <tbody className="divide-y divide-slate-800 text-slate-300">
-                                  {personTasks.map((task, tIdx) => {
-                                    const jcKey = cleanText(task.kodeJc || '');
-                                    const calculatedRealHours = getRealHoursForTask(task.pic, task.kodeJc);
-                                    const rawJo = task.jo ? String(task.jo).replace(/^#+/, '').trim() : '';
-                                    const displayPlanJo = (rawJo && rawJo !== '-')
-                                      ? rawJo
-                                      : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-');
-                                    const isNonDrawing = (task.type || 'Drawing').trim().toLowerCase() !== 'drawing';
-                                    return (
-                                      <tr key={task.id} className="hover:bg-slate-900/40">
-                                        <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
-                                        <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
-                                        <td className="py-2 px-2.5">
-                                          <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                                            task.type === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
-                                            task.type === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
-                                            task.type === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                                            'bg-blue-500/10 text-blue-300 border-blue-500/30'
-                                          }`}>
-                                            {task.type || 'Drawing'}
-                                          </span>
-                                        </td>
-                                        <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
-                                        <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
-                                        <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
-                                        <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate || (jcKey && hourPlannerMap[jcKey]?.start))}</td>
-                                        <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
-                                        <td className="py-2 px-2.5 font-mono text-violet-300">{displayPlanJo}</td>
-                                        <td className="py-2 px-2.5 font-mono font-bold">
-                                          {calculatedRealHours !== undefined ? (
-                                            <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100} Jam</span>
-                                          ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
-                                        </td>
-                                        <td className="py-2 px-2.5 font-mono text-[11px]">
-                                          {isNonDrawing ? (
-                                            typeof task.score === 'number' && !isNaN(task.score) ? (
-                                              <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                                Score: {Math.round(task.score * 10) / 10}%
-                                              </span>
-                                            ) : (
-                                              <span className="text-slate-500 italic text-[11px]">Menunggu Score Kabiro</span>
-                                            )
-                                          ) : editingReleaseId === task.id ? (
-                                            <div className="flex items-center gap-1">
-                                              <input type="date" value={editingReleaseVal} onChange={(e) => setEditingReleaseVal(e.target.value)}
-                                                style={{ colorScheme: 'dark' }} className="px-1.5 py-0.5 bg-slate-900 border border-blue-500 rounded text-xs text-white" autoFocus />
-                                              <button onClick={() => handleQuickSaveRelease(task.id, editingReleaseVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan">
-                                                <Check className="w-3 h-3" />
-                                              </button>
-                                              <button onClick={() => setEditingReleaseId(null)} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
-                                                <X className="w-3 h-3" />
-                                              </button>
-                                            </div>
-                                          ) : (
-                                            <div className="flex items-center gap-1.5 group">
-                                              <span className="text-cyan-300 font-semibold">{formatDisplayDate(task.release)}</span>
-                                              <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition">
-                                                <button onClick={(e) => { e.stopPropagation(); setEditingReleaseId(task.id); setEditingReleaseVal(parseToStandardDate(task.release) || ''); }}
-                                                  className="p-0.5 rounded text-slate-400 hover:text-cyan-300 hover:bg-slate-800 transition cursor-pointer" title="Edit Langsung Tanggal Release">
-                                                  <Pencil className="w-3 h-3" />
-                                                </button>
-                                                <button onClick={(e) => { e.stopPropagation(); handleSyncReleaseFromDrive(task); }}
-                                                  className="p-0.5 rounded text-slate-400 hover:text-amber-400 hover:bg-slate-800 transition cursor-pointer" title="Tarik Otomatis dari Link Google Drive">
-                                                  <Sparkles className="w-3 h-3" />
-                                                </button>
-                                              </div>
-                                            </div>
-                                          )}
-                                        </td>
-                                        <td className="py-2 px-2.5 text-center">
-                                          <div className="flex items-center justify-center gap-1.5">
-                                            <button
-                                              onClick={(e) => { e.stopPropagation(); handleOpenEdit(task); }}
-                                              className="p-1 rounded bg-slate-800 hover:bg-blue-500/20 text-slate-400 hover:text-blue-400 transition cursor-pointer"
-                                              title="Edit Tugas"
-                                            >
-                                              <Pencil className="w-3.5 h-3.5" />
-                                            </button>
-                                            <button
-                                              onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
-                                              className="p-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer"
-                                              title="Hapus Tugas"
-                                            >
-                                              <Trash2 className="w-3.5 h-3.5" />
-                                            </button>
-                                          </div>
-                                        </td>
-                                      </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
-                          ) : <div className="text-xs text-slate-500 py-3 text-center italic">Belum ada tugas. Buka tab <b>Form</b> di atas untuk menambahkan penugasan.</div>}
+                          {personTasks.length > 0 ? (() => {
+                            const drawingTasks = personTasks.filter(t => (t.type || 'Drawing').trim().toLowerCase() === 'drawing');
+                            const nonDrawingTasks = personTasks.filter(t => (t.type || 'Drawing').trim().toLowerCase() !== 'drawing');
+                            return (
+                              <div className="space-y-4">
+                                {drawingTasks.length > 0 && (
+                                  <div className="overflow-x-auto">
+                                    <table className="w-full text-left text-xs">
+                                      <thead><tr className="text-slate-400 border-b border-slate-800">
+                                        <th className="py-2 px-2.5 w-8">#</th>
+                                        <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
+                                        <th className="py-2 px-2.5">Type</th>
+                                        <th className="py-2 px-2.5">Proyek</th>
+                                        <th className="py-2 px-2.5">Deskripsi</th>
+                                        <th className="py-2 px-2.5 text-center font-mono">Rev</th>
+                                        <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Start</th>
+                                        <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
+                                        <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
+                                        <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
+                                        <th className="py-2 px-2.5 font-mono text-cyan-300">Release</th>
+                                        <th className="py-2 px-2.5 text-center w-20">Aksi</th>
+                                      </tr></thead>
+                                      <tbody className="divide-y divide-slate-800 text-slate-300">
+                                        {drawingTasks.map((task, tIdx) => {
+                                          const jcKey = cleanText(task.kodeJc || '');
+                                          const calculatedRealHours = getRealHoursForTask(task.pic, task.kodeJc);
+                                          const rawJo = task.jo ? String(task.jo).replace(/^#+/, '').trim() : '';
+                                          const displayPlanJo = (rawJo && rawJo !== '-')
+                                            ? rawJo
+                                            : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-');
+                                          return (
+                                            <tr key={task.id} className="hover:bg-slate-900/40">
+                                              <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
+                                              <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
+                                              <td className="py-2 px-2.5">
+                                                <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
+                                                  {task.type || 'Drawing'}
+                                                </span>
+                                              </td>
+                                              <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
+                                              <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
+                                              <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
+                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate || (jcKey && hourPlannerMap[jcKey]?.start))}</td>
+                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
+                                              <td className="py-2 px-2.5 font-mono text-violet-300">{displayPlanJo}</td>
+                                              <td className="py-2 px-2.5 font-mono font-bold">
+                                                {calculatedRealHours !== undefined ? (
+                                                  <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100} Jam</span>
+                                                ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
+                                              </td>
+                                              <td className="py-2 px-2.5 font-mono text-[11px]">
+                                                {editingReleaseId === task.id ? (
+                                                  <div className="flex items-center gap-1">
+                                                    <input type="date" value={editingReleaseVal} onChange={(e) => setEditingReleaseVal(e.target.value)}
+                                                      style={{ colorScheme: 'dark' }} className="px-1.5 py-0.5 bg-slate-900 border border-blue-500 rounded text-xs text-white" autoFocus />
+                                                    <button onClick={() => handleQuickSaveRelease(task.id, editingReleaseVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan">
+                                                      <Check className="w-3 h-3" />
+                                                    </button>
+                                                    <button onClick={() => setEditingReleaseId(null)} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
+                                                      <X className="w-3 h-3" />
+                                                    </button>
+                                                  </div>
+                                                ) : (
+                                                  <div className="flex items-center gap-1.5 group">
+                                                    <span className="text-cyan-300 font-semibold">{formatDisplayDate(task.release)}</span>
+                                                    <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition">
+                                                      <button onClick={(e) => { e.stopPropagation(); setEditingReleaseId(task.id); setEditingReleaseVal(parseToStandardDate(task.release) || ''); }}
+                                                        className="p-0.5 rounded text-slate-400 hover:text-cyan-300 hover:bg-slate-800 transition cursor-pointer" title="Edit Langsung Tanggal Release">
+                                                        <Pencil className="w-3 h-3" />
+                                                      </button>
+                                                      <button onClick={(e) => { e.stopPropagation(); handleSyncReleaseFromDrive(task); }}
+                                                        className="p-0.5 rounded text-slate-400 hover:text-amber-400 hover:bg-slate-800 transition cursor-pointer" title="Tarik Otomatis dari Link Google Drive">
+                                                        <Sparkles className="w-3 h-3" />
+                                                      </button>
+                                                    </div>
+                                                  </div>
+                                                )}
+                                              </td>
+                                              <td className="py-2 px-2.5 text-center">
+                                                <div className="flex items-center justify-center gap-1.5">
+                                                  <button
+                                                    onClick={(e) => { e.stopPropagation(); handleOpenEdit(task); }}
+                                                    className="p-1 rounded bg-slate-800 hover:bg-blue-500/20 text-slate-400 hover:text-blue-400 transition cursor-pointer"
+                                                    title="Edit Tugas"
+                                                  >
+                                                    <Pencil className="w-3.5 h-3.5" />
+                                                  </button>
+                                                  <button
+                                                    onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
+                                                    className="p-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer"
+                                                    title="Hapus Tugas"
+                                                  >
+                                                    <Trash2 className="w-3.5 h-3.5" />
+                                                  </button>
+                                                </div>
+                                              </td>
+                                            </tr>
+                                          );
+                                        })}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+
+                                {nonDrawingTasks.length > 0 && (
+                                  <div className={`overflow-x-auto ${drawingTasks.length > 0 ? 'pt-3 border-t border-slate-800' : ''}`}>
+                                    <table className="w-full text-left text-xs">
+                                      <thead><tr className="text-slate-400 border-b border-slate-800">
+                                        <th className="py-2 px-2.5 w-8">#</th>
+                                        <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
+                                        <th className="py-2 px-2.5">Type</th>
+                                        <th className="py-2 px-2.5">Proyek</th>
+                                        <th className="py-2 px-2.5">Deskripsi</th>
+                                        <th className="py-2 px-2.5 text-center font-mono">Rev</th>
+                                        <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Start</th>
+                                        <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
+                                        <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
+                                        <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
+                                        <th className="py-2 px-2.5 font-mono text-purple-400">Score</th>
+                                        <th className="py-2 px-2.5 text-center w-20">Aksi</th>
+                                      </tr></thead>
+                                      <tbody className="divide-y divide-slate-800 text-slate-300">
+                                        {nonDrawingTasks.map((task, tIdx) => {
+                                          const jcKey = cleanText(task.kodeJc || '');
+                                          const calculatedRealHours = getRealHoursForTask(task.pic, task.kodeJc);
+                                          const rawJo = task.jo ? String(task.jo).replace(/^#+/, '').trim() : '';
+                                          const displayPlanJo = (rawJo && rawJo !== '-')
+                                            ? rawJo
+                                            : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-');
+                                          return (
+                                            <tr key={task.id} className="hover:bg-slate-900/40">
+                                              <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
+                                              <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
+                                              <td className="py-2 px-2.5">
+                                                <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                                  task.type === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                                  task.type === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                                  task.type === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                                  'bg-slate-800 text-slate-300 border-slate-700'
+                                                }`}>
+                                                  {task.type}
+                                                </span>
+                                              </td>
+                                              <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
+                                              <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
+                                              <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
+                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate || (jcKey && hourPlannerMap[jcKey]?.start))}</td>
+                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
+                                              <td className="py-2 px-2.5 font-mono text-violet-300">{displayPlanJo}</td>
+                                              <td className="py-2 px-2.5 font-mono font-bold">
+                                                {calculatedRealHours !== undefined ? (
+                                                  <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100} Jam</span>
+                                                ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
+                                              </td>
+                                              <td className="py-2 px-2.5 font-mono text-[11px]">
+                                                {editingScoreId === task.id ? (
+                                                  <div className="flex items-center gap-1">
+                                                    <input
+                                                      type="number"
+                                                      min={0}
+                                                      max={130}
+                                                      step="0.1"
+                                                      value={editingScoreVal}
+                                                      onChange={(e) => setEditingScoreVal(e.target.value)}
+                                                      onKeyDown={(e) => {
+                                                        if (e.key === 'Enter') handleQuickSaveScore(task.id, editingScoreVal);
+                                                        if (e.key === 'Escape') { setEditingScoreId(null); setEditingScoreVal(''); }
+                                                      }}
+                                                      placeholder="0-100"
+                                                      className="w-16 px-1.5 py-0.5 bg-slate-900 border border-purple-500 rounded text-xs text-white font-mono"
+                                                      autoFocus
+                                                    />
+                                                    <button onClick={() => handleQuickSaveScore(task.id, editingScoreVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Score">
+                                                      <Check className="w-3 h-3" />
+                                                    </button>
+                                                    <button onClick={() => { setEditingScoreId(null); setEditingScoreVal(''); }} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
+                                                      <X className="w-3 h-3" />
+                                                    </button>
+                                                  </div>
+                                                ) : (
+                                                  <div className="flex items-center gap-1.5 group">
+                                                    {typeof task.score === 'number' && !isNaN(task.score) ? (
+                                                      <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                                        {Math.round(task.score * 10) / 10}%
+                                                      </span>
+                                                    ) : (
+                                                      <span className="text-slate-500 italic text-[11px]">Belum dinilai</span>
+                                                    )}
+                                                    <button
+                                                      onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setEditingScoreId(task.id);
+                                                        setEditingScoreVal(typeof task.score === 'number' && !isNaN(task.score) ? String(task.score) : '');
+                                                      }}
+                                                      className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
+                                                      title="Edit Nilai Score"
+                                                    >
+                                                      <Pencil className="w-3 h-3" />
+                                                    </button>
+                                                  </div>
+                                                )}
+                                              </td>
+                                              <td className="py-2 px-2.5 text-center">
+                                                <div className="flex items-center justify-center gap-1.5">
+                                                  <button
+                                                    onClick={(e) => { e.stopPropagation(); handleOpenEdit(task); }}
+                                                    className="p-1 rounded bg-slate-800 hover:bg-blue-500/20 text-slate-400 hover:text-blue-400 transition cursor-pointer"
+                                                    title="Edit Tugas"
+                                                  >
+                                                    <Pencil className="w-3.5 h-3.5" />
+                                                  </button>
+                                                  <button
+                                                    onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
+                                                    className="p-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer"
+                                                    title="Hapus Tugas"
+                                                  >
+                                                    <Trash2 className="w-3.5 h-3.5" />
+                                                  </button>
+                                                </div>
+                                              </td>
+                                            </tr>
+                                          );
+                                        })}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })() : <div className="text-xs text-slate-500 py-3 text-center italic">Belum ada tugas. Buka tab <b>Form</b> di atas untuk menambahkan penugasan.</div>}
                         </div>
                       )}
                     </div>
