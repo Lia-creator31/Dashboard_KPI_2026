@@ -174,15 +174,6 @@ function saveLocalRelease(id: string, val: string) {
   } catch {}
 }
 
-function saveLocalScore(id: string, val: number | null) {
-  try {
-    const map = JSON.parse(localStorage.getItem('task_non_drawing_score_map') || '{}');
-    if (val === null) delete map[id];
-    else map[id] = val;
-    localStorage.setItem('task_non_drawing_score_map', JSON.stringify(map));
-  } catch {}
-}
-
 /* ===== Sinkronisasi Release Drawing otomatis dari Google Drive ===== */
 const parseDriveDate = parseDrawingControlDate;
 
@@ -1002,63 +993,6 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     expectedTs?: number;
     totalTs?: number;
   } | null>(null);
-  const [editingScoreId, setEditingScoreId] = useState<string | null>(null);
-  const [editingScoreVal, setEditingScoreVal] = useState<string>('');
-  const [isSavingScore, setIsSavingScore] = useState(false);
-
-  // Deteksi biro milik Kabiro yang sedang login agar hanya bisa mengedit Score di bironya sendiri
-  const myKabiroBiro = useMemo(() => {
-    if (user.role !== 'kabiro') return null;
-    const cleanUserNama = cleanText(user.nama || '');
-    const found = members.find(m => {
-      const mNama = cleanText(m.nama || '');
-      return mNama && cleanUserNama && (mNama === cleanUserNama || mNama.includes(cleanUserNama) || cleanUserNama.includes(mNama));
-    });
-    if (found?.biro) return found.biro;
-    if (String(user.nip || '').trim() === '105204676' || cleanUserNama.includes('diannuur')) {
-      return 'Biro Dukungan Logistik Terpadu';
-    }
-    return null;
-  }, [user, members]);
-
-  const canEditScoreForCard = useCallback((cardBiro: string) => {
-    if (user.role !== 'kabiro') return false;
-    if (!myKabiroBiro) return true;
-    return isBiroMatch(cardBiro, myKabiroBiro);
-  }, [user.role, myKabiroBiro]);
-
-  const handleSaveNonDrawingScore = async (card: JobCardRow) => {
-    const trimmed = editingScoreVal.trim();
-    const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
-    if (numVal !== null && (isNaN(numVal) || numVal < 0 || numVal > 130)) {
-      alert('Masukkan angka Score antara 0 sampai 130.');
-      return;
-    }
-    setIsSavingScore(true);
-    try {
-      saveLocalScore(card.id, numVal);
-      if (!card.fromRealisasi) {
-        const { error } = await supabase
-          .from('job_cards')
-          .update({ score: numVal })
-          .eq('id', card.id);
-        if (error) {
-          // Fallback jika kolom 'score' belum ada di tabel job_cards: simpan pada kolom release dengan prefix SCORE:
-          await supabase
-            .from('job_cards')
-            .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
-            .eq('id', card.id);
-        }
-      }
-      setCards(prev => prev.map(c => c.id === card.id ? { ...c, score: numVal } : c));
-      setEditingScoreId(null);
-      setEditingScoreVal('');
-    } catch (err: any) {
-      alert('Gagal menyimpan Score: ' + (err?.message || err));
-    } finally {
-      setIsSavingScore(false);
-    }
-  };
 
   useEffect(() => {
     loadTimesheetFromDatabase().then(data => {
@@ -1172,7 +1106,6 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       const revLocal = getLocalMap('task_rev_map');
       const releaseLocal = getLocalMap('task_release_map');
       const typeLocal = getLocalMap('task_type_map');
-      const scoreLocal = getLocalMap('task_non_drawing_score_map');
 
       const rows: JobCardRow[] = (jcAllData || []).map((row: any) => {
         const kodeJc = String(row.kode_jc || '').trim();
@@ -1187,10 +1120,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         const dbScore = row.score !== undefined && row.score !== null && String(row.score).trim() !== ''
           ? Number(row.score)
           : (scoreMatch ? Number(scoreMatch[1]) : null);
-        const localSc = scoreLocal[row.id];
-        const parsedScore = dbScore !== null && !isNaN(dbScore)
-          ? dbScore
-          : (localSc !== undefined && localSc !== null && String(localSc).trim() !== '' && !isNaN(Number(localSc)) ? Number(localSc) : null);
+        const parsedScore = dbScore !== null && !isNaN(dbScore) ? dbScore : null;
         const rawPic = String(row.pic || row.personil_name || '').trim();
         const member = resolveMember(rawPic);
         const pic = member ? member.nama : rawPic;
@@ -2373,8 +2303,6 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       const st = cardStatus(c);
                       const isDescOnly = !!(c as any).noJobcardDesc;
                       const isNonDrawing = (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing';
-                      const canEditScore = isNonDrawing && canEditScoreForCard(c.biro);
-                      const isEditingThisScore = editingScoreId === c.id;
                       return (
                         <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
                           <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
