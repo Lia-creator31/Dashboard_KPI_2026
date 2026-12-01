@@ -971,7 +971,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       if (rows.length > 0) {
         setDrawingControlMap(prev => ({ ...prev, [cleanProj]: rows }));
         const match = findMatchingDriveSheet(projectCode);
-        setActiveDrawingSheetTitle(match?.title || `Drawing Control ${projectCode}`);
+        setActiveDrawingSheetTitle((match?.title || projectCode).replace(/^drawing\s+control\s+/i, '').replace(/\.xlsx?$/i, '').trim());
       }
     } finally {
       setIsFetchingDrawing(false);
@@ -1353,9 +1353,11 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     );
   }, [currentActiveBiroTasks, currentBiroMembers, selectedFormBiro]);
 
-  // Pilihan Kode Proyek di Form: hanya menampilkan kode di dalam kurung dari file Drawing Control di Google Drive
+  // Pilihan Kode Proyek di Form: nama proyek tanpa tulisan "Drawing Control"
   const projectOptions = useMemo((): string[] => {
-    return getFormDriveProjectOptions();
+    return getFormDriveProjectOptions().map(p =>
+      p.replace(/^drawing\s+control\s+/i, '').replace(/\.xlsx?$/i, '').trim()
+    );
   }, []);
 
   const dynamicTaskOptions = useMemo((): string[] => {
@@ -1520,58 +1522,110 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       <main className="w-full px-6 py-6">
         {/* ================= 1. LANDING PAGE ================= */}
         {accessMode === 'landing' && (
-          <div className="w-full space-y-5 pt-2">
-            <div className="border-b border-slate-800 pb-3 flex items-center justify-between gap-2">
-              <div>
-                <h1 className="text-lg font-bold text-white">Pilih Portal Penugasan</h1>
-                {detectedKabiroInfo && (
-                  <p className="text-xs text-blue-400 font-medium mt-0.5">
-                    {detectedKabiroInfo.biroName} • <span className="text-slate-400">{detectedKabiroInfo.deptName}</span>
-                  </p>
-                )}
+          <div className="max-w-3xl mx-auto py-8 sm:py-14 space-y-8">
+            <div className="text-center space-y-2.5">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-semibold">
+                <Building2 className="w-3.5 h-3.5" />
+                <span>Portal Kepala Biro</span>
               </div>
-              <span className="text-xs text-slate-400">{user.nama}</span>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+                Pilih Portal Penugasan
+              </h1>
+              <p className="text-sm text-slate-400 max-w-md mx-auto">
+                Selamat datang, <span className="font-semibold text-slate-200">{user.nama}</span>.
+              </p>
+              {detectedKabiroInfo && (
+                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs font-medium text-blue-400">
+                  <span>{detectedKabiroInfo.biroName}</span>
+                  <span className="text-slate-400">•</span>
+                  <span className="text-slate-400">{detectedKabiroInfo.deptName}</span>
+                </div>
+              )}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div onClick={() => {
-                setAccessMode('organik');
-                setSelectedDept(null);
-                setSelectedFormBiro(null);
-              }}
-                className="bg-slate-900 border border-slate-800 hover:border-blue-500/70 rounded-xl p-5 cursor-pointer text-left transition group flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="p-2.5 bg-blue-500/10 border border-blue-500/20 text-blue-400 rounded-lg">
-                    <Briefcase className="w-5 h-5" />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+              <div
+                onClick={() => {
+                  setAccessMode('organik');
+                  setSelectedDept(null);
+                  setSelectedFormBiro(null);
+                }}
+                className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
+              >
+                <div className="h-1.5 w-full bg-gradient-to-r from-blue-500 via-indigo-500 to-sky-400" />
+                <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
+                  <div className="space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="w-14 h-14 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center group-hover:scale-105 transition-transform">
+                        <Briefcase className="w-7 h-7" />
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-500/10 text-blue-400 border border-blue-500/20">
+                        PKWTT &amp; PKWT
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      <h3 className="text-lg font-extrabold text-white group-hover:text-blue-400 transition-colors">
+                        Pegawai Organik
+                      </h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Kelola input form penugasan, daftar anggota, rekap absensi biro &amp; Kadep, serta dashboard KPI.
+                      </p>
+                      {detectedKabiroInfo && (
+                        <p className="text-[11px] text-blue-400 font-mono pt-1">
+                          Otorisasi: {detectedKabiroInfo.biroName}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-base font-bold text-white">Pegawai Organik</h3>
-                    <p className="text-xs text-slate-400">PKWTT &amp; PKWT</p>
-                    {detectedKabiroInfo && (
-                      <p className="text-[11px] text-blue-400 font-mono mt-1">Otorisasi: {detectedKabiroInfo.biroName}</p>
-                    )}
+                  <div className="pt-4 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-blue-400">
+                    <span>Masuk Portal Organik</span>
+                    <span className="w-7 h-7 rounded-full bg-blue-500/10 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition">
+                      <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                    </span>
                   </div>
                 </div>
-                <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-blue-400 group-hover:translate-x-0.5 transition" />
               </div>
-              <div onClick={() => {
-                setAccessMode('subkon');
-                setSubconSelectedDept(null);
-                setSubconSelectedBiro(null);
-              }}
-                className="bg-slate-900 border border-slate-800 hover:border-amber-500/70 rounded-xl p-5 cursor-pointer text-left transition group flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 text-amber-400 rounded-lg">
-                    <HardHat className="w-5 h-5" />
+
+              <div
+                onClick={() => {
+                  setAccessMode('subkon');
+                  setSubconSelectedDept(null);
+                  setSubconSelectedBiro(null);
+                }}
+                className="bg-slate-900 border border-slate-800 hover:border-amber-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
+              >
+                <div className="h-1.5 w-full bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-400" />
+                <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
+                  <div className="space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center group-hover:scale-105 transition-transform">
+                        <HardHat className="w-7 h-7" />
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                        Outsourcing
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      <h3 className="text-lg font-extrabold text-white group-hover:text-amber-400 transition-colors">
+                        Mitra / Subkon
+                      </h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Kelola Work Order (WO), penugasan drafter mitra, serta pemantauan progres pekerjaan outsourcing.
+                      </p>
+                      {detectedKabiroInfo && (
+                        <p className="text-[11px] text-amber-400 font-mono pt-1">
+                          Otorisasi: {detectedKabiroInfo.biroName}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-base font-bold text-white">Mitra / Subkon</h3>
-                    <p className="text-xs text-slate-400">Outsourcing</p>
-                    {detectedKabiroInfo && (
-                      <p className="text-[11px] text-amber-400 font-mono mt-1">Otorisasi: {detectedKabiroInfo.biroName}</p>
-                    )}
+                  <div className="pt-4 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-amber-400">
+                    <span>Masuk Portal Subkon</span>
+                    <span className="w-7 h-7 rounded-full bg-amber-500/10 flex items-center justify-center group-hover:bg-amber-600 group-hover:text-white transition">
+                      <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                    </span>
                   </div>
                 </div>
-                <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-amber-400 group-hover:translate-x-0.5 transition" />
               </div>
             </div>
           </div>
@@ -2450,14 +2504,15 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                     </div>
                   </div>
 
-                  {/* 2. Detail Gambar & Deskripsi */}
+                  {/* 2. Detail Gambar, Deskripsi & Plan JO (Berurutan) */}
                   <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
                     <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
                       <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>2. Detail Gambar &amp; Deskripsi Tugas</span>
+                      <span>2. Detail Gambar, Deskripsi &amp; Plan JO</span>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div>
+                      {/* Drawing Number */}
+                      <div className="md:col-span-2">
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-slate-400">Drawing Number</label>
                           {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
@@ -2472,7 +2527,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                           placeholder="Ketik / pilih no dwg (misal: E25291.01100)..."
                         />
                       </div>
-                      <div>
+
+                      {/* Drawing Name */}
+                      <div className="md:col-span-2">
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-slate-400">Drawing Name</label>
                           {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
@@ -2497,6 +2554,42 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                             required={!formData.drawingNumber}
                           />
                         )}
+                      </div>
+
+                      {/* Deskripsi Tugas */}
+                      <div className="md:col-span-2">
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
+                          <span className="text-[10px] text-cyan-400 font-mono">Bisa diedit</span>
+                        </div>
+                        <input
+                          type="text"
+                          value={formData.taskName}
+                          onChange={(e) => setFormData(prev => ({ ...prev, taskName: e.target.value }))}
+                          placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+
+                      {/* Plan JO & Rev */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
+                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                        </div>
+                        <input type="text" inputMode="decimal" value={formData.jo}
+                          onChange={(e) => {
+                            const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                            const calcFinish = calculatePlanFinish(formData.startDate, newJo);
+                            setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                          }}
+                          placeholder="Contoh: 24" required
+                          readOnly={isDrawingNumberExisting}
+                          className={`w-full px-3 py-2 rounded-lg font-mono ${
+                            isDrawingNumberExisting
+                              ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                              : 'bg-slate-950 border border-slate-700 text-white'
+                          }`} />
                       </div>
 
                       <div>
@@ -2527,40 +2620,6 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                               ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
                               : 'bg-slate-950 border border-slate-700 text-white'
                           }`} />
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
-                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
-                        </div>
-                        <input type="text" inputMode="decimal" value={formData.jo}
-                          onChange={(e) => {
-                            const newJo = e.target.value.replace(/[^0-9.]/g, '');
-                            const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                            setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
-                          }}
-                          placeholder="Contoh: 300426" required
-                          readOnly={isDrawingNumberExisting}
-                          className={`w-full px-3 py-2 rounded-lg font-mono ${
-                            isDrawingNumberExisting
-                              ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
-                              : 'bg-slate-950 border border-slate-700 text-white'
-                          }`} />
-                      </div>
-
-                      <div className="md:col-span-2">
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
-                          <span className="text-[10px] text-cyan-400 font-mono">Bisa diedit</span>
-                        </div>
-                        <input
-                          type="text"
-                          value={formData.taskName}
-                          onChange={(e) => setFormData(prev => ({ ...prev, taskName: e.target.value }))}
-                          placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
-                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
-                        />
                       </div>
                     </div>
                   </div>
