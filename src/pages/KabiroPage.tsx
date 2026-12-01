@@ -51,6 +51,7 @@ interface TaskItem {
   realJo?: string;
   release?: string;
   type?: string;
+  score?: number | null;
 }
 
 interface SelectOption {
@@ -341,6 +342,25 @@ function saveLocalType(id: string, val: string) {
   } catch {}
 }
 
+function getLocalScore(id: string): number | null {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_non_drawing_score_map') || '{}');
+    const v = map[id];
+    if (v === undefined || v === null || String(v).trim() === '') return null;
+    const n = Number(v);
+    return isNaN(n) ? null : n;
+  } catch { return null; }
+}
+
+function saveLocalScore(id: string, val: number | null) {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_non_drawing_score_map') || '{}');
+    if (val === null) delete map[id];
+    else map[id] = val;
+    localStorage.setItem('task_non_drawing_score_map', JSON.stringify(map));
+  } catch {}
+}
+
 function isBiroMatch(biro1: string, biro2: string): boolean {
   const b1 = (biro1 || '').toLowerCase().replace('&', ' dan ').trim();
   const b2 = (biro2 || '').toLowerCase().replace('&', ' dan ').trim();
@@ -568,6 +588,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   // State Release & Drawing
   const [editingReleaseId, setEditingReleaseId] = useState<string | null>(null);
   const [editingReleaseVal, setEditingReleaseVal] = useState<string>('');
+  const [editingScoreId, setEditingScoreId] = useState<string | null>(null);
+  const [editingScoreVal, setEditingScoreVal] = useState<string>('');
   const [drawingControlMap, setDrawingControlMap] = useState<Record<string, DrawingControlRow[]>>({});
   const [activeDrawingSheetTitle, setActiveDrawingSheetTitle] = useState<string>('');
   const [isFetchingDrawing, setIsFetchingDrawing] = useState<boolean>(false);
@@ -593,16 +615,22 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
 
       if (!error && data) {
         data.forEach((row: any) => {
-          const biroKey = cleanText(row.biro_name || '');
-          if (!biroKey) return;
+          const biroKey = cleanText(row.biro_name || '') || '__tanpabiro__';
           if (!grouped[biroKey]) grouped[biroKey] = [];
           const persistedRev = (row.rev !== undefined && row.rev !== null && String(row.rev).trim() !== '') ? String(row.rev) : getLocalRev(row.id, '0');
-          const persistedRelease = (row.release !== undefined && row.release !== null && String(row.release).trim() !== '') ? String(row.release) : getLocalRelease(row.id, '');
+          const rawRelStr = (row.release !== undefined && row.release !== null) ? String(row.release).trim() : '';
+          const scoreMatch = rawRelStr.match(/^SCORE:\s*([\d.]+)$/i);
+          const persistedRelease = scoreMatch ? '' : (rawRelStr !== '' ? rawRelStr : getLocalRelease(row.id, ''));
+          const dbScore = row.score !== undefined && row.score !== null && String(row.score).trim() !== ''
+            ? Number(row.score)
+            : (scoreMatch ? Number(scoreMatch[1]) : null);
+          const persistedScore = dbScore !== null && !isNaN(dbScore) ? dbScore : getLocalScore(row.id);
           const item: TaskItem = {
             id: row.id, biroName: row.biro_name || '', project: row.project || '', taskName: row.task_name || '',
-            startDate: row.start_date || '', endDate: row.end_date || '', pic: row.pic || '', jo: row.jo || '',
+            startDate: row.start_date || '', endDate: row.end_date || '', pic: row.pic || row.personil_name || '', jo: row.jo || '',
             kodeJc: row.kode_jc || '', rev: persistedRev, release: persistedRelease, realJo: row.real_jc || row.realJo || '',
             type: row.type || getLocalType(row.id, 'Drawing'),
+            score: persistedScore,
           };
           grouped[biroKey].push(item);
           seenIds.add(String(row.id));
@@ -1300,7 +1328,55 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   }, [accessMode, subconSelectedBiro, selectedFormBiro]);
 
   const currentActiveBiroKey = useMemo(() => cleanText(currentActiveBiroName), [currentActiveBiroName]);
-  const currentActiveBiroTasks = useMemo(() => manualTasks[currentActiveBiroKey] || [], [manualTasks, currentActiveBiroKey]);
+  const currentActiveBiroTasks = useMemo(() => {
+    if (!currentActiveBiroName) return [];
+    const seen = new Set<string>();
+    const list: TaskItem[] = [];
+    Object.entries(manualTasks).forEach(([k, tasks]) => {
+      if (k === currentActiveBiroKey || tasks.some(t => isBiroMatch(t.biroName, currentActiveBiroName))) {
+        tasks.forEach(t => {
+          if (!seen.has(t.id)) { seen.add(t.id); list.push(t); }
+        });
+      }
+    });
+    return list;
+  }, [manualTasks, currentActiveBiroKey, currentActiveBiroName]);
+
+  // Gabungan seluruh tugas organik lintas biro agar data Import Data Terpadu (Reset) selalu tampil sesuai nama personil
+  const allOrganicTasksList = useMemo(() => {
+    const seen = new Set<string>();
+    const list: TaskItem[] = [];
+    Object.values(manualTasks).forEach(tasks => {
+      tasks.forEach(t => {
+        if (SUBCON_WO_PREFIX_RE.test(String(t.kodeJc || '').trim())) return;
+        if (!seen.has(t.id)) { seen.add(t.id); list.push(t); }
+      });
+    });
+    return list;
+  }, [manualTasks]);
+
+  const handleQuickSaveScore = async (taskId: string, rawVal: string) => {
+    const trimmed = rawVal.trim();
+    const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
+    if (numVal !== null && (isNaN(numVal) || numVal < 0 || numVal > 130)) {
+      alert('Masukkan nilai Score antara 0 sampai 130.');
+      return;
+    }
+    saveLocalScore(taskId, numVal);
+    const { error } = await supabase.from('job_cards').update({ score: numVal }).eq('id', taskId);
+    if (error) {
+      await supabase.from('job_cards').update({ release: numVal !== null ? `SCORE:${numVal}` : '' }).eq('id', taskId);
+    }
+    setManualTasks(prev => {
+      const next = { ...prev };
+      Object.keys(next).forEach(k => {
+        next[k] = next[k].map(t => t.id === taskId ? { ...t, score: numVal } : t);
+      });
+      return next;
+    });
+    setEditingScoreId(null);
+    setEditingScoreVal('');
+  };
   
   // Memastikan data Kadep muncul saat diklik
   const currentBiroMembers = useMemo(() => {
@@ -2330,7 +2406,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
             {formPageMode === 'members' && (
               <div className="space-y-2.5">
                 {currentBiroMembers.length > 0 ? currentBiroMembers.map((person) => {
-                  const personTasks = currentActiveBiroTasks.filter(t => cleanText(t.pic) === cleanText(person.nama));
+                  const personTasks = allOrganicTasksList.filter(t => cleanText(t.pic) === cleanText(person.nama));
                   const isExpanded = !!expandedCards[person.nama];
                   return (
                     <div key={`${person.nama}-${person.nip}`} className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
@@ -2365,13 +2441,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                   <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
                                   <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
                                   <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
-                                  <th className="py-2 px-2.5 font-mono text-cyan-300">Release</th>
+                                  <th className="py-2 px-2.5 font-mono text-cyan-300">Release / Score</th>
                                   <th className="py-2 px-2.5 text-center w-20">Aksi</th>
                                 </tr></thead>
                                 <tbody className="divide-y divide-slate-800 text-slate-300">
                                   {personTasks.map((task, tIdx) => {
                                     const jcKey = cleanText(task.kodeJc || '');
                                     const calculatedRealHours = jcKey ? realisasiMap.get(jcKey) : undefined;
+                                    const isNonDrawing = (task.type || 'Drawing').trim().toLowerCase() !== 'drawing';
                                     return (
                                       <tr key={task.id} className="hover:bg-slate-900/40">
                                         <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
@@ -2398,7 +2475,54 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                           ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
                                         </td>
                                         <td className="py-2 px-2.5 font-mono text-[11px]">
-                                          {editingReleaseId === task.id ? (
+                                          {isNonDrawing ? (
+                                            editingScoreId === task.id ? (
+                                              <div className="flex items-center gap-1">
+                                                <input
+                                                  type="number"
+                                                  min={0}
+                                                  max={130}
+                                                  step="0.1"
+                                                  value={editingScoreVal}
+                                                  onChange={(e) => setEditingScoreVal(e.target.value)}
+                                                  onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') handleQuickSaveScore(task.id, editingScoreVal);
+                                                    if (e.key === 'Escape') { setEditingScoreId(null); setEditingScoreVal(''); }
+                                                  }}
+                                                  placeholder="0-100"
+                                                  className="w-16 px-1.5 py-0.5 bg-slate-900 border border-purple-500 rounded text-xs text-white font-mono"
+                                                  autoFocus
+                                                />
+                                                <button onClick={() => handleQuickSaveScore(task.id, editingScoreVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Score">
+                                                  <Check className="w-3 h-3" />
+                                                </button>
+                                                <button onClick={() => { setEditingScoreId(null); setEditingScoreVal(''); }} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
+                                                  <X className="w-3 h-3" />
+                                                </button>
+                                              </div>
+                                            ) : (
+                                              <div className="flex items-center gap-1.5 group">
+                                                {typeof task.score === 'number' && !isNaN(task.score) ? (
+                                                  <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                                    Score: {Math.round(task.score * 10) / 10}%
+                                                  </span>
+                                                ) : (
+                                                  <span className="text-slate-500 italic text-[11px]">Belum dinilai</span>
+                                                )}
+                                                <button
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setEditingScoreId(task.id);
+                                                    setEditingScoreVal(typeof task.score === 'number' && !isNaN(task.score) ? String(task.score) : '');
+                                                  }}
+                                                  className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
+                                                  title="Edit Score (Khusus Kabiro)"
+                                                >
+                                                  <Pencil className="w-3 h-3" />
+                                                </button>
+                                              </div>
+                                            )
+                                          ) : editingReleaseId === task.id ? (
                                             <div className="flex items-center gap-1">
                                               <input type="date" value={editingReleaseVal} onChange={(e) => setEditingReleaseVal(e.target.value)}
                                                 style={{ colorScheme: 'dark' }} className="px-1.5 py-0.5 bg-slate-900 border border-blue-500 rounded text-xs text-white" autoFocus />
