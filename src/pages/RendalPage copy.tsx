@@ -5,11 +5,11 @@ import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import KpiDashboardPage from './KpiDashboardPage';
 import RekapAbsensiDivisiPage, { DivisiGroup } from './RekapAbsensiDivisiPage';
-import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, findDrawingPlanInfo, calculatePlanFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
+import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, TASK_TYPE_OPTIONS, calculatePlanFinish } from '../lib/projectCandidates';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
   Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles,
-  FileSpreadsheet, Users, Search, TrendingUp
+  FileSpreadsheet, Users, Search, TrendingUp, Download, Upload
 } from 'lucide-react';
 
 const excelGlobUrls = import.meta.glob('./*.xlsx', {
@@ -63,6 +63,7 @@ interface TaskItem {
   release?: string;
   status?: string;
   type?: string;
+  deskripsi?: string;
 }
 
 interface SelectOption {
@@ -367,7 +368,7 @@ function isBiroMatch(biro1: string, biro2: string): boolean {
   return false;
 }
 
-function isPimpinanDivDept(jabatan: string): boolean {
+export function isPimpinanDivDept(jabatan: string): boolean {
   const j = (jabatan || '').toLowerCase();
   return j.includes('kepala divisi') || j.includes('kepala departemen') || /\bkadep\b/.test(j) || /\bkadiv\b/.test(j);
 }
@@ -577,7 +578,7 @@ async function saveMasterFile(key: MasterKey, file: File) {
   return error;
 }
 
-async function loadMasterFile(key: MasterKey): Promise<XLSX.WorkBook | null> {
+export async function loadMasterFile(key: MasterKey): Promise<XLSX.WorkBook | null> {
   try {
     const { data, error } = await supabase.storage.from(MASTER_BUCKET).download(`${key}.xlsx`);
     if (error || !data) return null;
@@ -653,7 +654,7 @@ function parseHourPlannerWorkbook(wb: XLSX.WorkBook): { entries: HourPlannerMap;
   return { entries, rowCount };
 }
 
-async function fetchSafeWorkbook(paths: (string | undefined)[]): Promise<XLSX.WorkBook | null> {
+export async function fetchSafeWorkbook(paths: (string | undefined)[]): Promise<XLSX.WorkBook | null> {
   for (const p of paths) {
     if (!p) continue;
     try {
@@ -1078,7 +1079,7 @@ function normalizeRencanaCell(raw: any): string {
   return s;
 }
 
-async function fetchSisaCuti(): Promise<SisaCutiData | null> {
+export async function fetchSisaCuti(): Promise<SisaCutiData | null> {
   try {
     const src = await fetchSisaCutiCsv();
     if (!src) return null;
@@ -1412,7 +1413,7 @@ const deptKey = (s: string) =>
       .replace(/\b(kepala|departemen|dept|divisi|dan|kadep|biro)\b/gi, ' ')
   );
 
-function getKadepForDept(all: ParsedMember[], deptName: string): ParsedMember[] {
+export function getKadepForDept(all: ParsedMember[], deptName: string): ParsedMember[] {
   const key = deptKey(deptName);
   if (!key) return [];
   const seen = new Set<string>();
@@ -1661,7 +1662,7 @@ export function CutiSakitPanel({ biroName, members, wb, sisaCuti, title, kadepId
 // Sumber data:
 //   1) Time Off Approved dari TIME_OFF_DIVISI_DESAIN.xlsx
 //   2) Rencana cuti (Rencana 1, Rencana 2, ...) dari Google Sheet Form Alokasi Cuti
-function DeptWeeklyTimeOffPanel({ deptName, members, wb, sisaCuti }: {
+export function DeptWeeklyTimeOffPanel({ deptName, members, wb, sisaCuti }: {
   deptName: string;
   members: ParsedMember[];
   wb: XLSX.WorkBook | null;
@@ -1811,14 +1812,27 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     rev: '0',
     release: '',
     type: 'Drawing',
+    deskripsi: '',
   });
   const [formData, setFormData] = useState({
     nama: '', kodeProyek: '', taskName: '', drawingNumber: '', drawingName: '', startDate: '', endDate: '',
-    pic: '', jo: '', rev: '0', realJo: '', release: '', type: 'Drawing',
+    pic: '', jo: '', rev: '0', realJo: '', release: '', type: 'Drawing', deskripsi: '',
   });
   const [isPlannerOpen, setIsPlannerOpen] = useState(false);
   const [showKpi, setShowKpi] = useState(false);
   const [showRekapDivisi, setShowRekapDivisi] = useState(user.role === 'rekap');
+  const [showRekapInputKabiro, setShowRekapInputKabiro] = useState(false);
+  const [rekapTab, setRekapTab] = useState<'export' | 'import'>('export');
+  const [importedJobcardIds, setImportedJobcardIds] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('imported_jobcard_ids_v1') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch { return []; }
+  });
+  const [recentlyImportedIds, setRecentlyImportedIds] = useState<string[]>([]);
+  const [rekapFilterBiro, setRekapFilterBiro] = useState<string>('all');
+  const [rekapSearchText, setRekapSearchText] = useState<string>('');
+  const [isImportingJobcard, setIsImportingJobcard] = useState(false);
   const [editingReleaseId, setEditingReleaseId] = useState<string | null>(null);
   const [editingReleaseVal, setEditingReleaseVal] = useState<string>('');
   const [drawingControlMap, setDrawingControlMap] = useState<Record<string, DrawingControlRow[]>>({});
@@ -1858,7 +1872,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             id: row.id, biroName: row.biro_name || '', project: row.project || '', taskName: row.task_name || '',
             startDate: row.start_date || '', endDate: row.end_date || '', pic: row.pic || '', jo: row.jo || '',
             kodeJc: row.kode_jc || '', rev: persistedRev, release: persistedRelease, realJo: row.real_jc || row.realJo || '',
-            status: row.status || '', type: row.type || getLocalType(row.id, 'Drawing'),
+            status: row.status || '',
+            type: row.type || getLocalType(row.id, 'Drawing'),
+            deskripsi: row.deskripsi || row.task_name || '',
           };
           grouped[biroKey].push(item);
           seenIds.add(String(row.id));
@@ -2739,21 +2755,18 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
 
   const handleOpenEdit = (task: TaskItem) => {
     const parts = splitTaskToDrawingParts(task.taskName || '');
-    const drivePlan = getDrivePlanForTask(task);
-    const rawJo = task.jo && String(task.jo).trim() !== '-' ? task.jo : '';
     setEditingTask(task);
     setEditFormData({
       project: task.project || '',
       taskName: task.taskName || '',
       drawingNumber: parts.drawingNumber,
       drawingName: parts.drawingName,
-      startDate: task.startDate || drivePlan.planStart || '',
-      endDate: task.endDate || drivePlan.planFinish || '',
-      jo: rawJo || (accessMode === 'organik' ? drivePlan.jo : '') || '',
+      startDate: task.startDate || '',
+      endDate: task.endDate || '',
+      jo: task.jo || '',
       kodeJc: task.kodeJc || '',
-      rev: task.rev || drivePlan.rev || '0',
+      rev: task.rev || '0',
       release: task.release || '',
-      type: task.type || getLocalType(task.id, 'Drawing'),
     });
     if (task.project) fetchDrawingControlForProject(task.project);
   };
@@ -2779,7 +2792,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       ? String(hpEntry.hour)
       : editFormData.jo;
     const nextStatus = trimmedKodeJc ? 'approved' : (editingTask.status || 'pending');
-    const typeVal = editFormData.type || 'Drawing';
     const updatePayload: any = {
       project: editFormData.project,
       project_code: editFormData.project,
@@ -2791,14 +2803,12 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       status: nextStatus,
       rev: revVal,
       release: releaseVal,
-      type: typeVal,
     };
     let { error } = await supabase
       .from('job_cards')
       .update(updatePayload)
       .eq('id', editingTask.id);
-    if (error && (error.message?.includes('rev') || error.message?.includes('release') || error.message?.includes('type') || (error as any).details?.includes('rev') || (error as any).details?.includes('release') || (error as any).details?.includes('type'))) {
-      delete updatePayload.type;
+    if (error && (error.message?.includes('rev') || error.message?.includes('release') || (error as any).details?.includes('rev') || (error as any).details?.includes('release'))) {
       delete updatePayload.rev;
       delete updatePayload.release;
       const retry = await supabase.from('job_cards').update(updatePayload).eq('id', editingTask.id);
@@ -2809,7 +2819,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       return;
     }
     saveLocalRelease(editingTask.id, releaseVal);
-    saveLocalType(editingTask.id, typeVal);
     const updatedItem: TaskItem = {
       ...editingTask,
       project: editFormData.project,
@@ -2821,7 +2830,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       status: nextStatus,
       rev: revVal,
       release: releaseVal,
-      type: typeVal,
     };
     if (accessMode === 'subkon' || SUBCON_WO_PREFIX_RE.test(String(updatedItem.kodeJc || '').trim())) {
       upsertSubconHistoryItem(updatedItem);
@@ -2871,7 +2879,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       if (rows.length > 0) {
         setDrawingControlMap(prev => ({ ...prev, [cleanProj]: rows }));
         const match = findMatchingDriveSheet(projectCode);
-        setActiveDrawingSheetTitle(match?.title || `Drawing Control ${projectCode}`);
+        setActiveDrawingSheetTitle((match?.title || projectCode).replace(/^drawing\s+control\s+/i, '').replace(/\.xlsx?$/i, '').trim());
       }
     } finally {
       setIsFetchingDrawing(false);
@@ -2905,22 +2913,16 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let autoJo = formData.jo;
     const cNo = cleanText(selectedNoDwg);
     if (cNo && rowsForThisProj.length > 0) {
-      const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
-      if (matchingRows.length > 0) {
-        // Ambil revisi dari kolom rev pada Drawing Control
-        const currentFormRev = String(formData.rev || '0').trim();
-        const matchWithRev = matchingRows.find(r => String(r.rev || '0').trim() === currentFormRev);
-        const matchAny = matchWithRev || matchingRows[matchingRows.length - 1];
-        if (matchAny) {
-          if (matchAny.drawingName) nextName = matchAny.drawingName;
-          if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
-          if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-          const plan = findDrawingPlanInfo(rowsForThisProj, selectedNoDwg, nextName, autoRev);
-          if (plan.planStart) autoStart = plan.planStart;
-          if (plan.planFinish) autoEnd = plan.planFinish;
-          if (accessMode === 'organik' && plan.jo) autoJo = plan.jo;
-          if (plan.rev) autoRev = plan.rev;
-        }
+      const currentFormRev = String(formData.rev || '0').trim();
+      const matchWithRev = rowsForThisProj.find(r => cleanText(r.noDwg) === cNo && String(r.rev || '0').trim() === currentFormRev);
+      const matchAny = matchWithRev || rowsForThisProj.find(r => cleanText(r.noDwg) === cNo);
+      if (matchAny) {
+        if (matchAny.drawingName) nextName = matchAny.drawingName;
+        if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
+        if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
+        if (matchAny.planStart) autoStart = matchAny.planStart;
+        if (matchAny.planFinish) autoEnd = matchAny.planFinish;
+        if (accessMode === 'organik' && matchAny.jo) autoJo = matchAny.jo;
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
       const parts = splitTaskToDrawingParts(selectedNoDwg);
@@ -2929,7 +2931,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         nextName = parts.drawingName;
       }
     }
-    // Jika ada Plan Start dan Plan JO, hitung Plan Finish otomatis (1 hari = 8 jam kerja)
     const effectiveStart = autoStart || formData.startDate;
     if (effectiveStart && autoJo) {
       const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
@@ -2960,21 +2961,16 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let autoJo = formData.jo;
     const cName = cleanText(selectedName);
     if (cName && rowsForThisProj.length > 0) {
-      const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
-      if (matchingRows.length > 0) {
-        const currentFormRev = String(formData.rev || '0').trim();
-        const matchWithRev = matchingRows.find(r => String(r.rev || '0').trim() === currentFormRev);
-        const matchAny = matchWithRev || matchingRows[matchingRows.length - 1];
-        if (matchAny) {
-          if (matchAny.noDwg) nextNo = matchAny.noDwg;
-          if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
-          if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-          const plan = findDrawingPlanInfo(rowsForThisProj, nextNo, selectedName, autoRev);
-          if (plan.planStart) autoStart = plan.planStart;
-          if (plan.planFinish) autoEnd = plan.planFinish;
-          if (accessMode === 'organik' && plan.jo) autoJo = plan.jo;
-          if (plan.rev) autoRev = plan.rev;
-        }
+      const currentFormRev = String(formData.rev || '0').trim();
+      const matchWithRev = rowsForThisProj.find(r => cleanText(r.drawingName) === cName && String(r.rev || '0').trim() === currentFormRev);
+      const matchAny = matchWithRev || rowsForThisProj.find(r => cleanText(r.drawingName) === cName);
+      if (matchAny) {
+        if (matchAny.noDwg) nextNo = matchAny.noDwg;
+        if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
+        if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
+        if (matchAny.planStart) autoStart = matchAny.planStart;
+        if (matchAny.planFinish) autoEnd = matchAny.planFinish;
+        if (accessMode === 'organik' && matchAny.jo) autoJo = matchAny.jo;
       }
     } else if (selectedName && !nextNo) {
       const parts = splitTaskToDrawingParts(selectedName);
@@ -2983,7 +2979,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         selectedName = parts.drawingName;
       }
     }
-    // Jika ada Plan Start dan Plan JO, hitung Plan Finish otomatis (1 hari = 8 jam kerja)
     const effectiveStart = autoStart || formData.startDate;
     if (effectiveStart && autoJo) {
       const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
@@ -3115,40 +3110,39 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         const rows = cached && cached.length > 0 ? cached : await fetchDrawingRowsFor(effProj);
         releaseVal = findReleaseInRows(rows, combinedTaskName, revVal);
       }
-      const typeVal = formData.type || 'Drawing';
+      const taskTypeVal = formData.type || 'Drawing';
       const insertPayload: any = {
         biro_id: validBiroId, biro_name: activeBiro, personil_name: formData.nama, project_code: formData.kodeProyek,
         project: formData.kodeProyek, task_name: combinedTaskName, start_date: formData.startDate, end_date: formData.endDate,
         pic: formData.nama, jo: resolvedJo, kode_jc: autoKode, status: accessMode === 'subkon' ? 'approved' : 'pending',
-        rev: revVal, release: releaseVal, type: typeVal,
+        rev: revVal, release: releaseVal, type: taskTypeVal,
       };
       let insertedRow: any = null;
       const { data: resData, error } = await supabase.from('job_cards').insert(insertPayload).select().single();
       if (error) {
-        delete insertPayload.type; delete insertPayload.rev; delete insertPayload.release;
+        delete insertPayload.rev; delete insertPayload.release; delete insertPayload.type;
         const { data: retryData, error: retryError } = await supabase.from('job_cards').insert(insertPayload).select().single();
         if (retryError) { alert('Gagal simpan: ' + retryError.message); return; }
         insertedRow = retryData;
       } else { insertedRow = resData; }
       if (releaseVal) saveLocalRelease(insertedRow.id, releaseVal);
-      saveLocalType(insertedRow.id, typeVal);
+      saveLocalType(insertedRow.id, taskTypeVal);
       const newTask: TaskItem = {
         id: insertedRow.id, biroName: activeBiro, project: formData.kodeProyek, taskName: combinedTaskName,
         startDate: formData.startDate, endDate: formData.endDate, pic: formData.nama, jo: resolvedJo,
-        kodeJc: autoKode, rev: revVal, release: releaseVal,
+        kodeJc: autoKode, rev: revVal, release: releaseVal, type: taskTypeVal, deskripsi: formData.deskripsi || '',
         status: accessMode === 'subkon' ? 'approved' : 'pending',
-        type: typeVal,
       };
       if (accessMode === 'subkon') {
         upsertSubconHistoryItem(newTask);
       }
       setManualTasks({ ...manualTasks, [biroKey]: [...currentList, newTask] });
       setExpandedCards(prev => ({ ...prev, [formData.nama]: true }));
-      setFormData({ nama: '', kodeProyek: '', taskName: '', drawingNumber: '', drawingName: '', startDate: '', endDate: '', pic: '', jo: '', rev: '0', realJo: '', release: '', type: 'Drawing' });
+      setFormData({ nama: '', kodeProyek: '', taskName: '', drawingNumber: '', drawingName: '', startDate: '', endDate: '', pic: '', jo: '', rev: '0', realJo: '', release: '', type: 'Drawing', deskripsi: '' });
       if (accessMode === 'subkon') {
         alert(`Tugas tersimpan! Work Order "${autoKode}" (Nomor JO: ${resolvedJo}) langsung terbit dan tersimpan di History.`);
       } else {
-        alert('Tugas tersimpan! Buka Planner untuk approval Jobcard.');
+        alert('Tugas tersimpan!');
       }
       await loadAllJobCards();
     } catch {
@@ -3179,6 +3173,343 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     loadAllJobCards();
   };
 
+  const isOrganicTask = (t: TaskItem): boolean => {
+    // Khusus tugas pegawai Organik saja (Outsourcing tidak dimasukkan)
+    if (SUBCON_WO_PREFIX_RE.test(String(t.kodeJc || '').trim())) {
+      return false;
+    }
+    const cleanPic = cleanText(t.pic || '');
+    if (cleanPic && dynamicOutsourcingList.some(os => cleanText(os.nama) === cleanPic)) {
+      return false;
+    }
+    return true;
+  };
+
+  const isFormInputTask = (t: TaskItem): boolean => {
+    if (!isOrganicTask(t)) return false;
+    // Tugas Organik yang belum memiliki kode Jobcard / masih pending
+    return t.status === 'pending' || !t.kodeJc || t.kodeJc.trim() === '' || t.kodeJc === '-';
+  };
+
+  const importedJobcardIdSet = useMemo(() => new Set(importedJobcardIds), [importedJobcardIds]);
+
+  const isFilledJobcardTask = (t: TaskItem): boolean => {
+    if (!isOrganicTask(t)) return false;
+    // Hanya tampilkan tugas yang berasal dari hasil Import Excel Jobcard (bukan dari Excel Dashboard KPI)
+    return importedJobcardIdSet.has(t.id) && Boolean(t.kodeJc && t.kodeJc.trim() !== '' && t.kodeJc !== '-');
+  };
+
+  const handleExportFormExcel = (targetBiro?: string | null) => {
+    try {
+      const allTasksList: TaskItem[] = [];
+      Object.entries(manualTasks).forEach(([bName, tasks]) => {
+        if (!targetBiro || targetBiro === 'all' || cleanText(bName) === cleanText(targetBiro)) {
+          const formOnly = tasks.filter(isFormInputTask);
+          allTasksList.push(...formOnly);
+        }
+      });
+
+      if (allTasksList.length === 0) {
+        alert('Tidak ada data inputan form untuk diexport.');
+        return;
+      }
+
+      const rows = allTasksList.map((t, idx) => {
+        const parts = splitTaskToDrawingParts(t.taskName || '');
+        return {
+          'No': idx + 1,
+          'Biro': t.biroName || '-',
+          'Nama Personel': t.pic || '-',
+          'Type': t.type || 'Drawing',
+          'Kode Proyek': t.project || '-',
+          'Drawing Number': parts.drawingNumber || '-',
+          'Drawing Name': parts.drawingName || t.taskName || '-',
+          'Deskripsi': t.deskripsi || t.taskName || '-',
+          'Rev': t.rev ?? '0',
+          'Plan Start': t.startDate || '-',
+          'Plan Finish': t.endDate || '-',
+          'Plan JO': t.jo || '-',
+          'Jobcard': t.kodeJc || '',
+          'ID Tugas': t.id,
+        };
+      });
+
+      const ws = XLSX.utils.json_to_sheet(rows);
+      ws['!cols'] = [
+        { wch: 6 },   // No
+        { wch: 38 },  // Biro
+        { wch: 28 },  // Nama Personel
+        { wch: 16 },  // Type
+        { wch: 18 },  // Kode Proyek
+        { wch: 24 },  // Drawing Number
+        { wch: 45 },  // Drawing Name
+        { wch: 45 },  // Deskripsi
+        { wch: 8 },   // Rev
+        { wch: 14 },  // Plan Start
+        { wch: 14 },  // Plan Finish
+        { wch: 12 },  // Plan JO
+        { wch: 18 },  // Jobcard
+        { wch: 38 },  // ID Tugas
+      ];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Input Form Kabiro');
+      const now = new Date();
+      const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+      const biroSuffix = (targetBiro && targetBiro !== 'all') ? `_${cleanText(targetBiro).substring(0, 15)}` : '_Semua_Biro';
+      XLSX.writeFile(wb, `Form_Penugasan_Kabiro${biroSuffix}_${dateStr}.xlsx`);
+    } catch (err: any) {
+      alert('Gagal mengekspor file excel: ' + (err?.message || err));
+    }
+  };
+
+  const handleImportJobcardExcel = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsImportingJobcard(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const sheetName = wb.SheetNames[0];
+      if (!sheetName) {
+        alert('File Excel tidak memiliki sheet.');
+        return;
+      }
+      const sheet = wb.Sheets[sheetName];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: '' });
+      if (rawRows.length === 0) {
+        alert('File Excel kosong.');
+        return;
+      }
+
+      const getVal = (row: Record<string, any>, candidates: string[]): string => {
+        for (const [k, v] of Object.entries(row)) {
+          const nk = String(k).trim().toLowerCase().replace(/\s+/g, ' ');
+          if (candidates.includes(nk)) {
+            return String(v ?? '').trim();
+          }
+        }
+        return '';
+      };
+
+      // Kumpulkan semua task dari manualTasks (prioritaskan yang belum punya jobcard)
+      const allTasks: TaskItem[] = [];
+      Object.values(manualTasks).forEach(tasks => {
+        allTasks.push(...tasks);
+      });
+      const sortedCandidates = [
+        ...allTasks.filter(isFormInputTask),
+        ...allTasks.filter(t => !isFormInputTask(t)),
+      ];
+
+      const matchedTaskIds = new Set<string>();
+      const updates: { task: TaskItem; kodeJc: string }[] = [];
+      const notFoundRows: string[] = [];
+      let emptyJcRows = 0;
+
+      rawRows.forEach((row, idx) => {
+        const rawJc = getVal(row, ['jobcard', 'kode jobcard', 'kode_jc', 'kode jc', 'no jobcard', 'jc']);
+        const kodeJc = rawJc.trim().toUpperCase();
+        if (!kodeJc || kodeJc === '-') {
+          emptyJcRows++;
+          return;
+        }
+
+        const rowId = getVal(row, ['id tugas', 'task id', 'id']);
+        const rowBiro = getVal(row, ['biro']);
+        const rowPic = getVal(row, ['nama personel', 'personel', 'pic', 'nama']);
+        const rowProject = getVal(row, ['kode proyek', 'proyek', 'project']);
+        const rowDwgNum = getVal(row, ['drawing number', 'no. drawing', 'no drawing']);
+        const rowDwgName = getVal(row, ['drawing name', 'nama drawing']);
+        const rowDesc = getVal(row, ['deskripsi', 'deskripsi tugas']);
+        const rowStart = getVal(row, ['plan start', 'start date']);
+        const rowRev = getVal(row, ['rev']);
+
+        let matched: TaskItem | undefined;
+
+        // 1. Cocokkan langsung berdasarkan ID Tugas (paling akurat)
+        if (rowId) {
+          matched = sortedCandidates.find(t => t.id === rowId && !matchedTaskIds.has(t.id));
+        }
+
+        // 2. Fallback: cocokkan berdasarkan kombinasi Personel + Proyek + Drawing/Deskripsi (untuk file Excel lama tanpa ID Tugas)
+        if (!matched && rowPic) {
+          const cPic = cleanText(rowPic);
+          const cProj = cleanText(rowProject);
+          const cBiro = cleanText(rowBiro);
+          const cDwgNum = cleanText(rowDwgNum);
+          const cDwgName = cleanText(rowDwgName);
+          const cDesc = cleanText(rowDesc);
+
+          const pool = sortedCandidates.filter(t => {
+            if (matchedTaskIds.has(t.id)) return false;
+            if (cleanText(t.pic) !== cPic) return false;
+            if (cProj && cProj !== '-' && cleanText(t.project) !== cProj) return false;
+            if (cBiro && cBiro !== '-' && cleanText(t.biroName) !== cBiro) return false;
+            return true;
+          });
+
+          // Cari yang paling cocok berdasarkan drawing number / drawing name / deskripsi
+          matched = pool.find(t => {
+            const parts = splitTaskToDrawingParts(t.taskName || '');
+            const tNum = cleanText(parts.drawingNumber || '');
+            const tName = cleanText(parts.drawingName || t.taskName || '');
+            const tDesc = cleanText(t.deskripsi || t.taskName || '');
+            const numOk = cDwgNum && cDwgNum !== '-' && tNum && tNum === cDwgNum;
+            const nameOk = cDwgName && cDwgName !== '-' && tName && tName === cDwgName;
+            const descOk = cDesc && cDesc !== '-' && tDesc && tDesc === cDesc;
+            if (rowStart && rowStart !== '-' && t.startDate && t.startDate !== rowStart) {
+              return false;
+            }
+            if (rowRev && rowRev !== '-' && String(t.rev ?? '0') !== String(rowRev)) {
+              return false;
+            }
+            return Boolean(numOk || nameOk || descOk);
+          }) || pool.find(t => {
+            const parts = splitTaskToDrawingParts(t.taskName || '');
+            const tNum = cleanText(parts.drawingNumber || '');
+            const tName = cleanText(parts.drawingName || t.taskName || '');
+            const tDesc = cleanText(t.deskripsi || t.taskName || '');
+            return Boolean(
+              (cDwgNum && cDwgNum !== '-' && tNum === cDwgNum) ||
+              (cDwgName && cDwgName !== '-' && tName === cDwgName) ||
+              (cDesc && cDesc !== '-' && tDesc === cDesc)
+            );
+          }) || (pool.length === 1 ? pool[0] : undefined);
+        }
+
+        if (matched) {
+          matchedTaskIds.add(matched.id);
+          updates.push({ task: matched, kodeJc });
+        } else {
+          notFoundRows.push(`Baris ${idx + 2} (${rowPic || '-'} / ${kodeJc})`);
+        }
+      });
+
+      if (updates.length === 0) {
+        alert(
+          emptyJcRows === rawRows.length
+            ? 'Kolom "Jobcard" di file Excel masih kosong semua.'
+            : `Tidak ada baris yang cocok dengan data tugas.\n${notFoundRows.slice(0, 5).join('\n')}`
+        );
+        return;
+      }
+
+      let successCount = 0;
+      const failedMsgs: string[] = [];
+      const updatedMap = new Map<string, { kodeJc: string; jo?: string }>();
+
+      for (const { task, kodeJc } of updates) {
+        const hp = hourPlannerMap[cleanText(kodeJc)];
+        const payload: any = { kode_jc: kodeJc, status: 'approved' };
+        if (hp) payload.jo = String(hp.hour);
+        const { error } = await supabase.from('job_cards').update(payload).eq('id', task.id);
+        if (error) {
+          failedMsgs.push(`${task.pic} (${kodeJc}): ${error.message}`);
+        } else {
+          successCount++;
+          updatedMap.set(task.id, { kodeJc, ...(hp ? { jo: String(hp.hour) } : {}) });
+        }
+      }
+
+      if (updatedMap.size > 0) {
+        setManualTasks(prev => {
+          const next = { ...prev };
+          Object.keys(next).forEach(k => {
+            next[k] = next[k].map(t => {
+              const u = updatedMap.get(t.id);
+              return u ? { ...t, kodeJc: u.kodeJc, status: 'approved', ...(u.jo ? { jo: u.jo } : {}) } : t;
+            });
+          });
+          return next;
+        });
+        const newlyIds = Array.from(updatedMap.keys());
+        setRecentlyImportedIds(newlyIds);
+        setImportedJobcardIds(prev => {
+          const merged = Array.from(new Set([...newlyIds, ...prev]));
+          try { localStorage.setItem('imported_jobcard_ids_v1', JSON.stringify(merged)); } catch {}
+          return merged;
+        });
+        setRekapTab('import');
+        await loadAllJobCards();
+      }
+
+      let summary = `Berhasil mengupdate ${successCount} Jobcard secara otomatis!`;
+      if (emptyJcRows > 0) summary += `\n• ${emptyJcRows} baris dilewati (kolom Jobcard kosong).`;
+      if (notFoundRows.length > 0) {
+        summary += `\n• ${notFoundRows.length} baris tidak ditemukan datanya:\n  ${notFoundRows.slice(0, 5).join('\n  ')}${notFoundRows.length > 5 ? '\n  ...' : ''}`;
+      }
+      if (failedMsgs.length > 0) {
+        summary += `\n• ${failedMsgs.length} gagal disimpan ke database:\n  ${failedMsgs.slice(0, 3).join('\n  ')}`;
+      }
+      alert(summary);
+    } catch (err: any) {
+      alert('Gagal membaca file Excel Jobcard: ' + (err?.message || err));
+    } finally {
+      setIsImportingJobcard(false);
+      e.target.value = '';
+    }
+  };
+
+  const pendingJobcardCount = useMemo(() => {
+    let count = 0;
+    Object.values(manualTasks).forEach(tasks => {
+      tasks.forEach(t => { if (isFormInputTask(t)) count++; });
+    });
+    return count;
+  }, [manualTasks, dynamicOutsourcingList]);
+
+  const filledJobcardCount = useMemo(() => {
+    let count = 0;
+    Object.values(manualTasks).forEach(tasks => {
+      tasks.forEach(t => { if (isFilledJobcardTask(t)) count++; });
+    });
+    return count;
+  }, [manualTasks, dynamicOutsourcingList, importedJobcardIdSet]);
+
+  const formBiroNames = useMemo(() => {
+    const set = new Set<string>();
+    const pred = rekapTab === 'export' ? isFormInputTask : isFilledJobcardTask;
+    Object.values(manualTasks).forEach(tasks => {
+      tasks.forEach(t => {
+        if (pred(t) && t.biroName) {
+          set.add(t.biroName);
+        }
+      });
+    });
+    return Array.from(set).sort();
+  }, [manualTasks, rekapTab, dynamicOutsourcingList, importedJobcardIdSet]);
+
+  const filteredRekapTasks = useMemo(() => {
+    const list: TaskItem[] = [];
+    const pred = rekapTab === 'export' ? isFormInputTask : isFilledJobcardTask;
+    Object.entries(manualTasks).forEach(([bKey, tasks]) => {
+      if (rekapFilterBiro !== 'all' && cleanText(bKey) !== cleanText(rekapFilterBiro)) {
+        return;
+      }
+      const matched = tasks.filter(pred);
+      list.push(...matched);
+    });
+
+    // Di tab Import, tampilkan data yang baru saja diimport di paling atas
+    if (rekapTab === 'import' && recentlyImportedIds.length > 0) {
+      const recentSet = new Set(recentlyImportedIds);
+      list.sort((a, b) => Number(recentSet.has(b.id)) - Number(recentSet.has(a.id)));
+    }
+
+    if (!rekapSearchText.trim()) return list;
+    const q = rekapSearchText.toLowerCase();
+    return list.filter(t => 
+      (t.pic && t.pic.toLowerCase().includes(q)) ||
+      (t.biroName && t.biroName.toLowerCase().includes(q)) ||
+      (t.project && t.project.toLowerCase().includes(q)) ||
+      (t.taskName && t.taskName.toLowerCase().includes(q)) ||
+      (t.type && t.type.toLowerCase().includes(q)) ||
+      (t.deskripsi && t.deskripsi.toLowerCase().includes(q)) ||
+      (t.kodeJc && t.kodeJc.toLowerCase().includes(q))
+    );
+  }, [manualTasks, rekapTab, rekapFilterBiro, rekapSearchText, recentlyImportedIds, dynamicOutsourcingList, importedJobcardIdSet]);
+
   const filteredDepartments = (departmentsData || []).filter(dept => dept.name.toLowerCase().includes(searchQuery.toLowerCase()));
   const filteredSubconDepartments = (departmentsData || []).filter(dept => dept.name.toLowerCase().includes(subconSearch.toLowerCase()));
 
@@ -3189,63 +3520,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
 
   const currentActiveBiroKey = useMemo(() => cleanText(currentActiveBiroName), [currentActiveBiroName]);
   const currentActiveBiroTasks = useMemo(() => manualTasks[currentActiveBiroKey] || [], [manualTasks, currentActiveBiroKey]);
-
-  // ===== Plan JO & Plan Finish otomatis dari Drawing Control (Link Drive) untuk tabel tugas =====
-  // Kolom JO -> Plan JO, kolom PLAN FINISH -> Plan Finish, kolom PLAN START -> Plan Start
-  const getTaskDriveProject = useCallback((task: TaskItem): string => {
-    const effProj = resolveDrawingProject(task.project || '', task.taskName || '');
-    if (effProj && isKnownDriveProject(effProj)) return effProj;
-    return '';
-  }, []);
-
-  const getDrivePlanForTask = useCallback((task: TaskItem) => {
-    const parts = splitTaskToDrawingParts(task.taskName || '');
-    const effProj = getTaskDriveProject(task);
-    const rev = String(task.rev || '0');
-    if (effProj) {
-      const rows = drawingControlMap[cleanText(effProj)] || drawingControlMap[cleanText(task.project || '')] || [];
-      return findDrawingPlanInfo(rows, parts.drawingNumber, parts.drawingName, rev);
-    }
-    // Proyek CORP / tanpa kode proyek di deskripsi: cari nomor gambar di seluruh proyek Drive yang sudah dimuat
-    if (parts.drawingNumber) {
-      for (const k of ALL_DRIVE_PROJECT_KEYS) {
-        const rows = drawingControlMap[cleanText(k)];
-        if (!rows || rows.length === 0) continue;
-        const info = findDrawingPlanInfo(rows, parts.drawingNumber, '', rev);
-        if (info.row) return info;
-      }
-    }
-    return { planStart: '', planFinish: '', jo: '' } as ReturnType<typeof findDrawingPlanInfo>;
-  }, [drawingControlMap, getTaskDriveProject]);
-
-  const drivePlanFetchingRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (accessMode !== 'organik' || formPageMode !== 'members') return;
-    const needed = new Set<string>();
-    let needAll = false;
-    currentActiveBiroTasks.forEach(t => {
-      const lacksPlan = !t.endDate || !t.jo || String(t.jo).trim() === '-' || !t.startDate;
-      if (!lacksPlan) return;
-      const effProj = getTaskDriveProject(t);
-      if (effProj) needed.add(effProj);
-      else if (splitTaskToDrawingParts(t.taskName || '').drawingNumber) needAll = true;
-    });
-    if (needAll) ALL_DRIVE_PROJECT_KEYS.forEach(k => needed.add(k));
-    const todo = Array.from(needed).filter(p => {
-      const key = cleanText(p);
-      return key && !drawingControlMap[key] && !drivePlanFetchingRef.current.has(key);
-    });
-    if (todo.length === 0) return;
-    todo.forEach(p => drivePlanFetchingRef.current.add(cleanText(p)));
-    todo.forEach(async (p) => {
-      try {
-        const rows = await fetchDrawingRowsFor(p);
-        setDrawingControlMap(prev => (prev[cleanText(p)] ? prev : { ...prev, [cleanText(p)]: rows }));
-      } catch {
-        setDrawingControlMap(prev => (prev[cleanText(p)] ? prev : { ...prev, [cleanText(p)]: [] }));
-      }
-    });
-  }, [accessMode, formPageMode, currentActiveBiroTasks, drawingControlMap, getTaskDriveProject]);
 
   // Memastikan data Kadep muncul saat diklik
   const currentBiroMembers = useMemo(() => {
@@ -3300,9 +3574,11 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     return filteredTasks.map((task, idx) => ({ ...task, packageTitle: task.kodeJc || `${prefix}${idx + 1}` }));
   }, [subconSelectedBiro, currentActiveBiroTasks, getSubconMembersForBiro]);
 
-  // Pilihan Kode Proyek di Form: hanya menampilkan kode di dalam kurung dari file Drawing Control di Google Drive
+  // Pilihan Kode Proyek di Form: nama proyek tanpa tulisan "Drawing Control"
   const projectOptions = useMemo((): string[] => {
-    return getFormDriveProjectOptions();
+    return getFormDriveProjectOptions().map(p =>
+      p.replace(/^drawing\s+control\s+/i, '').replace(/\.xlsx?$/i, '').trim()
+    );
   }, []);
 
   const dynamicTaskOptions = useMemo((): string[] => {
@@ -3415,23 +3691,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     [buildDrawingNumberAndNameOptions, editFormData.project]
   );
 
-  // Ketika nomor drawing nya sudah ada di data Drawing Control, kolom Plan JO, Drawing Name, dan Revisi dibuat tidak bisa diedit
-  const isDrawingNumberExisting = useMemo(() => {
-    if (!formData.drawingNumber || !formData.drawingNumber.trim()) return false;
-    const cNo = cleanText(formData.drawingNumber);
-    const cleanProj = cleanText(formData.kodeProyek || '');
-    const rows = drawingControlMap[cleanProj] || [];
-    return rows.some(r => cleanText(r.noDwg) === cNo);
-  }, [formData.drawingNumber, formData.kodeProyek, drawingControlMap]);
-
-  const isEditDrawingNumberExisting = useMemo(() => {
-    if (!editFormData.drawingNumber || !editFormData.drawingNumber.trim()) return false;
-    const cNo = cleanText(editFormData.drawingNumber);
-    const cleanProj = cleanText(editFormData.project || '');
-    const rows = drawingControlMap[cleanProj] || [];
-    return rows.some(r => cleanText(r.noDwg) === cNo);
-  }, [editFormData.drawingNumber, editFormData.project, drawingControlMap]);
-
   // Planner hanya menampilkan tugas hasil isian Form (status 'pending') yang belum punya kode Jobcard.
   // Baris dari Excel Realisasi JO tidak pernah masuk ke sini.
   const pendingTasksByBiro = useMemo((): [string, TaskItem[]][] => {
@@ -3510,37 +3769,85 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       </header>
       <main className="w-full px-6 py-6">
         {accessMode === 'landing' && (
-          <div className="w-full space-y-5 pt-2">
-            <div className="border-b border-slate-800 pb-3 flex items-center justify-between gap-2">
-              <h1 className="text-lg font-bold text-white">Pilih Portal</h1>
-              <span className="text-xs text-slate-400">{user.nama}</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div onClick={() => setAccessMode('organik')}
-                className="bg-slate-900 border border-slate-800 hover:border-blue-500/70 rounded-xl p-5 cursor-pointer text-left transition group flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="p-2.5 bg-blue-500/10 border border-blue-500/20 text-blue-400 rounded-lg">
-                    <Briefcase className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-white">Pegawai Organik</h3>
-                    <p className="text-xs text-slate-400">PKWTT &amp; PKWT</p>
-                  </div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-blue-400 group-hover:translate-x-0.5 transition" />
+          <div className="max-w-3xl mx-auto py-8 sm:py-14 space-y-8">
+            <div className="text-center space-y-2.5">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-semibold">
+                <Building2 className="w-3.5 h-3.5" />
+                <span>Portal Divisi Desain · Rendal</span>
               </div>
-              <div onClick={() => setAccessMode('subkon')}
-                className="bg-slate-900 border border-slate-800 hover:border-amber-500/70 rounded-xl p-5 cursor-pointer text-left transition group flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 text-amber-400 rounded-lg">
-                    <HardHat className="w-5 h-5" />
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+                Pilih Portal Penugasan
+              </h1>
+              <p className="text-sm text-slate-400 max-w-md mx-auto">
+                Selamat datang, <span className="font-semibold text-slate-200">{user.nama}</span>. Pilih kategori personel untuk mengelola penugasan &amp; KPI.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+              <div
+                onClick={() => setAccessMode('organik')}
+                className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
+              >
+                <div className="h-1.5 w-full bg-gradient-to-r from-blue-500 via-indigo-500 to-sky-400" />
+                <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
+                  <div className="space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="w-14 h-14 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center group-hover:scale-105 transition-transform">
+                        <Briefcase className="w-7 h-7" />
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-500/10 text-blue-400 border border-blue-500/20">
+                        PKWTT &amp; PKWT
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      <h3 className="text-lg font-extrabold text-white group-hover:text-blue-400 transition-colors">
+                        Pegawai Organik
+                      </h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Kelola penugasan jobcard, update jobcard Excel, rekap absensi &amp; cuti, serta dashboard KPI pegawai organik.
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-base font-bold text-white">Mitra / Subkon</h3>
-                    <p className="text-xs text-slate-400">Outsourcing</p>
+                  <div className="pt-4 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-blue-400">
+                    <span>Masuk Portal Organik</span>
+                    <span className="w-7 h-7 rounded-full bg-blue-500/10 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition">
+                      <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                    </span>
                   </div>
                 </div>
-                <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-amber-400 group-hover:translate-x-0.5 transition" />
+              </div>
+
+              <div
+                onClick={() => setAccessMode('subkon')}
+                className="bg-slate-900 border border-slate-800 hover:border-amber-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
+              >
+                <div className="h-1.5 w-full bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-400" />
+                <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
+                  <div className="space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center group-hover:scale-105 transition-transform">
+                        <HardHat className="w-7 h-7" />
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                        Outsourcing
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      <h3 className="text-lg font-extrabold text-white group-hover:text-amber-400 transition-colors">
+                        Mitra / Subkon
+                      </h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Kelola Work Order (WO), penugasan drafter mitra, monitoring timesheet, dan persetujuan release pekerjaan.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="pt-4 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-amber-400">
+                    <span>Masuk Portal Subkon</span>
+                    <span className="w-7 h-7 rounded-full bg-amber-500/10 flex items-center justify-center group-hover:bg-amber-600 group-hover:text-white transition">
+                      <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -3741,18 +4048,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-400 mb-1">Type</label>
-                        <select
-                          value={formData.type || 'Drawing'}
-                          onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
-                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
-                        >
-                          {TASK_TYPE_OPTIONS.map(opt => (
-                            <option key={opt} value={opt}>{opt}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
                         <label className="block text-slate-400 mb-1">Kode Proyek</label>
                         <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
                           placeholder="Ketik kode proyek..." required />
@@ -3798,53 +4093,26 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         />
                       </div>
                       <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400">Drawing Name</label>
-                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
-                        </div>
-                        {isDrawingNumberExisting ? (
-                          <input
-                            type="text"
-                            readOnly
-                            value={formData.drawingName}
-                            title="Otomatis terkunci dari data Drawing Control"
-                            className="w-full px-3 py-2 bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 cursor-not-allowed font-medium"
-                          />
-                        ) : (
-                          <SearchableSelect
-                            options={formDrawingOpts.nameOptions}
-                            value={formData.drawingName}
-                            onChange={handleDrawingNameChange}
-                            allowCustom
-                            customAddLabel="+ Tambah Drawing Name"
-                            onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
-                            placeholder="Ketik / pilih nama gambar..."
-                            required={!formData.drawingNumber}
-                          />
-                        )}
-                      </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">Tanggal Mulai</label>
-                        <input
-                          type="date"
-                          value={formData.startDate}
-                          onChange={(e) => {
-                            const newStart = e.target.value;
-                            const calcFinish = calculatePlanFinish(newStart, formData.jo);
-                            setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
-                          }}
-                          required
-                          style={{ colorScheme: 'dark' }}
-                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                        <label className="block text-slate-400 mb-1">Drawing Name</label>
+                        <SearchableSelect
+                          options={formDrawingOpts.nameOptions}
+                          value={formData.drawingName}
+                          onChange={handleDrawingNameChange}
+                          allowCustom
+                          customAddLabel="+ Tambah Drawing Name"
+                          onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
+                          placeholder="Ketik / pilih nama gambar..."
+                          required={!formData.drawingNumber}
                         />
                       </div>
                       <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400">Tanggal Selesai</label>
-                          {formData.jo && formData.startDate && (
-                            <span className="text-[10px] text-cyan-400 font-mono">Otomatis (1 hari = 8 jam) · Bisa diedit</span>
-                          )}
-                        </div>
+                        <label className="block text-slate-400 mb-1">Tanggal Mulai</label>
+                        <input type="date" value={formData.startDate} onChange={(e) => setFormData(prev => ({ ...prev, startDate: e.target.value }))}
+                          required style={{ colorScheme: 'dark' }}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">Tanggal Selesai</label>
                         <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
                           required style={{ colorScheme: 'dark' }}
                           className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
@@ -3991,18 +4259,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <button
-                  onClick={() => setIsPlannerOpen(true)}
-                  className="relative px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
-                  title={pendingTasksCount > 0 ? `${pendingTasksCount} tugas menunggu kode Jobcard` : 'Tidak ada tugas yang menunggu kode Jobcard'}
-                >
-                  <FileCheck className="w-3.5 h-3.5" /> Planner Approval
-                  {pendingTasksCount > 0 && (
-                    <span className="ml-1 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-bold">
-                      {pendingTasksCount > 99 ? '99+' : pendingTasksCount}
-                    </span>
-                  )}
-                </button>
-                <button
                   onClick={() => setShowKpi(true)}
                   className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
                   title="Buka Dashboard KPI Individual"
@@ -4015,6 +4271,15 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   title="Buka Rekap Absensi & Cuti Divisi Desain"
                 >
                   <Clock className="w-3.5 h-3.5 text-sky-400" /> Rekap Absensi Divisi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowRekapInputKabiro(true)}
+                  className="px-3 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition shadow-sm"
+                  title="Lihat rekap inputan form Kabiro, Export Excel, dan Import Jobcard"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Update Jobcard</span>
                 </button>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
@@ -4230,7 +4495,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                 <thead><tr className="text-slate-400 border-b border-slate-800">
                                   <th className="py-2 px-2.5 w-8">#</th>
                                   <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
-                                  <th className="py-2 px-2.5">Type</th>
                                   <th className="py-2 px-2.5">Proyek</th>
                                   <th className="py-2 px-2.5">Deskripsi</th>
                                   <th className="py-2 px-2.5 text-center font-mono">Rev</th>
@@ -4246,31 +4510,18 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                     const jcKey = cleanText(task.kodeJc || '');
                                     const calculatedRealHours = getRealHoursForTask(task.pic, task.kodeJc);
                                     const rawJo = task.jo ? String(task.jo).replace(/^#+/, '').trim() : '';
-                                    const drivePlan = getDrivePlanForTask(task);
                                     const displayPlanJo = (rawJo && rawJo !== '-')
                                       ? rawJo
-                                      : (drivePlan.jo
-                                        ? drivePlan.jo
-                                        : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-'));
+                                      : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-');
                                     return (
                                       <tr key={task.id} className="hover:bg-slate-900/40">
                                         <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
                                         <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
-                                        <td className="py-2 px-2.5">
-                                          <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                                            task.type === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
-                                            task.type === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
-                                            task.type === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                                            'bg-blue-500/10 text-blue-300 border-blue-500/30'
-                                          }`}>
-                                            {task.type || 'Drawing'}
-                                          </span>
-                                        </td>
                                         <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
                                         <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
                                         <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
-                                        <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate || drivePlan.planStart || (jcKey && hourPlannerMap[jcKey]?.start))}</td>
-                                        <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || drivePlan.planFinish || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
+                                        <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate || (jcKey && hourPlannerMap[jcKey]?.start))}</td>
+                                        <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
                                         <td className="py-2 px-2.5 font-mono text-violet-300">{displayPlanJo}</td>
                                         <td className="py-2 px-2.5 font-mono font-bold">
                                           {calculatedRealHours !== undefined ? (
@@ -4342,14 +4593,22 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
               <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
                 <form onSubmit={handleSubmitForm} className="space-y-4 text-xs">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* 1. Nama Personel */}
                     <div className="md:col-span-2">
-                      <label className="block text-slate-400 mb-1">Nama Personel (Organik)</label>
+                      <label className="block text-slate-400 mb-1">Nama Personel (Organik) <span className="text-rose-400">*</span></label>
                       <SearchableSelect options={currentBiroMembers.map(p => ({ value: p.nama, label: `${p.nama} (${p.status})` }))}
                         value={formData.nama} onChange={(val) => setFormData(prev => ({ ...prev, nama: val }))}
                         placeholder="Ketik nama personel organik..." required />
                     </div>
+
+                    {/* 2. Kode Proyek & Type Drawing */}
                     <div>
-                      <label className="block text-slate-400 mb-1">Type</label>
+                      <label className="block text-slate-400 mb-1">Kode Proyek <span className="text-rose-400">*</span></label>
+                      <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
+                        placeholder="Pilih atau ketik nama proyek..." required />
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">Type Drawing <span className="text-rose-400">*</span></label>
                       <select
                         value={formData.type || 'Drawing'}
                         onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
@@ -4360,31 +4619,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         ))}
                       </select>
                     </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Kode Proyek</label>
-                      <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
-                        placeholder="Ketik kode proyek (contoh: M000313)..." required />
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-400">Plan JO</label>
-                        {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
-                      </div>
-                      <input type="text" inputMode="decimal" value={formData.jo}
-                        onChange={(e) => {
-                          const newJo = e.target.value.replace(/[^0-9.]/g, '');
-                          const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                          setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
-                        }}
-                        placeholder="Contoh: 300426" required
-                        readOnly={isDrawingNumberExisting}
-                        className={`w-full px-3 py-2 rounded-lg font-mono ${
-                          isDrawingNumberExisting
-                            ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
-                            : 'bg-slate-950 border border-slate-700 text-white'
-                        }`} />
-                    </div>
-                    <div>
+
+                    {/* 3. Drawing Number */}
+                    <div className="md:col-span-2">
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-slate-400">Drawing Number</label>
                         {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
@@ -4399,37 +4636,48 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         placeholder="Ketik / pilih no dwg (misal: E25291.01100)..."
                       />
                     </div>
+
+                    {/* 4. Drawing Name */}
+                    <div className="md:col-span-2">
+                      <label className="block text-slate-400 mb-1">Drawing Name</label>
+                      <SearchableSelect
+                        options={formDrawingOpts.nameOptions}
+                        value={formData.drawingName}
+                        onChange={handleDrawingNameChange}
+                        allowCustom
+                        customAddLabel="+ Tambah Drawing Name"
+                        onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
+                        placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
+                        required={!formData.drawingNumber}
+                      />
+                    </div>
+
+                    {/* 5. Deskripsi */}
+                    <div className="md:col-span-2">
+                      <label className="block text-slate-400 mb-1">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
+                      <input
+                        type="text"
+                        value={formData.deskripsi}
+                        onChange={(e) => setFormData(prev => ({ ...prev, deskripsi: e.target.value }))}
+                        placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+
+                    {/* 6. Plan JO & Rev */}
                     <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-400">Drawing Name</label>
-                        {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
-                      </div>
-                      {isDrawingNumberExisting ? (
-                        <input
-                          type="text"
-                          readOnly
-                          value={formData.drawingName}
-                          title="Otomatis terkunci dari data Drawing Control"
-                          className="w-full px-3 py-2 bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 cursor-not-allowed font-medium"
-                        />
-                      ) : (
-                        <SearchableSelect
-                          options={formDrawingOpts.nameOptions}
-                          value={formData.drawingName}
-                          onChange={handleDrawingNameChange}
-                          allowCustom
-                          customAddLabel="+ Tambah Drawing Name"
-                          onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
-                          placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
-                          required={!formData.drawingNumber}
-                        />
-                      )}
+                      <label className="block text-slate-400 mb-1">Plan JO <span className="text-rose-400">*</span></label>
+                      <input type="text" inputMode="decimal" value={formData.jo}
+                        onChange={(e) => {
+                          const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                          const calcFinish = calculatePlanFinish(formData.startDate, newJo);
+                          setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                        }}
+                        placeholder="Contoh: 24" required
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
                     </div>
                     <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-400">Rev (Revisi)</label>
-                        {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari kolom rev</span>}
-                      </div>
+                      <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
                       <input type="text" value={formData.rev}
                         onChange={(e) => {
                           const newRev = e.target.value;
@@ -4446,14 +4694,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                           else autoRel = '';
                           setFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
                         }}
-                        readOnly={isDrawingNumberExisting}
-                        placeholder="0"
-                        className={`w-full px-3 py-2 rounded-lg font-mono ${
-                          isDrawingNumberExisting
-                            ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
-                            : 'bg-slate-950 border border-slate-700 text-white'
-                        }`} />
+                        placeholder="0" className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
                     </div>
+
                     <div className="hidden">
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-slate-400">Release (Tanggal-Bulan-Tahun)</label>
@@ -4468,24 +4711,20 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       <input type="date" value={formData.release} onChange={(e) => setFormData(prev => ({ ...prev, release: e.target.value }))}
                         style={{ colorScheme: 'dark' }} className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
                     </div>
+
+                    {/* 7. Plan Start & Plan Finish */}
                     <div>
-                      <label className="block text-slate-400 mb-1">Plan Start</label>
-                      <input type="date" value={formData.startDate}
-                        onChange={(e) => {
-                          const newStart = e.target.value;
-                          const calcFinish = calculatePlanFinish(newStart, formData.jo);
-                          setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
-                        }}
+                      <label className="block text-slate-400 mb-1">Plan Start <span className="text-rose-400">*</span></label>
+                      <input type="date" value={formData.startDate} onChange={(e) => {
+                        const newStart = e.target.value;
+                        const calcFinish = calculatePlanFinish(newStart, formData.jo);
+                        setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                      }}
                         required style={{ colorScheme: 'dark' }}
                         className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
                     </div>
                     <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-400">Plan Finish</label>
-                        {formData.jo && formData.startDate && (
-                          <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
-                        )}
-                      </div>
+                      <label className="block text-slate-400 mb-1">Plan Finish <span className="text-rose-400">*</span></label>
                       <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
                         required style={{ colorScheme: 'dark' }}
                         className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
@@ -4526,41 +4765,24 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
               </button>
             </div>
             <form onSubmit={handleSaveEdit} className="p-4 space-y-3.5 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-400 mb-1">Type</label>
-                  <select
-                    value={editFormData.type || 'Drawing'}
-                    onChange={(e) => setEditFormData(prev => ({ ...prev, type: e.target.value }))}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
-                  >
-                    {TASK_TYPE_OPTIONS.map(opt => (
-                      <option key={opt} value={opt}>{opt}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-400 mb-1">Kode Proyek</label>
-                  <SearchableSelect
-                    options={projectOptions}
-                    value={editFormData.project}
-                    onChange={(val) => {
-                      setEditFormData(prev => ({ ...prev, project: val }));
-                      fetchDrawingControlForProject(val);
-                    }}
-                    placeholder="Ketik kode proyek..."
-                    required
-                  />
-                </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Kode Proyek</label>
+                <SearchableSelect
+                  options={projectOptions}
+                  value={editFormData.project}
+                  onChange={(val) => {
+                    setEditFormData(prev => ({ ...prev, project: val }));
+                    fetchDrawingControlForProject(val);
+                  }}
+                  placeholder="Ketik kode proyek..."
+                  required
+                />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-400">
-                      {accessMode === 'organik' ? 'Plan JO' : 'Nomor JO'}
-                    </label>
-                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
-                  </div>
+                  <label className="block text-slate-400 mb-1">
+                    {accessMode === 'organik' ? 'Plan JO' : 'Nomor JO'}
+                  </label>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -4570,14 +4792,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       const calcFinish = calculatePlanFinish(editFormData.startDate, newJo);
                       setEditFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
                     }}
-                    readOnly={isEditDrawingNumberExisting}
                     required={accessMode !== 'organik'}
                     placeholder={accessMode === 'organik' ? 'Otomatis dari Hour Planner / ketik manual' : ''}
-                    className={`w-full px-3 py-2 rounded-lg font-mono ${
-                      isEditDrawingNumberExisting
-                        ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
-                        : 'bg-slate-950 border border-slate-700 text-white'
-                    }`}
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
                   />
                 </div>
                 <div>
@@ -4615,37 +4832,27 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       let newRev = editFormData.rev;
                       const cNo = cleanText(val);
                       if (cNo && rows.length > 0) {
-                        const matchingRows = rows.filter(r => cleanText(r.noDwg) === cNo);
-                        if (matchingRows.length > 0) {
-                          const currentEditRev = String(editFormData.rev || '0').trim();
-                          const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
-                          const matchAny = matchRev || matchingRows[matchingRows.length - 1];
-                          if (matchAny) {
-                            if (matchAny.drawingName) nextName = matchAny.drawingName;
-                            if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
-                            if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
-                          }
+                        const currentEditRev = String(editFormData.rev || '0').trim();
+                        const matchRev = rows.find(r => cleanText(r.noDwg) === cNo && String(r.rev || '0').trim() === currentEditRev);
+                        const matchAny = matchRev || rows.find(r => cleanText(r.noDwg) === cNo);
+                        if (matchAny) {
+                          if (matchAny.drawingName) nextName = matchAny.drawingName;
+                          if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
+                          if (matchAny.rev) newRev = matchAny.rev;
                         }
                       }
                       const combined = combineDrawingParts(val, nextName);
-                      const plan = findDrawingPlanInfo(rows, val, nextName, newRev);
-                      const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
-                      const effectiveStart = plan.planStart || editFormData.startDate;
-                      let autoEnd = plan.planFinish || editFormData.endDate;
-                      if (effectiveStart && resolvedJo) {
-                        const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
-                        if (calcFinish) autoEnd = calcFinish;
-                      }
+                      const matchedRow = rows.find(r => cleanText(r.noDwg) === cNo);
                       setEditFormData(prev => ({
                         ...prev,
                         drawingNumber: val,
                         drawingName: nextName,
                         taskName: combined,
                         release: newRelease,
-                        rev: plan.rev || newRev,
-                        startDate: effectiveStart,
-                        endDate: autoEnd,
-                        jo: resolvedJo,
+                        rev: newRev,
+                        startDate: matchedRow?.planStart || prev.startDate,
+                        endDate: matchedRow?.planFinish || prev.endDate,
+                        jo: (accessMode === 'organik' && matchedRow?.jo) ? matchedRow.jo : prev.jo,
                       }));
                     }}
                     allowCustom
@@ -4655,79 +4862,53 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   />
                 </div>
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-400">Drawing Name</label>
-                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
-                  </div>
-                  {isEditDrawingNumberExisting ? (
-                    <input
-                      type="text"
-                      readOnly
-                      value={editFormData.drawingName}
-                      title="Otomatis terkunci dari data Drawing Control"
-                      className="w-full px-3 py-2 bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 cursor-not-allowed font-medium"
-                    />
-                  ) : (
-                    <SearchableSelect
-                      options={editDrawingOpts.nameOptions}
-                      value={editFormData.drawingName}
-                      onChange={(val) => {
-                        const cleanProj = cleanText(editFormData.project || '');
-                        const rows = drawingControlMap[cleanProj] || [];
-                        let nextNo = editFormData.drawingNumber;
-                        let newRelease = editFormData.release;
-                        let newRev = editFormData.rev;
-                        const cName = cleanText(val);
-                        if (cName && rows.length > 0) {
-                          const matchingRows = rows.filter(r => cleanText(r.drawingName) === cName);
-                          if (matchingRows.length > 0) {
-                            const currentEditRev = String(editFormData.rev || '0').trim();
-                            const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
-                            const matchAny = matchRev || matchingRows[matchingRows.length - 1];
-                            if (matchAny) {
-                              if (matchAny.noDwg) nextNo = matchAny.noDwg;
-                              if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
-                              if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
-                            }
-                          }
+                  <label className="block text-slate-400 mb-1">Drawing Name</label>
+                  <SearchableSelect
+                    options={editDrawingOpts.nameOptions}
+                    value={editFormData.drawingName}
+                    onChange={(val) => {
+                      const cleanProj = cleanText(editFormData.project || '');
+                      const rows = drawingControlMap[cleanProj] || [];
+                      let nextNo = editFormData.drawingNumber;
+                      let newRelease = editFormData.release;
+                      let newRev = editFormData.rev;
+                      const cName = cleanText(val);
+                      if (cName && rows.length > 0) {
+                        const currentEditRev = String(editFormData.rev || '0').trim();
+                        const matchRev = rows.find(r => cleanText(r.drawingName) === cName && String(r.rev || '0').trim() === currentEditRev);
+                        const matchAny = matchRev || rows.find(r => cleanText(r.drawingName) === cName);
+                        if (matchAny) {
+                          if (matchAny.noDwg) nextNo = matchAny.noDwg;
+                          if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
+                          if (matchAny.rev) newRev = matchAny.rev;
                         }
-                        const combined = combineDrawingParts(nextNo, val);
-                        const plan = findDrawingPlanInfo(rows, nextNo, val, newRev);
-                        const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
-                        const effectiveStart = plan.planStart || editFormData.startDate;
-                        let autoEnd = plan.planFinish || editFormData.endDate;
-                        if (effectiveStart && resolvedJo) {
-                          const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
-                          if (calcFinish) autoEnd = calcFinish;
-                        }
-                        setEditFormData(prev => ({
-                          ...prev,
-                          drawingNumber: nextNo,
-                          drawingName: val,
-                          taskName: combined,
-                          release: newRelease,
-                          rev: plan.rev || newRev,
-                          startDate: effectiveStart,
-                          endDate: autoEnd,
-                          jo: resolvedJo,
-                        }));
-                      }}
-                      allowCustom
-                      customAddLabel="+ Tambah Drawing Name"
-                      onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
-                      placeholder="Ketik nama gambar..."
-                      required={!editFormData.drawingNumber}
-                    />
-                  )}
+                      }
+                      const combined = combineDrawingParts(nextNo, val);
+                      const matchedRow = rows.find(r => cleanText(r.drawingName) === cName);
+                      setEditFormData(prev => ({
+                        ...prev,
+                        drawingNumber: nextNo,
+                        drawingName: val,
+                        taskName: combined,
+                        release: newRelease,
+                        rev: newRev,
+                        startDate: matchedRow?.planStart || prev.startDate,
+                        endDate: matchedRow?.planFinish || prev.endDate,
+                        jo: (accessMode === 'organik' && matchedRow?.jo) ? matchedRow.jo : prev.jo,
+                      }));
+                    }}
+                    allowCustom
+                    customAddLabel="+ Tambah Drawing Name"
+                    onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
+                    placeholder="Ketik nama gambar..."
+                    required={!editFormData.drawingNumber}
+                  />
                 </div>
               </div>
               {accessMode === 'organik' && (
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-slate-400">Rev (Revisi)</label>
-                      {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
-                    </div>
+                    <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
                     <input
                       type="text"
                       value={editFormData.rev}
@@ -4752,13 +4933,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         }
                         setEditFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
                       }}
-                      readOnly={isEditDrawingNumberExisting}
                       placeholder="0"
-                      className={`w-full px-3 py-2 rounded-lg font-mono ${
-                        isEditDrawingNumberExisting
-                          ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
-                          : 'bg-slate-950 border border-slate-700 text-white'
-                      }`}
+                      className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
                     />
                   </div>
                   <div className="hidden">
@@ -4792,14 +4968,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   />
                 </div>
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-400">
-                      {accessMode === 'organik' ? 'Plan Finish' : 'Tanggal Selesai'}
-                    </label>
-                    {editFormData.jo && editFormData.startDate && (
-                      <span className="text-[10px] text-cyan-400 font-mono">Otomatis · Bisa diedit</span>
-                    )}
-                  </div>
+                  <label className="block text-slate-400 mb-1">
+                    {accessMode === 'organik' ? 'Plan Finish' : 'Tanggal Selesai'}
+                  </label>
                   <input
                     type="date"
                     value={editFormData.endDate}
@@ -4830,49 +5001,234 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         </div>
       )}
 
-      {isPlannerOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl">
-            <div className="p-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
-              <span className="font-bold text-xs text-white flex items-center gap-1.5">
-                <FileCheck className="w-3.5 h-3.5 text-amber-400" /> Planner Panel — Approval Jobcard Semua Biro ({pendingTasksCount} Menunggu)
-              </span>
-              <button onClick={() => setIsPlannerOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
-                <X className="w-4 h-4" />
+      {showRekapInputKabiro && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            {/* Modal Header */}
+            <div className="p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center">
+                  <FileSpreadsheet className="w-4 h-4 text-indigo-400" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-white flex items-center gap-2">
+                    Update Jobcard (Organik)
+                    <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
+                      {filteredRekapTasks.length} Tugas
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    {rekapTab === 'export'
+                      ? 'Daftar tugas yang belum memiliki Jobcard — Export ke Excel lalu isi kolom Jobcard'
+                      : 'Daftar tugas yang sudah terisi Jobcard — Import file Excel agar Jobcard terisi otomatis dan tetap tampil di sini'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                {rekapTab === 'export' ? (
+                  <button
+                    type="button"
+                    onClick={() => handleExportFormExcel(rekapFilterBiro === 'all' ? null : rekapFilterBiro)}
+                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-sm cursor-pointer"
+                    title="Export data form yang belum ada Jobcard ke file Excel"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export Excel Form</span>
+                  </button>
+                ) : (
+                  <label
+                    className={`px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-sm cursor-pointer ${isImportingJobcard ? 'opacity-60 pointer-events-none' : ''}`}
+                    title="Import file Excel yang sudah diisi kolom Jobcard agar terisi otomatis"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{isImportingJobcard ? 'Mengimpor...' : 'Import Excel Jobcard'}</span>
+                    <input
+                      type="file"
+                      accept=".xlsx, .xls"
+                      onChange={handleImportJobcardExcel}
+                      disabled={isImportingJobcard}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowRekapInputKabiro(false)}
+                  className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Sub-halaman Tab Export & Import (dalam 1 fitur Update Jobcard) */}
+            <div className="px-4 pt-2.5 bg-slate-950 border-b border-slate-800 flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => { setRekapTab('export'); setRekapFilterBiro('all'); }}
+                className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
+                  rekapTab === 'export'
+                    ? 'border-emerald-500 text-emerald-400 bg-slate-900'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export (Belum Ada Jobcard)</span>
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-400">
+                  {pendingJobcardCount}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setRekapTab('import'); setRekapFilterBiro('all'); }}
+                className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
+                  rekapTab === 'import'
+                    ? 'border-blue-500 text-blue-400 bg-slate-900'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Import (Jobcard Terisi)</span>
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400">
+                  {filledJobcardCount}
+                </span>
               </button>
             </div>
-            <div className="p-4">
-              <div className="space-y-3">
-                <div className="flex items-center justify-between text-xs pb-2 border-b border-slate-800">
-                  <span className="text-slate-400">Daftar Pengajuan Jobcard ({pendingTasksCount}) dari {pendingTasksByBiro.length} Biro</span>
+
+            {/* Filter and Search Bar */}
+            <div className="p-3 bg-slate-950/60 border-b border-slate-800 flex items-center justify-between flex-wrap gap-2.5 shrink-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 text-xs text-slate-400">
+                  <span>Filter Biro:</span>
+                  <select
+                    value={rekapFilterBiro}
+                    onChange={(e) => setRekapFilterBiro(e.target.value)}
+                    className="px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-indigo-500 cursor-pointer max-w-[280px]"
+                  >
+                    <option value="all">Semua Biro Pengisi Form ({formBiroNames.length})</option>
+                    {formBiroNames.map(b => (
+                      <option key={b} value={b}>{b}</option>
+                    ))}
+                  </select>
                 </div>
-                <div className="max-h-96 overflow-y-auto space-y-4 pr-1">
-                  {pendingTasksByBiro.length > 0 ? pendingTasksByBiro.map(([biroName, list]) => (
-                    <div key={biroName} className="space-y-2">
-                      <div className="flex items-center justify-between text-[11px] px-1">
-                        <span className="font-bold text-slate-300">{biroName}</span>
-                        <span className="font-mono text-amber-400">{list.length} menunggu</span>
-                      </div>
-                      {list.map((task, idx) => (
-                        <div key={task.id} className="p-3 bg-slate-950 border border-slate-800 rounded-lg flex items-center justify-between gap-3 text-xs">
-                          <div>
-                            <div className="font-semibold text-white">{task.pic} <span className="font-mono text-slate-500">#{idx + 1}</span>{task.rev && <span className="ml-2 font-mono text-[10px] text-cyan-400">Rev.{task.rev}</span>}</div>
-                            <div className="text-slate-400 text-[11px]">{task.taskName}</div>
-                            <div className="text-emerald-400 font-mono text-[10px]">{task.project}</div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <input type="text" value={editingTaskKode[task.id] ?? task.kodeJc ?? ''}
-                              onChange={(e) => setEditingTaskKode(prev => ({ ...prev, [task.id]: e.target.value.toUpperCase() }))}
-                              placeholder="Jobcard (misal: JC020926 39833)..."
-                              className="w-48 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-white uppercase focus:outline-none" />
-                            <button onClick={() => handleSaveKodeJcForTask(task.id)}
-                              className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded text-xs cursor-pointer">Simpan</button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )) : <div className="py-8 text-center text-xs text-slate-500">Semua tugas sudah memiliki kode Jobcard</div>}
+                {rekapFilterBiro !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setRekapFilterBiro('all')}
+                    className="text-[11px] text-indigo-400 hover:underline cursor-pointer"
+                  >
+                    Reset Filter
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                <input
+                  type="text"
+                  placeholder="Cari personel, proyek, drawing..."
+                  value={rekapSearchText}
+                  onChange={(e) => setRekapSearchText(e.target.value)}
+                  className="pl-8 pr-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-indigo-500 w-64"
+                />
+              </div>
+            </div>
+
+            {/* Table Area */}
+            <div className="flex-1 overflow-auto p-4">
+              {filteredRekapTasks.length === 0 ? (
+                <div className="py-16 text-center text-slate-500 text-xs">
+                  {rekapTab === 'export'
+                    ? `Tidak ada data inputan form yang belum memiliki Jobcard${rekapFilterBiro !== 'all' ? ` untuk biro "${rekapFilterBiro}"` : ''}.`
+                    : `Belum ada data hasil Import Excel Jobcard${rekapFilterBiro !== 'all' ? ` untuk biro "${rekapFilterBiro}"` : ''}. Klik tombol "Import Excel Jobcard" di kanan atas untuk mengimpor.`}
                 </div>
+              ) : (
+                <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="bg-slate-900/80 text-slate-400 border-b border-slate-800">
+                        <th className="py-2.5 px-3 w-10 text-center">#</th>
+                        <th className="py-2.5 px-3">Biro</th>
+                        <th className="py-2.5 px-3">Nama Personel</th>
+                        <th className="py-2.5 px-3">Type</th>
+                        <th className="py-2.5 px-3">Proyek</th>
+                        <th className="py-2.5 px-3">No. Drawing / Name</th>
+                        <th className="py-2.5 px-3">Deskripsi</th>
+                        <th className="py-2.5 px-2 text-center">Rev</th>
+                        <th className="py-2.5 px-3">Jadwal (Plan)</th>
+                        <th className="py-2.5 px-2 text-center">Plan JO</th>
+                        <th className="py-2.5 px-3 text-center">Jobcard</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/80 text-slate-300">
+                      {filteredRekapTasks.map((t, idx) => {
+                        const parts = splitTaskToDrawingParts(t.taskName || '');
+                        const isRecentlyImported = rekapTab === 'import' && recentlyImportedIds.includes(t.id);
+                        return (
+                          <tr key={t.id || idx} className={`hover:bg-slate-900/50 transition ${isRecentlyImported ? 'bg-emerald-500/10' : ''}`}>
+                            <td className="py-2.5 px-3 text-slate-500 text-center font-mono">{idx + 1}</td>
+                            <td className="py-2.5 px-3 font-medium text-slate-200 whitespace-nowrap">{t.biroName || '-'}</td>
+                            <td className="py-2.5 px-3 font-semibold text-white whitespace-nowrap">{t.pic || '-'}</td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
+                                {t.type || 'Drawing'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-emerald-400 font-semibold whitespace-nowrap">{t.project || '-'}</td>
+                            <td className="py-2.5 px-3 max-w-[200px]">
+                              <div className="font-mono text-indigo-300 text-[11px] truncate">{parts.drawingNumber || '-'}</div>
+                              <div className="text-slate-300 text-[11px] truncate">{parts.drawingName || t.taskName || '-'}</div>
+                            </td>
+                            <td className="py-2.5 px-3 max-w-[220px]">
+                              <div className="text-slate-300 text-[11px] truncate" title={t.deskripsi || t.taskName || '-'}>
+                                {t.deskripsi || t.taskName || '-'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-mono text-slate-400">{t.rev ?? '0'}</td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                              {formatDisplayDate(t.startDate)} s/d {formatDisplayDate(t.endDate)}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-mono text-amber-300">{t.jo || '-'}</td>
+                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                              {t.kodeJc ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono text-[11px] font-semibold">
+                                    {t.kodeJc}
+                                  </span>
+                                  {isRecentlyImported && (
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 border border-blue-500/30 text-[10px] font-bold">
+                                      Baru
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px]">
+                                  Kosong di Excel
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between shrink-0 text-xs text-slate-400">
+              <div>
+                Menampilkan <b className="text-white">{filteredRekapTasks.length}</b> tugas pegawai organik
+                {rekapFilterBiro !== 'all' ? ` pada biro "${rekapFilterBiro}"` : ' dari seluruh biro'}.
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowRekapInputKabiro(false)}
+                  className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg font-medium transition cursor-pointer"
+                >
+                  Tutup
+                </button>
               </div>
             </div>
           </div>
