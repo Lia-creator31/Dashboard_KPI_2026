@@ -1919,22 +1919,22 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} total item sudah release`}
                 </div>
                 {activePerson.targetRev0 > 0 && (
-                  <div className="w-full pt-2 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2 text-[11px]">
-                    <div className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5">
-                      <div className="text-slate-400 text-[10px]">Release Drawing</div>
-                      <div className="font-mono font-bold text-amber-400">
+                  <div className="w-full pt-2.5 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2.5">
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
+                      <div className="text-slate-400 text-xs font-semibold">Release Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-amber-400 mt-0.5">
                         {activePerson.releaseDrawingPct !== null ? `${Math.round(activePerson.releaseDrawingPct * 10) / 10}%` : '-'}
                       </div>
-                      <div className="text-[10px] text-slate-500 font-mono">
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
                         {activePerson.releaseDrawingReleased}/{activePerson.releaseDrawingTotal} (Drawing)
                       </div>
                     </div>
-                    <div className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5">
-                      <div className="text-slate-400 text-[10px]">Non Release Drawing</div>
-                      <div className="font-mono font-bold text-purple-400">
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
+                      <div className="text-slate-400 text-xs font-semibold">Non Release Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-purple-400 mt-0.5">
                         {activePerson.nonReleaseDrawingPct !== null ? `${Math.round(activePerson.nonReleaseDrawingPct * 10) / 10}%` : '-'}
                       </div>
-                      <div className="text-[10px] text-slate-500 font-mono">
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
                         {activePerson.nonReleaseDrawingReleased}/{activePerson.nonReleaseDrawingTotal} (Non-Dwg)
                       </div>
                     </div>
@@ -1997,21 +1997,21 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400">
                             {Math.round(row.finalScore * 10) / 10}%
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-bold text-amber-400">
+                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-amber-400">
                             {row.releaseDrawingPct !== null ? (
                               <span>
                                 {Math.round(row.releaseDrawingPct * 10) / 10}%{' '}
-                                <span className="text-[10px] font-normal text-slate-500">
+                                <span className="text-xs font-medium text-slate-500">
                                   ({row.releaseDrawingReleased}/{row.releaseDrawingTotal})
                                 </span>
                               </span>
                             ) : '-'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-bold text-purple-400">
+                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-purple-400">
                             {row.nonReleaseDrawingPct !== null ? (
                               <span>
                                 {Math.round(row.nonReleaseDrawingPct * 10) / 10}%{' '}
-                                <span className="text-[10px] font-normal text-slate-500">
+                                <span className="text-xs font-medium text-slate-500">
                                   ({row.nonReleaseDrawingReleased}/{row.nonReleaseDrawingTotal})
                                 </span>
                               </span>
