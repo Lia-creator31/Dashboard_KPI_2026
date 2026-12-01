@@ -342,25 +342,6 @@ function saveLocalType(id: string, val: string) {
   } catch {}
 }
 
-function getLocalScore(id: string): number | null {
-  try {
-    const map = JSON.parse(localStorage.getItem('task_non_drawing_score_map') || '{}');
-    const v = map[id];
-    if (v === undefined || v === null || String(v).trim() === '') return null;
-    const n = Number(v);
-    return isNaN(n) ? null : n;
-  } catch { return null; }
-}
-
-function saveLocalScore(id: string, val: number | null) {
-  try {
-    const map = JSON.parse(localStorage.getItem('task_non_drawing_score_map') || '{}');
-    if (val === null) delete map[id];
-    else map[id] = val;
-    localStorage.setItem('task_non_drawing_score_map', JSON.stringify(map));
-  } catch {}
-}
-
 function isBiroMatch(biro1: string, biro2: string): boolean {
   const b1 = (biro1 || '').toLowerCase().replace('&', ' dan ').trim();
   const b2 = (biro2 || '').toLowerCase().replace('&', ' dan ').trim();
@@ -624,7 +605,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
           const dbScore = row.score !== undefined && row.score !== null && String(row.score).trim() !== ''
             ? Number(row.score)
             : (scoreMatch ? Number(scoreMatch[1]) : null);
-          const persistedScore = dbScore !== null && !isNaN(dbScore) ? dbScore : getLocalScore(row.id);
+          const persistedScore = dbScore !== null && !isNaN(dbScore) ? dbScore : null;
           const item: TaskItem = {
             id: row.id, biroName: row.biro_name || '', project: row.project || '', taskName: row.task_name || '',
             startDate: row.start_date || '', endDate: row.end_date || '', pic: row.pic || row.personil_name || '', jo: row.jo || '',
@@ -1362,10 +1343,16 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       alert('Masukkan nilai Score antara 0 sampai 130.');
       return;
     }
-    saveLocalScore(taskId, numVal);
     const { error } = await supabase.from('job_cards').update({ score: numVal }).eq('id', taskId);
     if (error) {
-      await supabase.from('job_cards').update({ release: numVal !== null ? `SCORE:${numVal}` : '' }).eq('id', taskId);
+      const { error: fallbackErr } = await supabase
+        .from('job_cards')
+        .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+        .eq('id', taskId);
+      if (fallbackErr) {
+        alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+        return;
+      }
     }
     setManualTasks(prev => {
       const next = { ...prev };
