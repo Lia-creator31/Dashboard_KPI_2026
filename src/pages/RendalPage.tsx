@@ -64,6 +64,7 @@ interface TaskItem {
   status?: string;
   type?: string;
   deskripsi?: string;
+  score?: number | null;
 }
 
 interface SelectOption {
@@ -351,6 +352,16 @@ function saveLocalType(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_type_map', JSON.stringify(map));
   } catch {}
+}
+
+function getLocalScore(id: string): number | null {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_non_drawing_score_map') || '{}');
+    const v = map[id];
+    if (v === undefined || v === null || String(v).trim() === '') return null;
+    const n = Number(v);
+    return isNaN(n) ? null : n;
+  } catch { return null; }
 }
 
 function isBiroMatch(biro1: string, biro2: string): boolean {
@@ -1863,18 +1874,24 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
 
       if (!error && data) {
         data.forEach((row: any) => {
-          const biroKey = cleanText(row.biro_name || '');
-          if (!biroKey) return;
+          const biroKey = cleanText(row.biro_name || '') || '__tanpabiro__';
           if (!grouped[biroKey]) grouped[biroKey] = [];
           const persistedRev = (row.rev !== undefined && row.rev !== null && String(row.rev).trim() !== '') ? String(row.rev) : getLocalRev(row.id, '0');
-          const persistedRelease = (row.release !== undefined && row.release !== null && String(row.release).trim() !== '') ? String(row.release) : getLocalRelease(row.id, '');
+          const rawRelStr = (row.release !== undefined && row.release !== null) ? String(row.release).trim() : '';
+          const scoreMatch = rawRelStr.match(/^SCORE:\s*([\d.]+)$/i);
+          const persistedRelease = scoreMatch ? '' : (rawRelStr !== '' ? rawRelStr : getLocalRelease(row.id, ''));
+          const dbScore = row.score !== undefined && row.score !== null && String(row.score).trim() !== ''
+            ? Number(row.score)
+            : (scoreMatch ? Number(scoreMatch[1]) : null);
+          const persistedScore = dbScore !== null && !isNaN(dbScore) ? dbScore : getLocalScore(row.id);
           const item: TaskItem = {
             id: row.id, biroName: row.biro_name || '', project: row.project || '', taskName: row.task_name || '',
-            startDate: row.start_date || '', endDate: row.end_date || '', pic: row.pic || '', jo: row.jo || '',
+            startDate: row.start_date || '', endDate: row.end_date || '', pic: row.pic || row.personil_name || '', jo: row.jo || '',
             kodeJc: row.kode_jc || '', rev: persistedRev, release: persistedRelease, realJo: row.real_jc || row.realJo || '',
             status: row.status || '',
             type: row.type || getLocalType(row.id, 'Drawing'),
             deskripsi: row.deskripsi || row.task_name || '',
+            score: persistedScore,
           };
           grouped[biroKey].push(item);
           seenIds.add(String(row.id));
@@ -3519,7 +3536,32 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   }, [accessMode, subconSelectedBiro, selectedFormBiro]);
 
   const currentActiveBiroKey = useMemo(() => cleanText(currentActiveBiroName), [currentActiveBiroName]);
-  const currentActiveBiroTasks = useMemo(() => manualTasks[currentActiveBiroKey] || [], [manualTasks, currentActiveBiroKey]);
+  const currentActiveBiroTasks = useMemo(() => {
+    if (!currentActiveBiroName) return [];
+    const seen = new Set<string>();
+    const list: TaskItem[] = [];
+    Object.entries(manualTasks).forEach(([k, tasks]) => {
+      if (k === currentActiveBiroKey || tasks.some(t => isBiroMatch(t.biroName, currentActiveBiroName))) {
+        tasks.forEach(t => {
+          if (!seen.has(t.id)) { seen.add(t.id); list.push(t); }
+        });
+      }
+    });
+    return list;
+  }, [manualTasks, currentActiveBiroKey, currentActiveBiroName]);
+
+  // Gabungan seluruh tugas organik lintas biro agar data Import Data Terpadu (Reset) selalu tampil sesuai nama personil
+  const allOrganicTasksList = useMemo(() => {
+    const seen = new Set<string>();
+    const list: TaskItem[] = [];
+    Object.values(manualTasks).forEach(tasks => {
+      tasks.forEach(t => {
+        if (SUBCON_WO_PREFIX_RE.test(String(t.kodeJc || '').trim())) return;
+        if (!seen.has(t.id)) { seen.add(t.id); list.push(t); }
+      });
+    });
+    return list;
+  }, [manualTasks]);
 
   // Memastikan data Kadep muncul saat diklik
   const currentBiroMembers = useMemo(() => {
@@ -4450,7 +4492,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             {formPageMode === 'members' && (
               <div className="space-y-2.5">
                 {currentBiroMembers.length > 0 ? currentBiroMembers.map((person) => {
-                  const personTasks = currentActiveBiroTasks.filter(t => cleanText(t.pic) === cleanText(person.nama));
+                  const personTasks = allOrganicTasksList.filter(t => cleanText(t.pic) === cleanText(person.nama));
                   const isExpanded = !!expandedCards[person.nama];
                   return (
                     <div key={`${person.nama}-${person.nip}`} className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
@@ -4495,6 +4537,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                 <thead><tr className="text-slate-400 border-b border-slate-800">
                                   <th className="py-2 px-2.5 w-8">#</th>
                                   <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
+                                  <th className="py-2 px-2.5">Type</th>
                                   <th className="py-2 px-2.5">Proyek</th>
                                   <th className="py-2 px-2.5">Deskripsi</th>
                                   <th className="py-2 px-2.5 text-center font-mono">Rev</th>
@@ -4502,7 +4545,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                   <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
                                   <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
                                   <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
-                                  <th className="py-2 px-2.5 font-mono text-cyan-300">Release</th>
+                                  <th className="py-2 px-2.5 font-mono text-cyan-300">Release / Score</th>
                                   <th className="py-2 px-2.5 text-center w-20">Aksi</th>
                                 </tr></thead>
                                 <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -4513,10 +4556,21 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                     const displayPlanJo = (rawJo && rawJo !== '-')
                                       ? rawJo
                                       : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-');
+                                    const isNonDrawing = (task.type || 'Drawing').trim().toLowerCase() !== 'drawing';
                                     return (
                                       <tr key={task.id} className="hover:bg-slate-900/40">
                                         <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
                                         <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
+                                        <td className="py-2 px-2.5">
+                                          <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                            task.type === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                            task.type === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                            task.type === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                            'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                          }`}>
+                                            {task.type || 'Drawing'}
+                                          </span>
+                                        </td>
                                         <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
                                         <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
                                         <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
@@ -4529,7 +4583,15 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                           ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
                                         </td>
                                         <td className="py-2 px-2.5 font-mono text-[11px]">
-                                          {editingReleaseId === task.id ? (
+                                          {isNonDrawing ? (
+                                            typeof task.score === 'number' && !isNaN(task.score) ? (
+                                              <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                                Score: {Math.round(task.score * 10) / 10}%
+                                              </span>
+                                            ) : (
+                                              <span className="text-slate-500 italic text-[11px]">Menunggu Score Kabiro</span>
+                                            )
+                                          ) : editingReleaseId === task.id ? (
                                             <div className="flex items-center gap-1">
                                               <input type="date" value={editingReleaseVal} onChange={(e) => setEditingReleaseVal(e.target.value)}
                                                 style={{ colorScheme: 'dark' }} className="px-1.5 py-0.5 bg-slate-900 border border-blue-500 rounded text-xs text-white" autoFocus />
