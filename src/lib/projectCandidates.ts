@@ -212,6 +212,7 @@ export function resolveDrawingProject(project: string, desc: string): string {
 // 9. Drawing Control LCU LD PN 124 M (JW1 - JW2)            -> JW1 - JW2
 // 10. Drawing Control FFBNW FRIGATE 140 M (WFFBNW)          -> WFFBNW
 // (File R41-PCC.xlsx & R41-FPB.xlsx tidak memiliki tanda kurung kode proyek)
+// Pilihan Proyek di Form: menampilkan nama lengkap setiap file spreadsheet Drawing Control di Google Drive
 export function getFormDriveProjectOptions(): string[] {
   const out: string[] = [];
   const add = (v: string) => {
@@ -219,9 +220,8 @@ export function getFormDriveProjectOptions(): string[] {
     if (clean && !out.includes(clean)) out.push(clean);
   };
   GOOGLE_DRIVE_SHEETS.forEach(s => {
-    const m = s.title.match(/\(([^)]+)\)/);
-    if (m) {
-      add(m[1].trim());
+    if (s.title) {
+      add(s.title);
     }
   });
   return out;
@@ -240,10 +240,14 @@ export function isCorpProject(project: string): boolean {
 
 const cleanAlnum = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '').trim();
 
-// Cari konfigurasi sheet Google Drive berdasarkan projectKey, alias (mis. A26AOP01, JW1, JW2, WFFBNW), atau judul
+// Cari konfigurasi sheet Google Drive berdasarkan judul file penuh, projectKey, atau alias (mis. A26AOP01, JW1, JW2, WFFBNW)
 export function findMatchingDriveSheet(projectCode: string): DrawingSheetConfig | undefined {
   const cp = cleanAlnum(projectCode);
   if (!cp) return undefined;
+  // 1. Prioritaskan kecocokan persis dengan judul penuh file spreadsheet
+  const exactTitle = GOOGLE_DRIVE_SHEETS.find(s => s.id && cleanAlnum(s.title) === cp);
+  if (exactTitle) return exactTitle;
+  // 2. Cocokkan berdasarkan projectKey atau alias
   return GOOGLE_DRIVE_SHEETS.find(s => {
     if (!s.id) return false;
     const k = cleanAlnum(s.projectKey);
