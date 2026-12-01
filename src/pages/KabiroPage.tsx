@@ -1353,9 +1353,11 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     );
   }, [currentActiveBiroTasks, currentBiroMembers, selectedFormBiro]);
 
-  // Pilihan Kode Proyek di Form: hanya menampilkan kode di dalam kurung dari file Drawing Control di Google Drive
+  // Pilihan Kode Proyek di Form: nama proyek tanpa tulisan "Drawing Control"
   const projectOptions = useMemo((): string[] => {
-    return getFormDriveProjectOptions();
+    return getFormDriveProjectOptions().map(p =>
+      p.replace(/^drawing\s+control\s+/i, '').replace(/\.xlsx?$/i, '').trim()
+    );
   }, []);
 
   const dynamicTaskOptions = useMemo((): string[] => {
