@@ -1905,7 +1905,6 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       <tr className="text-slate-400 border-b border-slate-800">
                         <th className="py-2 px-3">Bulan</th>
                         <th className="py-2 px-3 text-center">Jumlah Jobcard</th>
-                        <th className="py-2 px-3 text-right">Nilai Klasifikasi</th>
                         <th className="py-2 px-3 text-right">Tidak Overtime</th>
                         <th className="py-2 px-3 text-right">Overtime</th>
                         <th className="py-2 px-3 text-right">Nilai Ts</th>
@@ -1917,9 +1916,6 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                         <tr key={row.month} className="hover:bg-slate-950/50">
                           <td className="py-2 px-3 font-semibold text-white">{row.month}</td>
                           <td className="py-2 px-3 text-center font-mono">{row.cardCount}</td>
-                          <td className="py-2 px-3 text-right font-mono font-semibold text-blue-400">
-                            {Math.round(row.planReleaseScore * 10) / 10}%
-                          </td>
                           <td className="py-2 px-3 text-right font-mono text-sky-400">
                             {row.regAcc !== null ? `${Math.round(row.regAcc * 10) / 10}%` : '-'}
                           </td>
