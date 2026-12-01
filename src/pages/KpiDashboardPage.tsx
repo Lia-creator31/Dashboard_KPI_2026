@@ -65,6 +65,12 @@ interface MonthlyEfisiensiDetail {
   tsScore: number | null;     // Ts (%) = ((Tidak OT + OT) / 2)
   finalScore: number;         // Nilai Pertama% x Ts%
   cardCount: number;
+  releaseDrawingPct: number | null;
+  releaseDrawingReleased: number;
+  releaseDrawingTotal: number;
+  nonReleaseDrawingPct: number | null;
+  nonReleaseDrawingReleased: number;
+  nonReleaseDrawingTotal: number;
 }
 
 interface PersonScore {
@@ -77,6 +83,12 @@ interface PersonScore {
   targetRev0: number;
   onTimeRev0: number;
   pendingCount: number;
+  releaseDrawingPct: number | null;
+  releaseDrawingReleased: number;
+  releaseDrawingTotal: number;
+  nonReleaseDrawingPct: number | null;
+  nonReleaseDrawingReleased: number;
+  nonReleaseDrawingTotal: number;
   monthlyEfisiensi: MonthlyEfisiensiDetail[];
 }
 
@@ -565,18 +577,25 @@ function scorePerson(
     tsByMonth.set(pm.month, { regAcc, otAcc, ts });
   });
 
+  const isDrawingType = (c: JobCardRow) =>
+    (c.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing';
+
   // A = Efisiensi JO bulanan:
   // 1) Klasifikasi Plan Finish vs Release Date (130% / 100% / 80% / 69%) dirata-rata per bulan
   // 2) Ts bulanan = ((% Tidak Overtime + % Overtime) / 2) x 100%
   // 3) Hasil bulanan = Nilai Pertama% x Ts%
   const byMonth = new Map<string, number[]>();
+  const byMonthCards = new Map<string, JobCardRow[]>();
   valid.forEach(c => {
     if ((c as any).noJobcardDesc) return;
     if (A_ONLY_REV0 && Number(c.rev) !== 0) return;
-    const score = calcPlanVsReleaseScore(c.endDate, c.release);
-    if (score === null) return;
     const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(c.release);
-    if (!mName) return;
+    if (mName) {
+      if (!byMonthCards.has(mName)) byMonthCards.set(mName, []);
+      byMonthCards.get(mName)!.push(c);
+    }
+    const score = calcPlanVsReleaseScore(c.endDate, c.release);
+    if (score === null || !mName) return;
     if (!byMonth.has(mName)) byMonth.set(mName, []);
     byMonth.get(mName)!.push(score);
   });
@@ -598,6 +617,13 @@ function scorePerson(
     const finalScore = tsScore !== null
       ? (planReleaseScore / 100) * (tsScore / 100) * 100
       : planReleaseScore;
+
+    const mCards = byMonthCards.get(month) || [];
+    const dwgCards = mCards.filter(isDrawingType);
+    const nonDwgCards = mCards.filter(c => !isDrawingType(c));
+    const dwgRel = dwgCards.filter(c => c.release !== '').length;
+    const nonDwgRel = nonDwgCards.filter(c => c.release !== '').length;
+
     monthlyEfisiensi.push({
       month,
       planReleaseScore,
@@ -606,6 +632,12 @@ function scorePerson(
       tsScore,
       finalScore,
       cardCount: scores.length,
+      releaseDrawingPct: dwgCards.length > 0 ? (dwgRel / dwgCards.length) * 100 : null,
+      releaseDrawingReleased: dwgRel,
+      releaseDrawingTotal: dwgCards.length,
+      nonReleaseDrawingPct: nonDwgCards.length > 0 ? (nonDwgRel / nonDwgCards.length) * 100 : null,
+      nonReleaseDrawingReleased: nonDwgRel,
+      nonReleaseDrawingTotal: nonDwgCards.length,
     });
   });
 
@@ -616,10 +648,17 @@ function scorePerson(
       )
     : null;
 
-  // B = jumlah drawing yang sudah ada tanggal release / total list drawing x 100% (semua revisi)
-  // Hanya mengecualikan baris deskripsi kegiatan yang benar-benar tanpa kode Jobcard (noJobcardDesc)
+  // B = Release Drawing dibagi 2 berdasarkan Type Drawing:
+  // - Type "Drawing"       -> Penilaian Release Drawing
+  // - Selain "Drawing"     -> Penilaian Non Release Drawing
   const targets = valid.filter(c => !(c as any).noJobcardDesc);
-  const onTime = targets.filter(c => c.release !== '');   // = drawing yang sudah release
+  const onTime = targets.filter(c => c.release !== '');   // = seluruh item yang sudah release
+  const drawingTargets = targets.filter(isDrawingType);
+  const drawingReleased = drawingTargets.filter(c => c.release !== '').length;
+  const nonDrawingTargets = targets.filter(c => !isDrawingType(c));
+  const nonDrawingReleased = nonDrawingTargets.filter(c => c.release !== '').length;
+  const releaseDrawingPct = drawingTargets.length ? (drawingReleased / drawingTargets.length) * 100 : null;
+  const nonReleaseDrawingPct = nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null;
   const b = targets.length ? (onTime.length / targets.length) * 100 : null;
 
   let kpi: number | null = null;
@@ -632,6 +671,12 @@ function scorePerson(
     targetRev0: targets.length,
     onTimeRev0: onTime.length,
     pendingCount: cards.length - valid.length,
+    releaseDrawingPct,
+    releaseDrawingReleased: drawingReleased,
+    releaseDrawingTotal: drawingTargets.length,
+    nonReleaseDrawingPct,
+    nonReleaseDrawingReleased: nonDrawingReleased,
+    nonReleaseDrawingTotal: nonDrawingTargets.length,
     monthlyEfisiensi,
   };
 }
@@ -1871,8 +1916,30 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="text-[11px] text-slate-400">
                   {activePerson.targetRev0 === 0
                     ? 'Belum ada drawing dalam daftar'
-                    : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} drawing sudah release`}
+                    : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} total item sudah release`}
                 </div>
+                {activePerson.targetRev0 > 0 && (
+                  <div className="w-full pt-2 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5">
+                      <div className="text-slate-400 text-[10px]">Release Drawing</div>
+                      <div className="font-mono font-bold text-amber-400">
+                        {activePerson.releaseDrawingPct !== null ? `${Math.round(activePerson.releaseDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-[10px] text-slate-500 font-mono">
+                        {activePerson.releaseDrawingReleased}/{activePerson.releaseDrawingTotal} (Drawing)
+                      </div>
+                    </div>
+                    <div className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5">
+                      <div className="text-slate-400 text-[10px]">Non Release Drawing</div>
+                      <div className="font-mono font-bold text-purple-400">
+                        {activePerson.nonReleaseDrawingPct !== null ? `${Math.round(activePerson.nonReleaseDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-[10px] text-slate-500 font-mono">
+                        {activePerson.nonReleaseDrawingReleased}/{activePerson.nonReleaseDrawingTotal} (Non-Dwg)
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
                 <Donut value={activePerson.kpi} size={130} color={getCategory(activePerson.kpi).color} text={fmt(activePerson.kpi, 0)} />
@@ -1909,6 +1976,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                         <th className="py-2 px-3 text-right">Overtime</th>
                         <th className="py-2 px-3 text-right">Nilai Ts</th>
                         <th className="py-2 px-3 text-right">Hasil Efisiensi JO</th>
+                        <th className="py-2 px-3 text-right">Release Drawing</th>
+                        <th className="py-2 px-3 text-right">Non Release Drawing</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -1927,6 +1996,26 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           </td>
                           <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400">
                             {Math.round(row.finalScore * 10) / 10}%
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-amber-400">
+                            {row.releaseDrawingPct !== null ? (
+                              <span>
+                                {Math.round(row.releaseDrawingPct * 10) / 10}%{' '}
+                                <span className="text-[10px] font-normal text-slate-500">
+                                  ({row.releaseDrawingReleased}/{row.releaseDrawingTotal})
+                                </span>
+                              </span>
+                            ) : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-purple-400">
+                            {row.nonReleaseDrawingPct !== null ? (
+                              <span>
+                                {Math.round(row.nonReleaseDrawingPct * 10) / 10}%{' '}
+                                <span className="text-[10px] font-normal text-slate-500">
+                                  ({row.nonReleaseDrawingReleased}/{row.nonReleaseDrawingTotal})
+                                </span>
+                              </span>
+                            ) : '-'}
                           </td>
                         </tr>
                       ))}
