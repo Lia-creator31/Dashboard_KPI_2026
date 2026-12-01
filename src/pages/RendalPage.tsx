@@ -3110,25 +3110,27 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         const rows = cached && cached.length > 0 ? cached : await fetchDrawingRowsFor(effProj);
         releaseVal = findReleaseInRows(rows, combinedTaskName, revVal);
       }
+      const taskTypeVal = formData.type || 'Drawing';
       const insertPayload: any = {
         biro_id: validBiroId, biro_name: activeBiro, personil_name: formData.nama, project_code: formData.kodeProyek,
         project: formData.kodeProyek, task_name: combinedTaskName, start_date: formData.startDate, end_date: formData.endDate,
         pic: formData.nama, jo: resolvedJo, kode_jc: autoKode, status: accessMode === 'subkon' ? 'approved' : 'pending',
-        rev: revVal, release: releaseVal,
+        rev: revVal, release: releaseVal, type: taskTypeVal,
       };
       let insertedRow: any = null;
       const { data: resData, error } = await supabase.from('job_cards').insert(insertPayload).select().single();
       if (error) {
-        delete insertPayload.rev; delete insertPayload.release;
+        delete insertPayload.rev; delete insertPayload.release; delete insertPayload.type;
         const { data: retryData, error: retryError } = await supabase.from('job_cards').insert(insertPayload).select().single();
         if (retryError) { alert('Gagal simpan: ' + retryError.message); return; }
         insertedRow = retryData;
       } else { insertedRow = resData; }
       if (releaseVal) saveLocalRelease(insertedRow.id, releaseVal);
+      saveLocalType(insertedRow.id, taskTypeVal);
       const newTask: TaskItem = {
         id: insertedRow.id, biroName: activeBiro, project: formData.kodeProyek, taskName: combinedTaskName,
         startDate: formData.startDate, endDate: formData.endDate, pic: formData.nama, jo: resolvedJo,
-        kodeJc: autoKode, rev: revVal, release: releaseVal,
+        kodeJc: autoKode, rev: revVal, release: releaseVal, type: taskTypeVal, deskripsi: formData.deskripsi || '',
         status: accessMode === 'subkon' ? 'approved' : 'pending',
       };
       if (accessMode === 'subkon') {
@@ -3136,7 +3138,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       }
       setManualTasks({ ...manualTasks, [biroKey]: [...currentList, newTask] });
       setExpandedCards(prev => ({ ...prev, [formData.nama]: true }));
-      setFormData({ nama: '', kodeProyek: '', taskName: '', drawingNumber: '', drawingName: '', startDate: '', endDate: '', pic: '', jo: '', rev: '0', realJo: '', release: '' });
+      setFormData({ nama: '', kodeProyek: '', taskName: '', drawingNumber: '', drawingName: '', startDate: '', endDate: '', pic: '', jo: '', rev: '0', realJo: '', release: '', type: 'Drawing', deskripsi: '' });
       if (accessMode === 'subkon') {
         alert(`Tugas tersimpan! Work Order "${autoKode}" (Nomor JO: ${resolvedJo}) langsung terbit dan tersimpan di History.`);
       } else {
@@ -4599,11 +4601,23 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         placeholder="Ketik nama personel organik..." required />
                     </div>
 
-                    {/* 2. Kode Proyek */}
-                    <div className="md:col-span-2">
+                    {/* 2. Kode Proyek & Type Drawing */}
+                    <div>
                       <label className="block text-slate-400 mb-1">Kode Proyek <span className="text-rose-400">*</span></label>
                       <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
                         placeholder="Pilih atau ketik nama proyek..." required />
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">Type Drawing <span className="text-rose-400">*</span></label>
+                      <select
+                        value={formData.type || 'Drawing'}
+                        onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                      >
+                        {TASK_TYPE_OPTIONS.map(opt => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
                     </div>
 
                     {/* 3. Drawing Number */}
