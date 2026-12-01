@@ -86,20 +86,20 @@ export interface DrawingSheetConfig {
 // - Drawing Control R41-PCC.xlsx
 // - Drawing Control R41-FPB.xlsx
 export const GOOGLE_DRIVE_SHEETS: DrawingSheetConfig[] = [
-  { id: '19qiMBb1b7qmeRXkFNTbh-eKtVEKDUTgshloa116HQ48', projectKey: 'W000308', title: 'Drawing Control LPD UAE USED (W000308)', aliases: ['LPD UAE'] },
-  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000304', title: 'Drawing Control FRIGATE 140 M (W000304-305)', aliases: ['W000304-305'] },
-  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000305', title: 'Drawing Control FRIGATE 140 M (W000304-305)', aliases: ['W000304-305'] },
-  { id: '1CBL96MejQnswfg_sLIkwkK9K594S9hDWoSGDBIeIBNo', projectKey: 'M000313', title: 'Drawing Control GEOMARIN V (M000313)', aliases: ['GEOMARIN V', 'GEOMARIN'] },
-  { id: '16rrjyU60BmzRIYFL3I1WRLkw_AfJPUwi8vZiJx2LYCg', projectKey: 'W000314', title: 'Drawing Control KSR 20 M ALU (W000314)', aliases: ['KSR 20 M ALU', 'KSR 20 M'] },
-  { id: '1l0ZoTCctHrmkruIkC4Gk1NtoqsugMVGABrsf3yb6PHo', projectKey: 'KSOT', title: 'Drawing Control KSOT (A26AOP01)', aliases: ['A26AOP01', 'A26A0P01'] },
-  { id: '1uv2D4ECJ0z-NWP8byzXTkkM17MKD6f0r-RCtKjpG5Hs', projectKey: 'M000312', title: 'Drawing Control PENGAWASAN & PELAYANAN PULAU (M000312)' },
-  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000306', title: 'Drawing Control LD PN 124 M. (W000306-307)', aliases: ['W000306-307'] },
-  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000307', title: 'Drawing Control LD PN 124 M. (W000306-307)', aliases: ['W000306-307'] },
-  { id: '1eTO-dvVd3psdP4mFQc2ZQW_Z-lyooCb2TVjR4mYTbDw', projectKey: 'W000311', title: 'Drawing Control KSSR 18 M (W000311)', aliases: ['KSSR 18 M'] },
-  { id: '1jGNHh9HhSrPlEv7JZvtW8ToMU2ADrT0yE87tk9E53zY', projectKey: 'LCU', title: 'Drawing Control LCU LD PN 124 M (JW1 - JW2)', aliases: ['JW1', 'JW2', 'JW1 - JW2', 'LCU LD PN 124 M'] },
-  { id: '1XsrklFhcUkjgfEjuT4jDRWx6Uufsj8Jt', projectKey: 'FFBNW', title: 'Drawing Control FFBNW FRIGATE 140 M (WFFBNW)', aliases: ['WFFBNW', 'WFFBNW1', 'WFFBNW2'] },
-  { id: '', projectKey: 'R41-PCC', title: 'Drawing Control R41-PCC.xlsx', aliases: ['R41PCC', 'PCC'] },
-  { id: '', projectKey: 'R41-FPB', title: 'Drawing Control R41-FPB.xlsx', aliases: ['R41FPB', 'FPB'] },
+  { id: '19qiMBb1b7qmeRXkFNTbh-eKtVEKDUTgshloa116HQ48', projectKey: 'W000308', title: 'LPD UAE USED (W000308)', aliases: ['LPD UAE'] },
+  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000304', title: 'FRIGATE 140 M (W000304-305)', aliases: ['W000304-305'] },
+  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000305', title: 'FRIGATE 140 M (W000304-305)', aliases: ['W000304-305'] },
+  { id: '1CBL96MejQnswfg_sLIkwkK9K594S9hDWoSGDBIeIBNo', projectKey: 'M000313', title: 'GEOMARIN V (M000313)', aliases: ['GEOMARIN V', 'GEOMARIN'] },
+  { id: '16rrjyU60BmzRIYFL3I1WRLkw_AfJPUwi8vZiJx2LYCg', projectKey: 'W000314', title: 'KSR 20 M ALU (W000314)', aliases: ['KSR 20 M ALU', 'KSR 20 M'] },
+  { id: '1l0ZoTCctHrmkruIkC4Gk1NtoqsugMVGABrsf3yb6PHo', projectKey: 'KSOT', title: 'KSOT (A26AOP01)', aliases: ['A26AOP01', 'A26A0P01'] },
+  { id: '1uv2D4ECJ0z-NWP8byzXTkkM17MKD6f0r-RCtKjpG5Hs', projectKey: 'M000312', title: 'PENGAWASAN & PELAYANAN PULAU (M000312)' },
+  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000306', title: 'LD PN 124 M. (W000306-307)', aliases: ['W000306-307'] },
+  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000307', title: 'LD PN 124 M. (W000306-307)', aliases: ['W000306-307'] },
+  { id: '1eTO-dvVd3psdP4mFQc2ZQW_Z-lyooCb2TVjR4mYTbDw', projectKey: 'W000311', title: 'KSSR 18 M (W000311)', aliases: ['KSSR 18 M'] },
+  { id: '1jGNHh9HhSrPlEv7JZvtW8ToMU2ADrT0yE87tk9E53zY', projectKey: 'LCU', title: 'LCU LD PN 124 M (JW1 - JW2)', aliases: ['JW1', 'JW2', 'JW1 - JW2', 'LCU LD PN 124 M'] },
+  { id: '1XsrklFhcUkjgfEjuT4jDRWx6Uufsj8Jt', projectKey: 'FFBNW', title: 'FFBNW FRIGATE 140 M (WFFBNW)', aliases: ['WFFBNW', 'WFFBNW1', 'WFFBNW2'] },
+  { id: '', projectKey: 'R41-PCC', title: 'R41-PCC', aliases: ['R41PCC', 'PCC'] },
+  { id: '', projectKey: 'R41-FPB', title: 'R41-FPB', aliases: ['R41FPB', 'FPB'] },
 ];
 
 // Ekstrak seluruh kode proyek & kode di dalam tanda kurung (...) dari judul file di Drive
@@ -212,7 +212,13 @@ export function resolveDrawingProject(project: string, desc: string): string {
 // 9. Drawing Control LCU LD PN 124 M (JW1 - JW2)            -> JW1 - JW2
 // 10. Drawing Control FFBNW FRIGATE 140 M (WFFBNW)          -> WFFBNW
 // (File R41-PCC.xlsx & R41-FPB.xlsx tidak memiliki tanda kurung kode proyek)
-// Pilihan Proyek di Form: menampilkan nama lengkap setiap file spreadsheet Drawing Control di Google Drive
+const stripDrawingControlPrefix = (title: string): string =>
+  (title || '')
+    .replace(/^drawing\s+control\s+/i, '')
+    .replace(/\.xlsx?$/i, '')
+    .trim();
+
+// Pilihan Proyek di Form: menampilkan nama file spreadsheet tanpa awalan "Drawing Control"
 export function getFormDriveProjectOptions(): string[] {
   const out: string[] = [];
   const add = (v: string) => {
@@ -221,7 +227,7 @@ export function getFormDriveProjectOptions(): string[] {
   };
   GOOGLE_DRIVE_SHEETS.forEach(s => {
     if (s.title) {
-      add(s.title);
+      add(stripDrawingControlPrefix(s.title));
     }
   });
   return out;
@@ -240,12 +246,14 @@ export function isCorpProject(project: string): boolean {
 
 const cleanAlnum = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '').trim();
 
-// Cari konfigurasi sheet Google Drive berdasarkan judul file penuh, projectKey, atau alias (mis. A26AOP01, JW1, JW2, WFFBNW)
+// Cari konfigurasi sheet Google Drive berdasarkan judul file (dengan/tanpa "Drawing Control"), projectKey, atau alias
 export function findMatchingDriveSheet(projectCode: string): DrawingSheetConfig | undefined {
   const cp = cleanAlnum(projectCode);
   if (!cp) return undefined;
-  // 1. Prioritaskan kecocokan persis dengan judul penuh file spreadsheet
-  const exactTitle = GOOGLE_DRIVE_SHEETS.find(s => s.id && cleanAlnum(s.title) === cp);
+  // 1. Prioritaskan kecocokan persis dengan judul file spreadsheet (penuh maupun tanpa awalan "Drawing Control")
+  const exactTitle = GOOGLE_DRIVE_SHEETS.find(
+    s => s.id && (cleanAlnum(s.title) === cp || cleanAlnum(stripDrawingControlPrefix(s.title)) === cp)
+  );
   if (exactTitle) return exactTitle;
   // 2. Cocokkan berdasarkan projectKey atau alias
   return GOOGLE_DRIVE_SHEETS.find(s => {
