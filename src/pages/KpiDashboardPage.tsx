@@ -6,7 +6,7 @@ import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
 import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate } from '../lib/projectCandidates';
-import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X } from 'lucide-react';
+import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check } from 'lucide-react';
 import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
 interface KpiDashboardPageProps {
@@ -46,6 +46,7 @@ interface JobCardRow {
   release: string;
   realJo: number;
   typeDrawing?: string;
+  score?: number | null;     // nilai score (0-130) untuk type selain Drawing, diisi oleh masing-masing Kabiro
   fromRealisasi?: boolean;   // true = diambil dari file Realisasi JO (tidak ada di job_cards)
   noJobcardDesc?: boolean;   // true = baris tanpa kode jobcard, deskripsi dari WO/Description
 }
@@ -170,6 +171,15 @@ function saveLocalRelease(id: string, val: string) {
     const map = JSON.parse(localStorage.getItem('task_release_map') || '{}');
     map[id] = val;
     localStorage.setItem('task_release_map', JSON.stringify(map));
+  } catch {}
+}
+
+function saveLocalScore(id: string, val: number | null) {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_non_drawing_score_map') || '{}');
+    if (val === null) delete map[id];
+    else map[id] = val;
+    localStorage.setItem('task_non_drawing_score_map', JSON.stringify(map));
   } catch {}
 }
 
@@ -622,7 +632,13 @@ function scorePerson(
     const dwgCards = mCards.filter(isDrawingType);
     const nonDwgCards = mCards.filter(c => !isDrawingType(c));
     const dwgRel = dwgCards.filter(c => c.release !== '').length;
-    const nonDwgRel = nonDwgCards.filter(c => c.release !== '').length;
+    const nonDwgScored = nonDwgCards.filter(c => typeof c.score === 'number' && !isNaN(c.score));
+    const nonDwgRel = nonDwgScored.length > 0
+      ? nonDwgScored.length
+      : nonDwgCards.filter(c => c.release !== '').length;
+    const nonDwgPct = nonDwgScored.length > 0
+      ? nonDwgScored.reduce((s, c) => s + (c.score as number), 0) / nonDwgScored.length
+      : (nonDwgCards.length > 0 ? (nonDwgRel / nonDwgCards.length) * 100 : null);
 
     monthlyEfisiensi.push({
       month,
@@ -635,7 +651,7 @@ function scorePerson(
       releaseDrawingPct: dwgCards.length > 0 ? (dwgRel / dwgCards.length) * 100 : null,
       releaseDrawingReleased: dwgRel,
       releaseDrawingTotal: dwgCards.length,
-      nonReleaseDrawingPct: nonDwgCards.length > 0 ? (nonDwgRel / nonDwgCards.length) * 100 : null,
+      nonReleaseDrawingPct: nonDwgPct,
       nonReleaseDrawingReleased: nonDwgRel,
       nonReleaseDrawingTotal: nonDwgCards.length,
     });
@@ -649,16 +665,21 @@ function scorePerson(
     : null;
 
   // B = Release Drawing dibagi 2 berdasarkan Type Drawing:
-  // - Type "Drawing"       -> Penilaian Release Drawing
-  // - Selain "Drawing"     -> Penilaian Non Release Drawing
+  // - Type "Drawing"       -> Penilaian Release Drawing (berdasarkan tanggal release)
+  // - Selain "Drawing"     -> Penilaian Non Release Drawing (berdasarkan Score dari Kabiro)
   const targets = valid.filter(c => !(c as any).noJobcardDesc);
-  const onTime = targets.filter(c => c.release !== '');   // = seluruh item yang sudah release
+  const onTime = targets.filter(c => isDrawingType(c) ? c.release !== '' : (typeof c.score === 'number' || c.release !== ''));
   const drawingTargets = targets.filter(isDrawingType);
   const drawingReleased = drawingTargets.filter(c => c.release !== '').length;
   const nonDrawingTargets = targets.filter(c => !isDrawingType(c));
-  const nonDrawingReleased = nonDrawingTargets.filter(c => c.release !== '').length;
+  const nonDrawingScored = nonDrawingTargets.filter(c => typeof c.score === 'number' && !isNaN(c.score));
+  const nonDrawingReleased = nonDrawingScored.length > 0
+    ? nonDrawingScored.length
+    : nonDrawingTargets.filter(c => c.release !== '').length;
   const releaseDrawingPct = drawingTargets.length ? (drawingReleased / drawingTargets.length) * 100 : null;
-  const nonReleaseDrawingPct = nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null;
+  const nonReleaseDrawingPct = nonDrawingScored.length > 0
+    ? nonDrawingScored.reduce((s, c) => s + (c.score as number), 0) / nonDrawingScored.length
+    : (nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null);
   const b = targets.length ? (onTime.length / targets.length) * 100 : null;
 
   let kpi: number | null = null;
@@ -981,6 +1002,63 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     expectedTs?: number;
     totalTs?: number;
   } | null>(null);
+  const [editingScoreId, setEditingScoreId] = useState<string | null>(null);
+  const [editingScoreVal, setEditingScoreVal] = useState<string>('');
+  const [isSavingScore, setIsSavingScore] = useState(false);
+
+  // Deteksi biro milik Kabiro yang sedang login agar hanya bisa mengedit Score di bironya sendiri
+  const myKabiroBiro = useMemo(() => {
+    if (user.role !== 'kabiro') return null;
+    const cleanUserNama = cleanText(user.nama || '');
+    const found = members.find(m => {
+      const mNama = cleanText(m.nama || '');
+      return mNama && cleanUserNama && (mNama === cleanUserNama || mNama.includes(cleanUserNama) || cleanUserNama.includes(mNama));
+    });
+    if (found?.biro) return found.biro;
+    if (String(user.nip || '').trim() === '105204676' || cleanUserNama.includes('diannuur')) {
+      return 'Biro Dukungan Logistik Terpadu';
+    }
+    return null;
+  }, [user, members]);
+
+  const canEditScoreForCard = useCallback((cardBiro: string) => {
+    if (user.role !== 'kabiro') return false;
+    if (!myKabiroBiro) return true;
+    return isBiroMatch(cardBiro, myKabiroBiro);
+  }, [user.role, myKabiroBiro]);
+
+  const handleSaveNonDrawingScore = async (card: JobCardRow) => {
+    const trimmed = editingScoreVal.trim();
+    const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
+    if (numVal !== null && (isNaN(numVal) || numVal < 0 || numVal > 130)) {
+      alert('Masukkan angka Score antara 0 sampai 130.');
+      return;
+    }
+    setIsSavingScore(true);
+    try {
+      saveLocalScore(card.id, numVal);
+      if (!card.fromRealisasi) {
+        const { error } = await supabase
+          .from('job_cards')
+          .update({ score: numVal })
+          .eq('id', card.id);
+        if (error) {
+          // Fallback jika kolom 'score' belum ada di tabel job_cards: simpan pada kolom release dengan prefix SCORE:
+          await supabase
+            .from('job_cards')
+            .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+            .eq('id', card.id);
+        }
+      }
+      setCards(prev => prev.map(c => c.id === card.id ? { ...c, score: numVal } : c));
+      setEditingScoreId(null);
+      setEditingScoreVal('');
+    } catch (err: any) {
+      alert('Gagal menyimpan Score: ' + (err?.message || err));
+    } finally {
+      setIsSavingScore(false);
+    }
+  };
 
   useEffect(() => {
     loadTimesheetFromDatabase().then(data => {
@@ -1094,14 +1172,25 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       const revLocal = getLocalMap('task_rev_map');
       const releaseLocal = getLocalMap('task_release_map');
       const typeLocal = getLocalMap('task_type_map');
+      const scoreLocal = getLocalMap('task_non_drawing_score_map');
 
       const rows: JobCardRow[] = (jcAllData || []).map((row: any) => {
         const kodeJc = String(row.kode_jc || '').trim();
         const key = cleanText(kodeJc);
         const rawRev = row.rev !== undefined && row.rev !== null && String(row.rev).trim() !== ''
           ? String(row.rev) : String(revLocal[row.id] ?? '0');
-        const rawRelease = row.release !== undefined && row.release !== null && String(row.release).trim() !== ''
-          ? row.release : releaseLocal[row.id];
+        const rawReleaseStr = String(row.release ?? '').trim();
+        const scoreMatch = rawReleaseStr.match(/^SCORE:\s*([\d.]+)$/i);
+        const rawRelease = scoreMatch
+          ? ''
+          : (rawReleaseStr !== '' ? row.release : releaseLocal[row.id]);
+        const dbScore = row.score !== undefined && row.score !== null && String(row.score).trim() !== ''
+          ? Number(row.score)
+          : (scoreMatch ? Number(scoreMatch[1]) : null);
+        const localSc = scoreLocal[row.id];
+        const parsedScore = dbScore !== null && !isNaN(dbScore)
+          ? dbScore
+          : (localSc !== undefined && localSc !== null && String(localSc).trim() !== '' && !isNaN(Number(localSc)) ? Number(localSc) : null);
         const rawPic = String(row.pic || row.personil_name || '').trim();
         const member = resolveMember(rawPic);
         const pic = member ? member.nama : rawPic;
@@ -1121,6 +1210,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           release: normalizeDate(rawRelease),
           realJo: key ? realHoursFor(pic, key) + (tsMap.get(key) || 0) : 0,
           typeDrawing: row.type || typeLocal[row.id] || 'Drawing',
+          score: parsedScore,
         };
       }).filter((r: JobCardRow) => {
         if (r.pic === '') return false;
@@ -2271,7 +2361,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       <th className="py-2 px-2.5 text-right">Real JO</th>
                       <th className="py-2 px-2.5">Plan Start</th>
                       <th className="py-2 px-2.5">Plan Finish</th>
-                      <th className="py-2 px-2.5">Release</th>
+                      <th className="py-2 px-2.5">Release / Score</th>
                       <th className="py-2 px-2.5">Status</th>
                     </tr>
                   </thead>
@@ -2282,6 +2372,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     {activePerson.cards.map(c => {
                       const st = cardStatus(c);
                       const isDescOnly = !!(c as any).noJobcardDesc;
+                      const isNonDrawing = (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing';
+                      const canEditScore = isNonDrawing && canEditScoreForCard(c.biro);
+                      const isEditingThisScore = editingScoreId === c.id;
                       return (
                         <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
                           <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
@@ -2306,8 +2399,22 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
                           <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
                           <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                          <td className="py-2 px-2.5 font-mono text-cyan-300">{formatDisplayDate(c.release)}</td>
-                          <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
+                          <td className="py-2 px-2.5 font-mono">
+                            {isNonDrawing ? (
+                              typeof c.score === 'number' && !isNaN(c.score) ? (
+                                <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                  Score: {Math.round(c.score * 10) / 10}%
+                                </span>
+                              ) : (
+                                <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
+                              )
+                            ) : (
+                              <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
+                            )}
+                          </td>
+                          <td className={`py-2 px-2.5 font-semibold ${isNonDrawing && typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
+                            {isNonDrawing && typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
+                          </td>
                         </tr>
                       );
                     })}
