@@ -511,15 +511,17 @@ async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
  * - Release <= Plan Finish - 1 hari (diffDays <= -1): 130%
  * - Release == Plan Finish          (diffDays === 0): 100%
  * - Release terlambat 1 s/d 7 hari  (1 <= diffDays <= 7): 80%
- * - Release terlambat > 7 hari      (diffDays > 7): 69%
+ * - Release terlambat > 7 hari / belum release: 69%
  */
 function calcPlanVsReleaseScore(planFinish: string, releaseDate: string): number | null {
   const pf = normalizeDate(planFinish);
+  if (!pf) return null;
   const rd = normalizeDate(releaseDate);
-  if (!pf || !rd) return null;
+  // Jika release date belum update / belum release, tetap diberi nilai 69%
+  if (!rd) return 69;
   const [py, pm, pd] = pf.split('-').map(Number);
   const [ry, rm, rdNum] = rd.split('-').map(Number);
-  if (!py || !pm || !pd || !ry || !rm || !rdNum) return null;
+  if (!py || !pm || !pd || !ry || !rm || !rdNum) return 69;
   const pfMs = Date.UTC(py, pm - 1, pd);
   const rdMs = Date.UTC(ry, rm - 1, rdNum);
   const diffDays = Math.round((rdMs - pfMs) / 86400000);
@@ -1894,7 +1896,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">≤ -1 hr: 130%</span>
                     <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-semibold">Tepat: 100%</span>
                     <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">+1–7 hr: 80%</span>
-                    <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-semibold">&gt; 7 hr: 69%</span>
+                    <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-semibold">&gt; 7 hr / belum release: 69%</span>
                   </div>
                 </div>
                 <div className="overflow-x-auto">
