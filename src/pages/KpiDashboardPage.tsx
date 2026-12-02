@@ -6,8 +6,8 @@ import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
 import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate } from '../lib/projectCandidates';
-import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X } from 'lucide-react';
-import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase } from '../lib/timesheetAccomplishment';
+import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check } from 'lucide-react';
+import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
 interface KpiDashboardPageProps {
   user: UserSession;
@@ -45,6 +45,8 @@ interface JobCardRow {
   rev: string;
   release: string;
   realJo: number;
+  typeDrawing?: string;
+  score?: number | null;     // nilai score (0-130) untuk type selain Drawing, diisi oleh masing-masing Kabiro
   fromRealisasi?: boolean;   // true = diambil dari file Realisasi JO (tidak ada di job_cards)
   noJobcardDesc?: boolean;   // true = baris tanpa kode jobcard, deskripsi dari WO/Description
 }
@@ -54,6 +56,22 @@ interface MemberRow {
   nama: string;
   biro: string;
   dept: string;
+}
+
+interface MonthlyEfisiensiDetail {
+  month: string;
+  planReleaseScore: number;   // Nilai klasifikasi Plan Finish vs Release (%)
+  regAcc: number | null;      // % timesheet tidak overtime
+  otAcc: number | null;       // % timesheet overtime
+  tsScore: number | null;     // Ts (%) = ((Tidak OT + OT) / 2)
+  finalScore: number;         // Nilai Pertama% x Ts%
+  cardCount: number;
+  releaseDrawingPct: number | null;
+  releaseDrawingReleased: number;
+  releaseDrawingTotal: number;
+  nonReleaseDrawingPct: number | null;
+  nonReleaseDrawingReleased: number;
+  nonReleaseDrawingTotal: number;
 }
 
 interface PersonScore {
@@ -66,6 +84,13 @@ interface PersonScore {
   targetRev0: number;
   onTimeRev0: number;
   pendingCount: number;
+  releaseDrawingPct: number | null;
+  releaseDrawingReleased: number;
+  releaseDrawingTotal: number;
+  nonReleaseDrawingPct: number | null;
+  nonReleaseDrawingReleased: number;
+  nonReleaseDrawingTotal: number;
+  monthlyEfisiensi: MonthlyEfisiensiDetail[];
 }
 
 interface BiroScore {
@@ -493,23 +518,159 @@ async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
 }
 
 /* ====================== Perhitungan skor ====================== */
-function scorePerson(name: string, biro: string, cards: JobCardRow[]): PersonScore {
+/**
+ * Klasifikasi nilai ketepatan Plan Finish vs Release Date:
+ * diffDays = Release Date - Plan Finish (dalam hari)
+ * - Release <= Plan Finish - 1 hari (diffDays <= -1): 130%
+ * - Release == Plan Finish          (diffDays === 0): 100%
+ * - Release terlambat 1 s/d 7 hari  (1 <= diffDays <= 7): 80%
+ * - Release terlambat > 7 hari / belum release: 69%
+ */
+function calcPlanVsReleaseScore(planFinish: string, releaseDate: string): number | null {
+  const pf = normalizeDate(planFinish);
+  if (!pf) return null;
+  const rd = normalizeDate(releaseDate);
+  // Jika release date belum update / belum release, tetap diberi nilai 69%
+  if (!rd) return 69;
+  const [py, pm, pd] = pf.split('-').map(Number);
+  const [ry, rm, rdNum] = rd.split('-').map(Number);
+  if (!py || !pm || !pd || !ry || !rm || !rdNum) return 69;
+  const pfMs = Date.UTC(py, pm - 1, pd);
+  const rdMs = Date.UTC(ry, rm - 1, rdNum);
+  const diffDays = Math.round((rdMs - pfMs) / 86400000);
+  if (diffDays <= -1) return 130;
+  if (diffDays === 0) return 100;
+  if (diffDays >= 1 && diffDays <= 7) return 80;
+  return 69;
+}
+
+function isoDateToMonthName(iso: string): string | null {
+  const norm = normalizeDate(iso);
+  if (!norm) return null;
+  const m = Number(norm.slice(5, 7));
+  if (!m || m < 1 || m > 12) return null;
+  return MONTH_ORDER[m - 1] || null;
+}
+
+function scorePerson(
+  name: string,
+  biro: string,
+  cards: JobCardRow[],
+  timesheetAllData: Record<string, MonthTimesheetData> = {}
+): PersonScore {
   const valid = cards.filter(c => !REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '');
 
-  // A = Planned JO / Actual JO x 100%
-  const aCards = valid.filter(c =>
-    c.plannedJo > 0 && c.realJo > 0 &&
-    (!A_ONLY_FROM_RELEASED || c.release !== '') &&
-    (!A_ONLY_REV0 || Number(c.rev) === 0)
-  );
-  const sumPlan = aCards.reduce((s, c) => s + c.plannedJo, 0);
-  const sumReal = aCards.reduce((s, c) => s + c.realJo, 0);
-  const a = aCards.length ? Math.min((sumPlan / sumReal) * 100, CAP_EFFICIENCY) : null;
+  // Peta nilai Ts bulanan per personil:
+  // Ts = ((% Timesheet Tidak Overtime + % Timesheet Overtime) / 2) x 100%
+  const personTsMonths = getPersonMonthlyTimesheet(name, timesheetAllData);
+  const tsByMonth = new Map<string, { regAcc: number | null; otAcc: number | null; ts: number | null }>();
+  personTsMonths.forEach(pm => {
+    const regAcc = pm.regular ? pm.regular.accomplishment : null;
+    const otAcc = pm.overtime ? pm.overtime.accomplishment : null;
+    let ts: number | null = null;
+    if (regAcc !== null && otAcc !== null) {
+      ts = ((regAcc / 100 + otAcc / 100) / 2) * 100;
+    } else if (regAcc !== null) {
+      ts = regAcc;
+    } else if (otAcc !== null) {
+      ts = otAcc;
+    }
+    tsByMonth.set(pm.month, { regAcc, otAcc, ts });
+  });
 
-  // B = jumlah drawing yang sudah ada tanggal release / total list drawing x 100% (semua revisi)
-  // Hanya mengecualikan baris deskripsi kegiatan yang benar-benar tanpa kode Jobcard (noJobcardDesc)
+  const isDrawingType = (c: JobCardRow) =>
+    (c.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing';
+
+  // A = Efisiensi JO bulanan:
+  // 1) Klasifikasi Plan Finish vs Release Date (130% / 100% / 80% / 69%) dirata-rata per bulan
+  // 2) Ts bulanan = ((% Tidak Overtime + % Overtime) / 2) x 100%
+  // 3) Hasil bulanan = Nilai Pertama% x Ts%
+  const byMonth = new Map<string, number[]>();
+  const byMonthCards = new Map<string, JobCardRow[]>();
+  valid.forEach(c => {
+    if ((c as any).noJobcardDesc) return;
+    if (A_ONLY_REV0 && Number(c.rev) !== 0) return;
+    const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(c.release);
+    if (mName) {
+      if (!byMonthCards.has(mName)) byMonthCards.set(mName, []);
+      byMonthCards.get(mName)!.push(c);
+    }
+    const score = calcPlanVsReleaseScore(c.endDate, c.release);
+    if (score === null || !mName) return;
+    if (!byMonth.has(mName)) byMonth.set(mName, []);
+    byMonth.get(mName)!.push(score);
+  });
+
+  const monthlyEfisiensi: MonthlyEfisiensiDetail[] = [];
+  const orderedMonths = Array.from(byMonth.keys()).sort((m1, m2) => {
+    const i1 = MONTH_ORDER.indexOf(m1);
+    const i2 = MONTH_ORDER.indexOf(m2);
+    if (i1 !== -1 && i2 !== -1) return i1 - i2;
+    return m1.localeCompare(m2);
+  });
+
+  orderedMonths.forEach(month => {
+    const scores = byMonth.get(month) || [];
+    if (scores.length === 0) return;
+    const planReleaseScore = scores.reduce((s, v) => s + v, 0) / scores.length;
+    const tsInfo = tsByMonth.get(month);
+    const tsScore = tsInfo?.ts ?? null;
+    const finalScore = tsScore !== null
+      ? (planReleaseScore / 100) * (tsScore / 100) * 100
+      : planReleaseScore;
+
+    const mCards = byMonthCards.get(month) || [];
+    const dwgCards = mCards.filter(isDrawingType);
+    const nonDwgCards = mCards.filter(c => !isDrawingType(c));
+    const dwgRel = dwgCards.filter(c => c.release !== '').length;
+    const nonDwgScored = nonDwgCards.filter(c => typeof c.score === 'number' && !isNaN(c.score));
+    const nonDwgRel = nonDwgScored.length > 0
+      ? nonDwgScored.length
+      : nonDwgCards.filter(c => c.release !== '').length;
+    const nonDwgPct = nonDwgScored.length > 0
+      ? nonDwgScored.reduce((s, c) => s + (c.score as number), 0) / nonDwgScored.length
+      : (nonDwgCards.length > 0 ? (nonDwgRel / nonDwgCards.length) * 100 : null);
+
+    monthlyEfisiensi.push({
+      month,
+      planReleaseScore,
+      regAcc: tsInfo?.regAcc ?? null,
+      otAcc: tsInfo?.otAcc ?? null,
+      tsScore,
+      finalScore,
+      cardCount: scores.length,
+      releaseDrawingPct: dwgCards.length > 0 ? (dwgRel / dwgCards.length) * 100 : null,
+      releaseDrawingReleased: dwgRel,
+      releaseDrawingTotal: dwgCards.length,
+      nonReleaseDrawingPct: nonDwgPct,
+      nonReleaseDrawingReleased: nonDwgRel,
+      nonReleaseDrawingTotal: nonDwgCards.length,
+    });
+  });
+
+  const a = monthlyEfisiensi.length
+    ? Math.min(
+        monthlyEfisiensi.reduce((s, d) => s + d.finalScore, 0) / monthlyEfisiensi.length,
+        CAP_EFFICIENCY
+      )
+    : null;
+
+  // B = Release Drawing dibagi 2 berdasarkan Type Drawing:
+  // - Type "Drawing"       -> Penilaian Release Drawing (berdasarkan tanggal release)
+  // - Selain "Drawing"     -> Penilaian Non Release Drawing (berdasarkan Score dari Kabiro)
   const targets = valid.filter(c => !(c as any).noJobcardDesc);
-  const onTime = targets.filter(c => c.release !== '');   // = drawing yang sudah release
+  const onTime = targets.filter(c => isDrawingType(c) ? c.release !== '' : (typeof c.score === 'number' || c.release !== ''));
+  const drawingTargets = targets.filter(isDrawingType);
+  const drawingReleased = drawingTargets.filter(c => c.release !== '').length;
+  const nonDrawingTargets = targets.filter(c => !isDrawingType(c));
+  const nonDrawingScored = nonDrawingTargets.filter(c => typeof c.score === 'number' && !isNaN(c.score));
+  const nonDrawingReleased = nonDrawingScored.length > 0
+    ? nonDrawingScored.length
+    : nonDrawingTargets.filter(c => c.release !== '').length;
+  const releaseDrawingPct = drawingTargets.length ? (drawingReleased / drawingTargets.length) * 100 : null;
+  const nonReleaseDrawingPct = nonDrawingScored.length > 0
+    ? nonDrawingScored.reduce((s, c) => s + (c.score as number), 0) / nonDrawingScored.length
+    : (nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null);
   const b = targets.length ? (onTime.length / targets.length) * 100 : null;
 
   let kpi: number | null = null;
@@ -522,11 +683,24 @@ function scorePerson(name: string, biro: string, cards: JobCardRow[]): PersonSco
     targetRev0: targets.length,
     onTimeRev0: onTime.length,
     pendingCount: cards.length - valid.length,
+    releaseDrawingPct,
+    releaseDrawingReleased: drawingReleased,
+    releaseDrawingTotal: drawingTargets.length,
+    nonReleaseDrawingPct,
+    nonReleaseDrawingReleased: nonDrawingReleased,
+    nonReleaseDrawingTotal: nonDrawingTargets.length,
+    monthlyEfisiensi,
   };
 }
 
 // memberNames = anggota biro dari master IM4 yang belum punya job card; tetap ditampilkan (skor "Belum lengkap")
-function buildBiroScore(id: string, name: string, cards: JobCardRow[], memberNames: string[] = []): BiroScore {
+function buildBiroScore(
+  id: string,
+  name: string,
+  cards: JobCardRow[],
+  memberNames: string[] = [],
+  timesheetAllData: Record<string, MonthTimesheetData> = {}
+): BiroScore {
   const byPerson = new Map<string, JobCardRow[]>();
   cards.forEach(c => {
     const pk = cleanText(c.pic);
@@ -534,12 +708,12 @@ function buildBiroScore(id: string, name: string, cards: JobCardRow[], memberNam
     byPerson.get(pk)!.push(c);
   });
   const persons: PersonScore[] = [];
-  byPerson.forEach(list => persons.push(scorePerson(list[0].pic, name, list)));
+  byPerson.forEach(list => persons.push(scorePerson(list[0].pic, name, list, timesheetAllData)));
 
   const seen = new Set(byPerson.keys());
   memberNames.forEach(n => {
     const k = cleanText(n);
-    if (!seen.has(k)) { seen.add(k); persons.push(scorePerson(n, name, [])); }
+    if (!seen.has(k)) { seen.add(k); persons.push(scorePerson(n, name, [], timesheetAllData)); }
   });
 
   persons.sort((x, y) => (y.kpi ?? -1) - (x.kpi ?? -1) || x.name.localeCompare(y.name));
@@ -566,7 +740,10 @@ function buildDeptScore(id: string, name: string, biros: BiroScore[]): DeptScore
 
 /* KPI per proyek untuk sekumpulan jobcard (biro / departemen / divisi).
    Tiap orang dihitung KPI-nya di proyek itu, lalu dirata-rata. */
-function buildProjectScores(cards: JobCardRow[]): ProjectScore[] {
+function buildProjectScores(
+  cards: JobCardRow[],
+  timesheetAllData: Record<string, MonthTimesheetData> = {}
+): ProjectScore[] {
   const byProj = new Map<string, Map<string, JobCardRow[]>>();
   cards.forEach(c => {
     const proj = c.project || '(tanpa proyek)';
@@ -579,7 +756,7 @@ function buildProjectScores(cards: JobCardRow[]): ProjectScore[] {
   const out: ProjectScore[] = [];
   byProj.forEach((pm, project) => {
     const persons: PersonScore[] = [];
-    pm.forEach(list => persons.push(scorePerson(list[0].pic, list[0].biro, list)));
+    pm.forEach(list => persons.push(scorePerson(list[0].pic, list[0].biro, list, timesheetAllData)));
     persons.sort((x, y) => (y.kpi ?? -1) - (x.kpi ?? -1) || x.name.localeCompare(y.name));
     let total = 0, released = 0;
     persons.forEach(pr => {
@@ -609,13 +786,13 @@ function Donut({ value, size = 120, color, text, stroke = 10 }: {
   const label = text ?? (value === null ? '—' : String(Math.round(value)));
   return (
     <svg width={size} height={size} viewBox="0 0 120 120" role="img" aria-label={label}>
-      <circle cx="60" cy="60" r={r} fill="none" stroke="#24324f" strokeWidth={stroke} />
+      <circle cx="60" cy="60" r={r} fill="none" stroke="#e2e8f0" strokeWidth={stroke} />
       {dash > 0 && (
         <circle cx="60" cy="60" r={r} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round"
           strokeDasharray={`${dash} ${c}`} transform="rotate(-90 60 60)" />
       )}
-      <text x="60" y="60" textAnchor="middle" dominantBaseline="central" fontSize={size >= 150 ? 34 : size >= 100 ? 26 : 20}
-        fontWeight={800} fill="#e6edf7">{label}</text>
+      <text x="60" y="60" textAnchor="middle" dominantBaseline="central" fontSize={size >= 150 ? 36 : size >= 100 ? 28 : 22}
+        fontWeight={900} fill="#0f172a">{label}</text>
     </svg>
   );
 }
@@ -623,7 +800,7 @@ function Donut({ value, size = 120, color, text, stroke = 10 }: {
 function Pill({ score }: { score: number | null }) {
   const cat = getCategory(score);
   return (
-    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full text-slate-950 whitespace-nowrap" style={{ background: cat.color }}>
+    <span className="text-xs font-bold px-3 py-0.5 rounded-full text-slate-950 whitespace-nowrap" style={{ background: cat.color }}>
       {cat.label}
     </span>
   );
@@ -671,9 +848,9 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
         <div className="overflow-x-auto pb-1">
           <div className="flex gap-2" style={{ minWidth: rows.length * 64 + 36 }}>
             {/* Sumbu Y */}
-            <div className="relative shrink-0 w-7" style={{ height: H }}>
+            <div className="relative shrink-0 w-8" style={{ height: H }}>
               {[100, 75, 50, 25, 0].map(t => (
-                <span key={t} className="absolute right-0 text-[9px] text-slate-500 -translate-y-1/2" style={{ top: `${100 - t}%` }}>{t}</span>
+                <span key={t} className="absolute right-0 text-[11px] font-semibold text-slate-500 -translate-y-1/2" style={{ top: `${100 - t}%` }}>{t}</span>
               ))}
             </div>
             <div className="flex-1 min-w-0">
@@ -694,13 +871,13 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                       style={{ opacity: dim ? 0.45 : 1 }}>
                       {r.kpi !== null ? (
                         <>
-                          <div className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[44px] rounded-t-md ${isSel ? 'ring-2 ring-white' : ''}`}
+                          <div className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[44px] rounded-t-md ${isSel ? 'ring-2 ring-blue-600' : ''}`}
                             style={{ height: `${Math.max(0, Math.min(100, r.kpi))}%`, background: cat.color }} />
-                          <span className="absolute left-0 right-0 text-center text-[10px] font-bold text-slate-100"
+                          <span className="absolute left-0 right-0 text-center text-xs font-extrabold text-slate-100"
                             style={{ bottom: `calc(${Math.max(0, Math.min(100, r.kpi))}% + 2px)` }}>{fmt(r.kpi, 0)}</span>
                         </>
                       ) : (
-                        <span className="absolute left-0 right-0 bottom-1 text-center text-[10px] text-slate-500">—</span>
+                        <span className="absolute left-0 right-0 bottom-1 text-center text-xs text-slate-500">—</span>
                       )}
                     </div>
                   );
@@ -711,7 +888,7 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                 {rows.map(r => (
                   <div key={r.project} title={r.project}
                     onClick={() => setSelected(prev => (prev === r.project ? null : r.project))}
-                    className={`flex-1 min-w-[52px] text-center text-[10px] font-mono truncate cursor-pointer ${selected === r.project ? 'text-white font-bold' : 'text-emerald-400'}`}>
+                    className={`flex-1 min-w-[52px] text-center text-xs font-mono font-semibold truncate cursor-pointer ${selected === r.project ? 'text-white font-bold' : 'text-emerald-400'}`}>
                     {r.project}
                   </div>
                 ))}
@@ -928,14 +1105,22 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
       const revLocal = getLocalMap('task_rev_map');
       const releaseLocal = getLocalMap('task_release_map');
+      const typeLocal = getLocalMap('task_type_map');
 
       const rows: JobCardRow[] = (jcAllData || []).map((row: any) => {
         const kodeJc = String(row.kode_jc || '').trim();
         const key = cleanText(kodeJc);
         const rawRev = row.rev !== undefined && row.rev !== null && String(row.rev).trim() !== ''
           ? String(row.rev) : String(revLocal[row.id] ?? '0');
-        const rawRelease = row.release !== undefined && row.release !== null && String(row.release).trim() !== ''
-          ? row.release : releaseLocal[row.id];
+        const rawReleaseStr = String(row.release ?? '').trim();
+        const scoreMatch = rawReleaseStr.match(/^SCORE:\s*([\d.]+)$/i);
+        const rawRelease = scoreMatch
+          ? ''
+          : (rawReleaseStr !== '' ? row.release : releaseLocal[row.id]);
+        const dbScore = row.score !== undefined && row.score !== null && String(row.score).trim() !== ''
+          ? Number(row.score)
+          : (scoreMatch ? Number(scoreMatch[1]) : null);
+        const parsedScore = dbScore !== null && !isNaN(dbScore) ? dbScore : null;
         const rawPic = String(row.pic || row.personil_name || '').trim();
         const member = resolveMember(rawPic);
         const pic = member ? member.nama : rawPic;
@@ -954,6 +1139,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           rev: rawRev.trim() || '0',
           release: normalizeDate(rawRelease),
           realJo: key ? realHoursFor(pic, key) + (tsMap.get(key) || 0) : 0,
+          typeDrawing: row.type || typeLocal[row.id] || 'Drawing',
+          score: parsedScore,
         };
       }).filter((r: JobCardRow) => {
         if (r.pic === '') return false;
@@ -996,6 +1183,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             rev: revMatch ? String(parseInt(revMatch[1], 10)) : '0',
             release: '',
             realJo: realHoursFor(m.nama, jcKey) + (tsMap.get(jcKey) || 0),
+            typeDrawing: 'Drawing',
             fromRealisasi: false,
           });
         });
@@ -1041,6 +1229,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             rev: '0',
             release: '',
             realJo: r.hours,
+            typeDrawing: 'Drawing',
             fromRealisasi: true,
             noJobcardDesc: true,      // flag: ini baris tanpa jobcard dengan deskripsi
           } as any);
@@ -1183,7 +1372,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     const result: DeptScore[] = depts.map(d => {
       const biros = d.biros.map(b => {
         const k = `${d.id}|${b.id}`;
-        return buildBiroScore(String(b.id), b.name, bucket.get(k) || [], memberBucket.get(k) || []);
+        return buildBiroScore(String(b.id), b.name, bucket.get(k) || [], memberBucket.get(k) || [], timesheetAllData);
       });
       return buildDeptScore(String(d.id), d.name, biros);
     });
@@ -1194,12 +1383,12 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     if (otherNames.size > 0) {
       const biros: BiroScore[] = [];
       otherNames.forEach(name =>
-        biros.push(buildBiroScore(`other-${cleanText(name)}`, name, unmapped.get(name) || [], memberUnmapped.get(name) || [])));
+        biros.push(buildBiroScore(`other-${cleanText(name)}`, name, unmapped.get(name) || [], memberUnmapped.get(name) || [], timesheetAllData)));
       biros.sort((x, y) => x.name.localeCompare(y.name));
       result.push(buildDeptScore(OTHER_DEPT_ID, 'Lainnya (belum terpetakan)', biros));
     }
     return result;
-  }, [cards, period, members]);
+  }, [cards, period, members, timesheetAllData]);
 
   const activeDept = deptScores.find(d => d.id === selectedDept) || null;
   const activeBiro = activeDept?.biros.find(b => b.id === selectedBiro) || null;
@@ -1338,16 +1527,16 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const divisionProjects = useMemo(
-    () => buildProjectScores(deptScores.flatMap(d => d.biros.flatMap(b => b.persons.flatMap(p => p.cards)))),
-    [deptScores]
+    () => buildProjectScores(deptScores.flatMap(d => d.biros.flatMap(b => b.persons.flatMap(p => p.cards))), timesheetAllData),
+    [deptScores, timesheetAllData]
   );
   const deptProjects = useMemo(
-    () => activeDept ? buildProjectScores(activeDept.biros.flatMap(b => b.persons.flatMap(p => p.cards))) : [],
-    [activeDept]
+    () => activeDept ? buildProjectScores(activeDept.biros.flatMap(b => b.persons.flatMap(p => p.cards)), timesheetAllData) : [],
+    [activeDept, timesheetAllData]
   );
   const biroProjects = useMemo(
-    () => activeBiro ? buildProjectScores(activeBiro.persons.flatMap(p => p.cards)) : [],
-    [activeBiro]
+    () => activeBiro ? buildProjectScores(activeBiro.persons.flatMap(p => p.cards), timesheetAllData) : [],
+    [activeBiro, timesheetAllData]
   );
   const divisionKpi = avg(allPersons.map(p => p.kpi));
 
@@ -1378,8 +1567,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen font-sans">
-      <header className="sticky top-0 z-30 bg-[#0b111e]/95 backdrop-blur border-b border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="p-1.5 bg-blue-600/15 border border-blue-500/30 rounded-md text-blue-400"><Building2 className="w-4 h-4" /></div>
             <span className="font-bold text-sm text-white tracking-tight">DIVISI DESAIN</span>
@@ -1390,7 +1579,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <span className="text-xs text-slate-400 hidden sm:inline mr-1">{user.nama}</span>
             {onBack && (
               <button onClick={onBack}
-                className="kpi-portal-button px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition flex items-center gap-1">
+                className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition flex items-center gap-1">
                 <ArrowLeft className="w-3.5 h-3.5" /> Ke Portal
               </button>
             )}
@@ -1405,11 +1594,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 py-8 space-y-8">
+      <main className="max-w-6xl mx-auto px-4 py-8 space-y-6">
         {/* Judul + filter */}
-        <div className="relative border-b border-slate-800 pb-7 flex items-end justify-between flex-wrap gap-5">
-          <div className="kpi-title-mark absolute right-0 top-[-1.5rem] text-[8rem] leading-none font-black text-amber-400/20 select-none pointer-events-none">KPI</div>
-        <div className="relative z-10 flex items-start justify-between flex-wrap gap-3">
+        <div className="flex items-start justify-between flex-wrap gap-3">
           <div>
             {/* Breadcrumb */}
             <div className="text-[11px] text-slate-500 flex items-center gap-1 flex-wrap mb-1">
@@ -1442,19 +1629,16 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               {periodOptions.map(p => <option key={p} value={p}>{periodLabel(p)} (Plan Finish)</option>)}
             </select>
             {legend.map(l => (
-                          <span key={l.label} className="kpi-legend-item" style={{ '--legend-color': l.color } as React.CSSProperties}>
-                                          <span className="kpi-legend-mark" aria-hidden="true" />
-                                          <span className="kpi-legend-label">{l.label}</span>
-                                          <span className="kpi-legend-range">{l.range}</span>
-                                        </span>
-                        ))}
+              <span key={l.label} className="text-xs font-bold px-3 py-1 rounded-full text-slate-950" style={{ background: l.color }}>
+                {l.label} {l.range}
+              </span>
+            ))}
           </div>
-        </div>
         </div>
 
         {selectedDept && (
           <button onClick={goBack}
-            className="kembali-button px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 flex items-center gap-1 cursor-pointer">
+            className="px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 flex items-center gap-1 cursor-pointer">
             <ArrowLeft className="w-3.5 h-3.5" /> Kembali
           </button>
         )}
@@ -1466,8 +1650,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         {!isLoading && !selectedDept && (
           <>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-4 bg-[#111927] border border-slate-800 p-6 sm:p-8 flex flex-col items-center text-center gap-5 relative overflow-hidden">
-              <span className="absolute top-5 left-6 text-[10px] uppercase tracking-[0.2em] text-amber-400 font-mono">Division pulse</span>
+            <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center text-center gap-4">
               <Donut value={divisionKpi} size={150} color={getCategory(divisionKpi).color} text={fmt(divisionKpi, 0)} />
               <div className="space-y-1">
                 <div className="text-xs text-slate-400">Rata-rata KPI seluruh divisi</div>
@@ -1481,8 +1664,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             </div>
 
             {/* Tombol & Panel Peringkat KPI Seluruh Personel Divisi Desain */}
-            <div className="bg-[#111927] border border-slate-800 p-5 sm:p-6 space-y-5">
-                          <div className="flex items-center justify-between flex-wrap gap-4 border-b border-slate-800 pb-4">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
+              <div className="flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-2.5">
                   <div className="p-2 bg-blue-500/10 text-blue-400 rounded-xl border border-blue-500/20">
                     <Users className="w-4 h-4" />
@@ -1600,7 +1783,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {deptScores.map(d => (
                 <div key={d.id} onClick={() => setSelectedDept(d.id)}
-                  className="kpi-department-card bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl p-5 cursor-pointer transition flex flex-col items-center gap-3">
+                  className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl p-5 cursor-pointer transition flex flex-col items-center gap-3">
                   <div className="w-full flex items-center justify-between gap-2">
                     <h3 className="font-bold text-sm text-white">{d.name}</h3>
                     <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
@@ -1742,7 +1925,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <Donut value={activePerson.a} size={130} color="#34d399" text={activePerson.a === null ? '—' : `${Math.round(activePerson.a)}%`} />
                 <div className="text-xs font-bold text-white">A · Efisiensi JO</div>
                 <div className="text-[11px] text-slate-400">
-                  {activePerson.a === null ? 'Belum ada jobcard dengan Plan JO dan Real JO' : 'Planned JO ÷ Actual JO'}
+                  {activePerson.a === null
+                    ? 'Belum ada jobcard dengan Plan Finish & Release Date'
+                    : 'Klasifikasi Plan Finish vs Release × Ts Bulanan'}
                 </div>
               </div>
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
@@ -1751,8 +1936,30 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="text-[11px] text-slate-400">
                   {activePerson.targetRev0 === 0
                     ? 'Belum ada drawing dalam daftar'
-                    : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} drawing sudah release`}
+                    : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} total item sudah release`}
                 </div>
+                {activePerson.targetRev0 > 0 && (
+                  <div className="w-full pt-2.5 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2.5">
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
+                      <div className="text-slate-400 text-xs font-semibold">Release Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-amber-400 mt-0.5">
+                        {activePerson.releaseDrawingPct !== null ? `${Math.round(activePerson.releaseDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
+                        {activePerson.releaseDrawingReleased}/{activePerson.releaseDrawingTotal} (Drawing)
+                      </div>
+                    </div>
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
+                      <div className="text-slate-400 text-xs font-semibold">Non Release Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-purple-400 mt-0.5">
+                        {activePerson.nonReleaseDrawingPct !== null ? `${Math.round(activePerson.nonReleaseDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
+                        {activePerson.nonReleaseDrawingReleased}/{activePerson.nonReleaseDrawingTotal} (Non-Dwg)
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
                 <Donut value={activePerson.kpi} size={130} color={getCategory(activePerson.kpi).color} text={fmt(activePerson.kpi, 0)} />
@@ -1761,6 +1968,82 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 {activePerson.kpi === null && <div className="text-[11px] text-slate-400">Menunggu data A dan B</div>}
               </div>
             </div>
+
+            {/* Rincian Penilaian Efisiensi JO Bulanan */}
+            {activePerson.monthlyEfisiensi.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">Rincian Penilaian Efisiensi JO Bulanan</h2>
+                    <p className="text-xs text-slate-400">
+                      Nilai Klasifikasi (Plan Finish vs Release) × Ts Bulanan = Hasil Efisiensi JO
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-400">
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">≤ -1 hr: 130%</span>
+                    <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-semibold">Tepat: 100%</span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">+1–7 hr: 80%</span>
+                    <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-semibold">&gt; 7 hr / belum release: 69%</span>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-800">
+                        <th className="py-2 px-3">Bulan</th>
+                        <th className="py-2 px-3 text-center">Jumlah Jobcard</th>
+                        <th className="py-2 px-3 text-right">Tidak Overtime</th>
+                        <th className="py-2 px-3 text-right">Overtime</th>
+                        <th className="py-2 px-3 text-right">Nilai Ts</th>
+                        <th className="py-2 px-3 text-right">Hasil Efisiensi JO</th>
+                        <th className="py-2 px-3 text-right">Release Drawing</th>
+                        <th className="py-2 px-3 text-right">Non Release Drawing</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 text-slate-300">
+                      {activePerson.monthlyEfisiensi.map(row => (
+                        <tr key={row.month} className="hover:bg-slate-950/50">
+                          <td className="py-2 px-3 font-semibold text-white">{row.month}</td>
+                          <td className="py-2 px-3 text-center font-mono">{row.cardCount}</td>
+                          <td className="py-2 px-3 text-right font-mono text-sky-400">
+                            {row.regAcc !== null ? `${Math.round(row.regAcc * 10) / 10}%` : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-purple-400">
+                            {row.otAcc !== null ? `${Math.round(row.otAcc * 10) / 10}%` : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-semibold text-indigo-400">
+                            {row.tsScore !== null ? `${Math.round(row.tsScore * 10) / 10}%` : '— (belum ada TS)'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400">
+                            {Math.round(row.finalScore * 10) / 10}%
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-amber-400">
+                            {row.releaseDrawingPct !== null ? (
+                              <span>
+                                {Math.round(row.releaseDrawingPct * 10) / 10}%{' '}
+                                <span className="text-xs font-medium text-slate-500">
+                                  ({row.releaseDrawingReleased}/{row.releaseDrawingTotal})
+                                </span>
+                              </span>
+                            ) : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-purple-400">
+                            {row.nonReleaseDrawingPct !== null ? (
+                              <span>
+                                {Math.round(row.nonReleaseDrawingPct * 10) / 10}%{' '}
+                                <span className="text-xs font-medium text-slate-500">
+                                  ({row.nonReleaseDrawingReleased}/{row.nonReleaseDrawingTotal})
+                                </span>
+                              </span>
+                            ) : '-'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             {/* Rincian per proyek */}
             {(() => {
@@ -1788,17 +2071,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <h2 className="text-sm font-bold text-white">Rincian per proyek ({rows.length})</h2>
-                    <div className="flex items-center gap-3 text-[10px] text-slate-400">
-                      <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#a78bfa' }} /> Plan JO</span>
-                      <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#34d399' }} /> Real JO</span>
-                      <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#fbbf24' }} /> Release</span>
+                    <div className="flex items-center gap-4 text-xs font-semibold text-slate-300">
+                      <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-sm inline-block" style={{ background: '#a78bfa' }} /> Plan JO</span>
+                      <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-sm inline-block" style={{ background: '#34d399' }} /> Real JO</span>
+                      <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-sm inline-block" style={{ background: '#fbbf24' }} /> Release</span>
                     </div>
                   </div>
                   {rows.length > 0 ? (
                     <div className="space-y-3">
                       {rows.map(r => {
-                        const ps = scorePerson(activePerson.name, activePerson.biro, r.cards);
-                        const eff = r.plan > 0 && r.real > 0 ? Math.min((r.plan / r.real) * 100, CAP_EFFICIENCY) : null;
+                        const ps = scorePerson(activePerson.name, activePerson.biro, r.cards, timesheetAllData);
+                        const eff = ps.a;
                         const relPct = r.total ? (r.released / r.total) * 100 : 0;
                         return (
                           <div key={r.project} className="space-y-2">
@@ -1897,17 +2180,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   <div className="pt-4 border-t border-slate-800 space-y-3">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div>
-                        <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                        <div className="text-sm font-bold text-white flex items-center gap-1.5">
+                          <Clock className="w-4 h-4 text-emerald-400" />
                           Accomplishment Timesheet Bulanan
                         </div>
-                        <div className="text-[10px] text-slate-400">
+                        <div className="text-xs text-slate-400">
                           Klik batang diagram untuk melihat detail jam/hari kerja
                         </div>
                       </div>
-                      <div className="flex items-center gap-3 text-[10px] text-slate-400">
-                        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-sky-400 inline-block" /> Tidak Overtime</span>
-                        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-purple-400 inline-block" /> Overtime</span>
+                      <div className="flex items-center gap-4 text-xs sm:text-sm font-semibold text-slate-200">
+                        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-sky-500 inline-block" /> Tidak Overtime</span>
+                        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-purple-500 inline-block" /> Overtime</span>
                       </div>
                     </div>
 
@@ -1919,25 +2202,25 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       <div className="bg-slate-950 border border-slate-800/80 rounded-xl p-4">
                         <div className="relative flex">
                           {/* Sumbu Y */}
-                          <div className="flex flex-col justify-between h-48 mt-5 pr-2 text-[9px] font-mono text-slate-500 text-right w-8 shrink-0">
+                          <div className="flex flex-col justify-between h-48 mt-6 pr-2 text-xs font-mono text-slate-500 text-right w-11 shrink-0">
                             <span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span>
                           </div>
-                          <div className="relative flex-1 overflow-x-auto pt-5">
+                          <div className="relative flex-1 overflow-x-auto pt-6">
                             {/* Garis bantu */}
-                            <div className="absolute inset-x-0 top-5 h-48 flex flex-col justify-between pointer-events-none">
+                            <div className="absolute inset-x-0 top-6 h-48 flex flex-col justify-between pointer-events-none">
                               {[0, 1, 2, 3, 4].map(i => <div key={i} className="border-t border-dashed border-slate-800" />)}
                             </div>
-                            <div className="relative flex items-end gap-4 h-48 px-2 min-w-max">
+                            <div className="relative flex items-end gap-5 h-48 px-2 min-w-max">
                               {personTsMonths.map(pm => {
                                 const reg = pm.regular;
                                 const ot = pm.overtime;
                                 const barH = (v: number) => `${Math.max(2, Math.min(100, v))}%`;
                                 return (
-                                  <div key={pm.month} className="flex items-end gap-1.5 h-full min-w-[56px] justify-center">
+                                  <div key={pm.month} className="flex items-end gap-2 h-full min-w-[68px] justify-center">
                                     {/* Bar Tidak Overtime */}
-                                    <div className="flex flex-col items-center justify-end h-full w-6">
+                                    <div className="flex flex-col items-center justify-end h-full w-7">
                                       {reg ? (
-                                        <div className="relative w-full" style={{ height: barH(reg.accomplishment) }}><span className="absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap text-[9px] font-mono font-bold text-sky-300">{Math.round(reg.accomplishment * 10) / 10}%</span>
+                                        <div className="relative w-full" style={{ height: barH(reg.accomplishment) }}><span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-sky-300">{Math.round(reg.accomplishment * 10) / 10}%</span>
                                           <button
                                             type="button"
                                             onClick={() => setTimesheetDetailModal({
@@ -1949,15 +2232,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               totalTs: reg.totalOfTimesheet,
                                             })}
                                             title={`${pm.month} · Tidak Overtime ${Math.round(reg.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-sky-400/80 hover:bg-sky-300 transition cursor-pointer" /></div>
+                                            className="w-full h-full rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" /></div>
                                       ) : (
-                                        <span className="text-[9px] text-slate-600 font-mono">-</span>
+                                        <span className="text-[11px] text-slate-500 font-mono">-</span>
                                       )}
                                     </div>
                                     {/* Bar Overtime */}
-                                    <div className="flex flex-col items-center justify-end h-full w-6">
+                                    <div className="flex flex-col items-center justify-end h-full w-7">
                                       {ot ? (
-                                        <div className="relative w-full" style={{ height: barH(ot.accomplishment) }}><span className="absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap text-[9px] font-mono font-bold text-purple-300">{Math.round(ot.accomplishment * 10) / 10}%</span>
+                                        <div className="relative w-full" style={{ height: barH(ot.accomplishment) }}><span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-purple-300">{Math.round(ot.accomplishment * 10) / 10}%</span>
                                           <button
                                             type="button"
                                             onClick={() => setTimesheetDetailModal({
@@ -1969,9 +2252,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               tsHours: ot.totalTimesheetHours,
                                             })}
                                             title={`${pm.month} · Overtime ${Math.round(ot.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-purple-400/80 hover:bg-purple-300 transition cursor-pointer" /></div>
+                                            className="w-full h-full rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" /></div>
                                       ) : (
-                                        <span className="text-[9px] text-slate-600 font-mono">-</span>
+                                        <span className="text-[11px] text-slate-500 font-mono">-</span>
                                       )}
                                     </div>
                                   </div>
@@ -1979,9 +2262,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                               })}
                             </div>
                             {/* Label bulan (sumbu X) */}
-                            <div className="flex gap-4 px-2 pt-1.5 border-t border-slate-700 min-w-max">
+                            <div className="flex gap-5 px-2 pt-2 border-t border-slate-700 min-w-max">
                               {personTsMonths.map(pm => (
-                                <div key={pm.month} className="min-w-[56px] text-center text-[10px] font-semibold text-slate-300">{pm.month}</div>
+                                <div key={pm.month} className="min-w-[68px] text-center text-xs font-semibold text-slate-300">{pm.month}</div>
                               ))}
                             </div>
                           </div>
@@ -2000,6 +2283,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   <thead>
                     <tr className="text-slate-400 border-b border-slate-800">
                       <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
+                      <th className="py-2 px-2.5">Type Drawing</th>
                       <th className="py-2 px-2.5">Proyek</th>
                       <th className="py-2 px-2.5">Deskripsi</th>
                       <th className="py-2 px-2.5 text-center">Rev</th>
@@ -2007,23 +2291,34 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       <th className="py-2 px-2.5 text-right">Real JO</th>
                       <th className="py-2 px-2.5">Plan Start</th>
                       <th className="py-2 px-2.5">Plan Finish</th>
-                      <th className="py-2 px-2.5">Release</th>
+                      <th className="py-2 px-2.5">Release / Score</th>
                       <th className="py-2 px-2.5">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800 text-slate-300">
                     {activePerson.cards.length === 0 && (
-                      <tr><td colSpan={10} className="py-6 text-center text-slate-500 italic">Belum ada penugasan pada periode terpilih.</td></tr>
+                      <tr><td colSpan={11} className="py-6 text-center text-slate-500 italic">Belum ada penugasan pada periode terpilih.</td></tr>
                     )}
                     {activePerson.cards.map(c => {
                       const st = cardStatus(c);
                       const isDescOnly = !!(c as any).noJobcardDesc;
+                      const isNonDrawing = (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing';
                       return (
                         <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
                           <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
                             {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
                               {isDescOnly ? '(deskripsi)' : '-'}
                             </span>}
+                          </td>
+                          <td className="py-2 px-2.5">
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                              c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                              c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                              c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                              'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                            }`}>
+                              {c.typeDrawing || 'Drawing'}
+                            </span>
                           </td>
                           <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                           <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
@@ -2032,8 +2327,22 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
                           <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
                           <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                          <td className="py-2 px-2.5 font-mono text-cyan-300">{formatDisplayDate(c.release)}</td>
-                          <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
+                          <td className="py-2 px-2.5 font-mono">
+                            {isNonDrawing ? (
+                              typeof c.score === 'number' && !isNaN(c.score) ? (
+                                <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                  Score: {Math.round(c.score * 10) / 10}%
+                                </span>
+                              ) : (
+                                <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
+                              )
+                            ) : (
+                              <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
+                            )}
+                          </td>
+                          <td className={`py-2 px-2.5 font-semibold ${isNonDrawing && typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
+                            {isNonDrawing && typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
+                          </td>
                         </tr>
                       );
                     })}
@@ -2059,7 +2368,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               <div>
                 <div className="flex items-center gap-2">
                   <span
-                    className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded border ${
+                    className={`px-2.5 py-0.5 text-xs font-bold uppercase rounded border ${
                       timesheetDetailModal.kind === 'overtime'
                         ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
                         : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
