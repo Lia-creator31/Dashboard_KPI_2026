@@ -2522,8 +2522,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                               <td className="py-2 px-2.5 font-mono text-violet-300">{task.jo ? String(task.jo).replace(/^#+/, '') : '-'}</td>
                                               <td className="py-2 px-2.5 font-mono font-bold">
                                                 {calculatedRealHours !== undefined ? (
-                                                  <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100} Jam</span>
-                                                ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
+                                                  <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100}</span>
+                                                ) : task.kodeJc ? <span className="text-slate-500 font-normal">0</span> : <span className="text-slate-600 font-normal">-</span>}
                                               </td>
                                               <td className="py-2 px-2.5 font-mono text-[11px]">
                                                 <div className="flex items-center gap-1.5 group">
@@ -2607,8 +2607,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                               <td className="py-2 px-2.5 font-mono text-violet-300">{task.jo ? String(task.jo).replace(/^#+/, '') : '-'}</td>
                                               <td className="py-2 px-2.5 font-mono font-bold">
                                                 {calculatedRealHours !== undefined ? (
-                                                  <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100} Jam</span>
-                                                ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
+                                                  <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100}</span>
+                                                ) : task.kodeJc ? <span className="text-slate-500 font-normal">0</span> : <span className="text-slate-600 font-normal">-</span>}
                                               </td>
                                               <td className="py-2 px-2.5 font-mono text-[11px]">
                                                 {editingReleaseFinishId === task.id ? (
@@ -3243,7 +3243,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                     <label className="text-slate-400">Release Finish <span className="text-[10px] text-teal-400">(1 hari kerja = 8 jam Real JO)</span></label>
                     {editFormData.startDate && editFormData.releaseFinish && (
                       <span className="text-[10px] text-emerald-400 font-mono font-bold">
-                        Real JO: {calculateRealJoFromReleaseFinish(editFormData.startDate, editFormData.releaseFinish)} Jam
+                        Real JO: {calculateRealJoFromReleaseFinish(editFormData.startDate, editFormData.releaseFinish)}
                       </span>
                     )}
                   </div>
