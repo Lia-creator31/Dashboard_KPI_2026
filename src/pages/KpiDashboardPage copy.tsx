@@ -5,8 +5,8 @@ import autoTable from 'jspdf-autotable';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
-import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate } from '../lib/projectCandidates';
-import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X } from 'lucide-react';
+import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish } from '../lib/projectCandidates';
+import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check } from 'lucide-react';
 import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
 interface KpiDashboardPageProps {
@@ -31,6 +31,7 @@ const HOUR_PLANNER_FILE = 'hourplanner.json';
 
 const MASTER_BUCKET = 'master-files';
 const OTHER_DEPT_ID = '__other__';
+let isSyncingKpiCardsToDb = false;
 
 interface JobCardRow {
   id: string;
@@ -44,8 +45,10 @@ interface JobCardRow {
   kodeJc: string;
   rev: string;
   release: string;
+  releaseFinish?: string;
   realJo: number;
   typeDrawing?: string;
+  score?: number | null;     // nilai score (0-130) untuk type selain Drawing, diisi oleh masing-masing Kabiro
   fromRealisasi?: boolean;   // true = diambil dari file Realisasi JO (tidak ada di job_cards)
   noJobcardDesc?: boolean;   // true = baris tanpa kode jobcard, deskripsi dari WO/Description
 }
@@ -622,7 +625,13 @@ function scorePerson(
     const dwgCards = mCards.filter(isDrawingType);
     const nonDwgCards = mCards.filter(c => !isDrawingType(c));
     const dwgRel = dwgCards.filter(c => c.release !== '').length;
-    const nonDwgRel = nonDwgCards.filter(c => c.release !== '').length;
+    const nonDwgScored = nonDwgCards.filter(c => typeof c.score === 'number' && !isNaN(c.score));
+    const nonDwgRel = nonDwgScored.length > 0
+      ? nonDwgScored.length
+      : nonDwgCards.filter(c => c.release !== '').length;
+    const nonDwgPct = nonDwgScored.length > 0
+      ? nonDwgScored.reduce((s, c) => s + (c.score as number), 0) / nonDwgScored.length
+      : (nonDwgCards.length > 0 ? (nonDwgRel / nonDwgCards.length) * 100 : null);
 
     monthlyEfisiensi.push({
       month,
@@ -635,7 +644,7 @@ function scorePerson(
       releaseDrawingPct: dwgCards.length > 0 ? (dwgRel / dwgCards.length) * 100 : null,
       releaseDrawingReleased: dwgRel,
       releaseDrawingTotal: dwgCards.length,
-      nonReleaseDrawingPct: nonDwgCards.length > 0 ? (nonDwgRel / nonDwgCards.length) * 100 : null,
+      nonReleaseDrawingPct: nonDwgPct,
       nonReleaseDrawingReleased: nonDwgRel,
       nonReleaseDrawingTotal: nonDwgCards.length,
     });
@@ -648,18 +657,23 @@ function scorePerson(
       )
     : null;
 
-  // B = Release Drawing dibagi 2 berdasarkan Type Drawing:
-  // - Type "Drawing"       -> Penilaian Release Drawing
-  // - Selain "Drawing"     -> Penilaian Non Release Drawing
+  // B = Release Drawing = rata-rata dari Drawing dan Non Drawing:
+  // - Drawing       -> % item Type "Drawing" yang sudah release
+  // - Non Drawing   -> rata-rata Score dari Kabiro untuk item selain "Drawing"
   const targets = valid.filter(c => !(c as any).noJobcardDesc);
-  const onTime = targets.filter(c => c.release !== '');   // = seluruh item yang sudah release
+  const onTime = targets.filter(c => isDrawingType(c) ? c.release !== '' : (typeof c.score === 'number' || c.release !== ''));
   const drawingTargets = targets.filter(isDrawingType);
   const drawingReleased = drawingTargets.filter(c => c.release !== '').length;
   const nonDrawingTargets = targets.filter(c => !isDrawingType(c));
-  const nonDrawingReleased = nonDrawingTargets.filter(c => c.release !== '').length;
+  const nonDrawingScored = nonDrawingTargets.filter(c => typeof c.score === 'number' && !isNaN(c.score));
+  const nonDrawingReleased = nonDrawingScored.length > 0
+    ? nonDrawingScored.length
+    : nonDrawingTargets.filter(c => c.release !== '').length;
   const releaseDrawingPct = drawingTargets.length ? (drawingReleased / drawingTargets.length) * 100 : null;
-  const nonReleaseDrawingPct = nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null;
-  const b = targets.length ? (onTime.length / targets.length) * 100 : null;
+  const nonReleaseDrawingPct = nonDrawingScored.length > 0
+    ? nonDrawingScored.reduce((s, c) => s + (c.score as number), 0) / nonDrawingScored.length
+    : (nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null);
+  const b = avg([releaseDrawingPct, nonReleaseDrawingPct]);
 
   let kpi: number | null = null;
   if (a !== null && b !== null) kpi = WEIGHT_A * a + WEIGHT_B * b;
@@ -1093,6 +1107,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
       const revLocal = getLocalMap('task_rev_map');
       const releaseLocal = getLocalMap('task_release_map');
+      const releaseFinishLocal = getLocalMap('task_release_finish_map');
       const typeLocal = getLocalMap('task_type_map');
 
       const rows: JobCardRow[] = (jcAllData || []).map((row: any) => {
@@ -1100,27 +1115,47 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         const key = cleanText(kodeJc);
         const rawRev = row.rev !== undefined && row.rev !== null && String(row.rev).trim() !== ''
           ? String(row.rev) : String(revLocal[row.id] ?? '0');
-        const rawRelease = row.release !== undefined && row.release !== null && String(row.release).trim() !== ''
-          ? row.release : releaseLocal[row.id];
+        const rawReleaseStr = String(row.release ?? '').trim();
+        const scoreMatch = rawReleaseStr.match(/^SCORE:\s*([\d.]+)$/i);
+        const rawRelease = scoreMatch
+          ? ''
+          : (rawReleaseStr !== '' ? row.release : releaseLocal[row.id]);
+        const rawReleaseFinish = (row.release_finish !== undefined && row.release_finish !== null && String(row.release_finish).trim() !== '')
+          ? String(row.release_finish).trim()
+          : (releaseFinishLocal[row.id] || '');
+        const dbScore = row.score !== undefined && row.score !== null && String(row.score).trim() !== ''
+          ? Number(row.score)
+          : (scoreMatch ? Number(scoreMatch[1]) : null);
+        const parsedScore = dbScore !== null && !isNaN(dbScore) ? dbScore : null;
         const rawPic = String(row.pic || row.personil_name || '').trim();
         const member = resolveMember(rawPic);
         const pic = member ? member.nama : rawPic;
         const plannedJo = parseNumber(row.jo) || planFromHourPlanner(key);
         const hp = key ? hourPlanner[key] : undefined;
+        const normStart = normalizeDate(row.start_date || hp?.start);
+        const normReleaseFinish = normalizeDate(rawReleaseFinish);
+        const resolvedType = row.type || typeLocal[row.id] || 'Drawing';
+        const isRowNonDrawing = String(resolvedType).trim().toLowerCase() !== 'drawing';
+        const realJoFromFinish = isRowNonDrawing ? calculateRealJoFromReleaseFinish(normStart, normReleaseFinish) : null;
+        const computedRealJo = realJoFromFinish !== null
+          ? realJoFromFinish
+          : (key ? realHoursFor(pic, key) + (tsMap.get(key) || 0) : 0);
         return {
           id: row.id,
           biro: row.biro_name || 'Tanpa Biro',
           pic,
           project: row.project || '',
           taskName: row.task_name || '',
-          startDate: normalizeDate(row.start_date || hp?.start),
+          startDate: normStart,
           endDate: normalizeDate(row.end_date || hp?.end),
           plannedJo,
           kodeJc,
           rev: rawRev.trim() || '0',
           release: normalizeDate(rawRelease),
-          realJo: key ? realHoursFor(pic, key) + (tsMap.get(key) || 0) : 0,
-          typeDrawing: row.type || typeLocal[row.id] || 'Drawing',
+          releaseFinish: isRowNonDrawing ? normReleaseFinish : '',
+          realJo: computedRealJo,
+          typeDrawing: resolvedType,
+          score: parsedScore,
         };
       }).filter((r: JobCardRow) => {
         if (r.pic === '') return false;
@@ -1129,8 +1164,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       });
 
       // Jobcard yang ada di Realisasi JO tetapi belum diinput lewat Form -> tetap tampil sebagai penugasan
+      // dan otomatis disinkronkan ke tabel job_cards Supabase agar juga muncul & bisa diedit di halaman tiap anggota
+      const toSyncToDb: JobCardRow[] = [];
       if (INCLUDE_REALISASI_JOBCARDS && realRows.length > 0) {
         const existing = new Set(rows.filter(r => r.kodeJc).map(r => `${cleanText(r.pic)}|${cleanText(r.kodeJc)}`));
+        const existingNoJcMap = new Map<string, JobCardRow>();
+        rows.filter(r => !r.kodeJc).forEach(r => {
+          const nk = `${cleanText(r.pic)}|${cleanText(r.project)}|${cleanText((r.taskName || '').slice(0, 60))}`;
+          if (!existingNoJcMap.has(nk)) existingNoJcMap.set(nk, r);
+        });
         const extra = new Map<string, JobCardRow>();
 
         // === Baris DENGAN jobcard: sudah ada kode Jobcard dari file yang diimpor ===
@@ -1189,7 +1231,16 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           const effectiveProj = derivedProjFromDesc || proj;
           // Kunci unik: nama + project efektif + deskripsi (dedupe baris harian)
           const descKey = cleanText(r.woDesc.slice(0, 60));
-          const k = `nojc|${cleanText(m.nama)}|${cleanText(effectiveProj)}|${descKey}`;
+          const nk = `${cleanText(m.nama)}|${cleanText(effectiveProj)}|${descKey}`;
+          const existingDbNoJc = existingNoJcMap.get(nk);
+          if (existingDbNoJc) {
+            // Sudah tersimpan di database job_cards -> cukup lengkapi jam realisasi bila belum ada dari Release Finish
+            if (!existingDbNoJc.releaseFinish) {
+              existingDbNoJc.realJo = (existingDbNoJc.realJo || 0) + r.hours;
+            }
+            return;
+          }
+          const k = `nojc|${nk}`;
           if (noJcSeen.has(k)) {
             // Akumulasi jam
             const ex = noJcSeen.get(k)!;
@@ -1214,16 +1265,95 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             noJobcardDesc: true,      // flag: ini baris tanpa jobcard dengan deskripsi
           } as any);
         });
-        rows.push(...extra.values(), ...noJcSeen.values());
+        const newExtraList = [...extra.values(), ...noJcSeen.values()];
+        rows.push(...newExtraList);
+        toSyncToDb.push(...newExtraList);
       }
 
       setCards(rows);
 
-      // Sinkronisasi otomatis tanggal Release dari Google Drive untuk kartu yang belum punya release
+      // Sinkronkan baris baru dari KPI (Realisasi JO) ke tabel job_cards Supabase
+      // agar otomatis muncul & bisa diedit di halaman tiap anggota (Kabiro / Rendal)
+      if (toSyncToDb.length > 0 && !isSyncingKpiCardsToDb) {
+        isSyncingKpiCardsToDb = true;
+        (async () => {
+          try {
+            const { data: biroList } = await supabase.from('biros').select('id, name');
+            if (!biroList || biroList.length === 0) return;
+            const resolveBiroId = (biroName: string) => {
+              const target = cleanText(biroName || '');
+              const exact = biroList.find(b => cleanText(b.name) === target);
+              if (exact) return exact.id;
+              const partial = biroList.find(b => {
+                const bn = cleanText(b.name);
+                return bn && target && (bn.includes(target) || target.includes(bn));
+              });
+              return partial ? partial.id : biroList[0].id;
+            };
+
+            const idMap = new Map<string, string>();
+            for (let i = 0; i < toSyncToDb.length; i += 40) {
+              const batch = toSyncToDb.slice(i, i + 40);
+              const payloads: any[] = batch.map(item => ({
+                biro_id: resolveBiroId(item.biro),
+                biro_name: item.biro || 'Tanpa Biro',
+                personil_name: item.pic,
+                pic: item.pic,
+                project_code: item.project || '-',
+                project: item.project || '-',
+                task_name: item.taskName || '-',
+                start_date: item.startDate || '',
+                end_date: item.endDate || '',
+                jo: item.plannedJo ? String(item.plannedJo) : '',
+                kode_jc: item.kodeJc || '',
+                status: 'approved',
+                rev: item.rev || '0',
+                release: item.release || '',
+                type: item.typeDrawing || 'Drawing',
+              }));
+
+              let { data: inserted, error: insErr } = await supabase.from('job_cards').insert(payloads).select('id');
+              if (insErr) {
+                const msg = `${insErr.message || ''} ${(insErr as any).details || ''}`.toLowerCase();
+                const cleaned = payloads.map(p => {
+                  const cp = { ...p };
+                  if (msg.includes('rev')) delete cp.rev;
+                  if (msg.includes('release')) delete cp.release;
+                  if (msg.includes('type')) delete cp.type;
+                  return cp;
+                });
+                const retry = await supabase.from('job_cards').insert(cleaned).select('id');
+                inserted = retry.data;
+              }
+              if (inserted && inserted.length === batch.length) {
+                batch.forEach((item, idx) => {
+                  const newId = String((inserted as any)[idx].id);
+                  idMap.set(item.id, newId);
+                  item.id = newId;
+                });
+              }
+            }
+            if (idMap.size > 0) {
+              setCards(prev => prev.map(c => idMap.has(c.id) ? { ...c, id: idMap.get(c.id)! } : c));
+            }
+          } catch (syncErr) {
+            console.warn('Gagal menyinkronkan jobcard KPI ke database:', syncErr);
+          } finally {
+            isSyncingKpiCardsToDb = false;
+          }
+        })();
+      }
+
+      // Sinkronisasi otomatis tanggal Release dari Google Drive untuk kartu Drawing yang belum punya release
       // 1) Jika proyek adalah CORP2026 dan di deskripsi ada nama proyek (mis. W000314), cari di proyek tsb.
       // 2) Khusus CORP2026 yang tidak menulis kode proyek di deskripsi tapi punya nomor gambar (mis. "E90961.92009 - LIGHTWEIGHT ESTIMATION"),
       //    cari satu per satu di seluruh proyek Drawing Control yang ada di link Google Drive.
-      const missingRelease = rows.filter(r => (r.project || r.taskName) && r.taskName && !r.release);
+      const missingRelease = rows.filter(r =>
+        (r.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing' &&
+        (r.project || r.taskName) &&
+        r.taskName &&
+        !r.release
+      );
       if (missingRelease.length > 0) {
         const targetProjOf = (r: JobCardRow) => resolveDrawingProject(r.project, r.taskName);
         const needsAllDriveSearch = missingRelease.some(r => isCorpProject(targetProjOf(r)) && !!extractDrawingNumber(r.taskName));
@@ -1916,12 +2046,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="text-[11px] text-slate-400">
                   {activePerson.targetRev0 === 0
                     ? 'Belum ada drawing dalam daftar'
-                    : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} total item sudah release`}
+                    : (activePerson.releaseDrawingPct !== null && activePerson.nonReleaseDrawingPct !== null
+                        ? 'Rata-rata Drawing & Non Drawing'
+                        : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} total item sudah release`)}
                 </div>
                 {activePerson.targetRev0 > 0 && (
                   <div className="w-full pt-2.5 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2.5">
                     <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
-                      <div className="text-slate-400 text-xs font-semibold">Release Drawing</div>
+                      <div className="text-slate-400 text-xs font-semibold">Drawing</div>
                       <div className="font-mono text-xl font-extrabold text-amber-400 mt-0.5">
                         {activePerson.releaseDrawingPct !== null ? `${Math.round(activePerson.releaseDrawingPct * 10) / 10}%` : '-'}
                       </div>
@@ -1930,7 +2062,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       </div>
                     </div>
                     <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
-                      <div className="text-slate-400 text-xs font-semibold">Non Release Drawing</div>
+                      <div className="text-slate-400 text-xs font-semibold">Non Drawing</div>
                       <div className="font-mono text-xl font-extrabold text-purple-400 mt-0.5">
                         {activePerson.nonReleaseDrawingPct !== null ? `${Math.round(activePerson.nonReleaseDrawingPct * 10) / 10}%` : '-'}
                       </div>
@@ -1976,8 +2108,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                         <th className="py-2 px-3 text-right">Overtime</th>
                         <th className="py-2 px-3 text-right">Nilai Ts</th>
                         <th className="py-2 px-3 text-right">Hasil Efisiensi JO</th>
-                        <th className="py-2 px-3 text-right">Release Drawing</th>
-                        <th className="py-2 px-3 text-right">Non Release Drawing</th>
+                        <th className="py-2 px-3 text-right">Drawing</th>
+                        <th className="py-2 px-3 text-right">Non Drawing</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -2256,64 +2388,138 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               );
             })()}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
               <h2 className="text-sm font-bold text-white">Data pekerjaan ({activePerson.cards.length})</h2>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="text-slate-400 border-b border-slate-800">
-                      <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
-                      <th className="py-2 px-2.5">Type Drawing</th>
-                      <th className="py-2 px-2.5">Proyek</th>
-                      <th className="py-2 px-2.5">Deskripsi</th>
-                      <th className="py-2 px-2.5 text-center">Rev</th>
-                      <th className="py-2 px-2.5 text-right">Plan JO</th>
-                      <th className="py-2 px-2.5 text-right">Real JO</th>
-                      <th className="py-2 px-2.5">Plan Start</th>
-                      <th className="py-2 px-2.5">Plan Finish</th>
-                      <th className="py-2 px-2.5">Release</th>
-                      <th className="py-2 px-2.5">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800 text-slate-300">
-                    {activePerson.cards.length === 0 && (
-                      <tr><td colSpan={11} className="py-6 text-center text-slate-500 italic">Belum ada penugasan pada periode terpilih.</td></tr>
+              {activePerson.cards.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-500 italic">Belum ada penugasan pada periode terpilih.</div>
+              ) : (() => {
+                const drawingCards = activePerson.cards.filter(c => (c.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing');
+                const nonDrawingCards = activePerson.cards.filter(c => (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing');
+                return (
+                  <div className="space-y-4">
+                    {drawingCards.length > 0 && (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="text-slate-400 border-b border-slate-800">
+                              <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
+                              <th className="py-2 px-2.5">Type</th>
+                              <th className="py-2 px-2.5">Proyek</th>
+                              <th className="py-2 px-2.5">Deskripsi</th>
+                              <th className="py-2 px-2.5 text-center">Rev</th>
+                              <th className="py-2 px-2.5 text-right">Plan JO</th>
+                              <th className="py-2 px-2.5 text-right">Real JO</th>
+                              <th className="py-2 px-2.5">Plan Start</th>
+                              <th className="py-2 px-2.5">Plan Finish</th>
+                              <th className="py-2 px-2.5 text-cyan-300">Release</th>
+                              <th className="py-2 px-2.5">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800 text-slate-300">
+                            {drawingCards.map(c => {
+                              const st = cardStatus(c);
+                              const isDescOnly = !!(c as any).noJobcardDesc;
+                              return (
+                                <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
+                                  <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
+                                    {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
+                                      {isDescOnly ? '(deskripsi)' : '-'}
+                                    </span>}
+                                  </td>
+                                  <td className="py-2 px-2.5">
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
+                                      {c.typeDrawing || 'Drawing'}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
+                                  <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
+                                  <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
+                                  <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
+                                  <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
+                                  <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
+                                  <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
+                                  <td className="py-2 px-2.5 font-mono">
+                                    <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
+                                  </td>
+                                  <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
-                    {activePerson.cards.map(c => {
-                      const st = cardStatus(c);
-                      const isDescOnly = !!(c as any).noJobcardDesc;
-                      return (
-                        <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
-                          <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
-                            {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
-                              {isDescOnly ? '(deskripsi)' : '-'}
-                            </span>}
-                          </td>
-                          <td className="py-2 px-2.5">
-                            <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                              c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
-                              c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
-                              c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                              'bg-blue-500/10 text-blue-300 border-blue-500/30'
-                            }`}>
-                              {c.typeDrawing || 'Drawing'}
-                            </span>
-                          </td>
-                          <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
-                          <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
-                          <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
-                          <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
-                          <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
-                          <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
-                          <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                          <td className="py-2 px-2.5 font-mono text-cyan-300">{formatDisplayDate(c.release)}</td>
-                          <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+
+                    {nonDrawingCards.length > 0 && (
+                      <div className={`overflow-x-auto ${drawingCards.length > 0 ? 'pt-3 border-t border-slate-800' : ''}`}>
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="text-slate-400 border-b border-slate-800">
+                              <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
+                              <th className="py-2 px-2.5">Type</th>
+                              <th className="py-2 px-2.5">Proyek</th>
+                              <th className="py-2 px-2.5">Deskripsi</th>
+                              <th className="py-2 px-2.5 text-center">Rev</th>
+                              <th className="py-2 px-2.5 text-right">Plan JO</th>
+                              <th className="py-2 px-2.5 text-right">Real JO</th>
+                              <th className="py-2 px-2.5">Plan Start</th>
+                              <th className="py-2 px-2.5">Plan Finish</th>
+                              <th className="py-2 px-2.5 text-teal-400">Release Finish</th>
+                              <th className="py-2 px-2.5 text-purple-400">Score</th>
+                              <th className="py-2 px-2.5">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800 text-slate-300">
+                            {nonDrawingCards.map(c => {
+                              const st = cardStatus(c);
+                              const isDescOnly = !!(c as any).noJobcardDesc;
+                              return (
+                                <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
+                                  <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
+                                    {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
+                                      {isDescOnly ? '(deskripsi)' : '-'}
+                                    </span>}
+                                  </td>
+                                  <td className="py-2 px-2.5">
+                                    <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                      c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                      c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                      c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                      'bg-slate-800 text-slate-300 border-slate-700'
+                                    }`}>
+                                      {c.typeDrawing}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
+                                  <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
+                                  <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
+                                  <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
+                                  <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
+                                  <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
+                                  <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
+                                  <td className="py-2 px-2.5 font-mono text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</td>
+                                  <td className="py-2 px-2.5 font-mono">
+                                    {typeof c.score === 'number' && !isNaN(c.score) ? (
+                                      <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                        {Math.round(c.score * 10) / 10}%
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
+                                    )}
+                                  </td>
+                                  <td className={`py-2 px-2.5 font-semibold ${typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
+                                    {typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         )}
