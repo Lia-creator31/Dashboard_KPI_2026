@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import KpiDashboardPage from './KpiDashboardPage';
 import RekapAbsensiDivisiPage, { DivisiGroup } from './RekapAbsensiDivisiPage';
-import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, TASK_TYPE_OPTIONS, calculatePlanFinish } from '../lib/projectCandidates';
+import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, TASK_TYPE_OPTIONS, calculatePlanFinish, calculateRealJoFromReleaseFinish } from '../lib/projectCandidates';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
   Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles,
@@ -61,6 +61,7 @@ interface TaskItem {
   rev?: string;
   realJo?: string;
   release?: string;
+  releaseFinish?: string;
   status?: string;
   type?: string;
   deskripsi?: string;
@@ -351,6 +352,21 @@ function saveLocalType(id: string, val: string) {
     const map = JSON.parse(localStorage.getItem('task_type_map') || '{}');
     map[id] = val;
     localStorage.setItem('task_type_map', JSON.stringify(map));
+  } catch {}
+}
+
+function getLocalReleaseFinish(id: string, defaultVal: string = ''): string {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_release_finish_map') || '{}');
+    return map[id] !== undefined ? String(map[id]) : defaultVal;
+  } catch { return defaultVal; }
+}
+
+function saveLocalReleaseFinish(id: string, val: string) {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_release_finish_map') || '{}');
+    map[id] = val;
+    localStorage.setItem('task_release_finish_map', JSON.stringify(map));
   } catch {}
 }
 
@@ -1808,6 +1824,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     drawingName: '',
     startDate: '',
     endDate: '',
+    releaseFinish: '',
     jo: '',
     kodeJc: '',
     rev: '0',
@@ -1836,6 +1853,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const [isImportingJobcard, setIsImportingJobcard] = useState(false);
   const [editingReleaseId, setEditingReleaseId] = useState<string | null>(null);
   const [editingReleaseVal, setEditingReleaseVal] = useState<string>('');
+  const [editingReleaseFinishId, setEditingReleaseFinishId] = useState<string | null>(null);
+  const [editingReleaseFinishVal, setEditingReleaseFinishVal] = useState<string>('');
   const [editingScoreId, setEditingScoreId] = useState<string | null>(null);
   const [editingScoreVal, setEditingScoreVal] = useState<string>('');
   const [drawingControlMap, setDrawingControlMap] = useState<Record<string, DrawingControlRow[]>>({});
@@ -1876,10 +1895,13 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             ? Number(row.score)
             : (scoreMatch ? Number(scoreMatch[1]) : null);
           const persistedScore = dbScore !== null && !isNaN(dbScore) ? dbScore : null;
+          const persistedReleaseFinish = (row.release_finish !== undefined && row.release_finish !== null && String(row.release_finish).trim() !== '')
+            ? String(row.release_finish).trim()
+            : getLocalReleaseFinish(row.id, '');
           const item: TaskItem = {
             id: row.id, biroName: row.biro_name || '', project: row.project || '', taskName: row.task_name || '',
             startDate: row.start_date || '', endDate: row.end_date || '', pic: row.pic || row.personil_name || '', jo: row.jo || '',
-            kodeJc: row.kode_jc || '', rev: persistedRev, release: persistedRelease, realJo: row.real_jc || row.realJo || '',
+            kodeJc: row.kode_jc || '', rev: persistedRev, release: persistedRelease, releaseFinish: persistedReleaseFinish, realJo: row.real_jc || row.realJo || '',
             status: row.status || '',
             type: row.type || getLocalType(row.id, 'Drawing'),
             deskripsi: row.deskripsi || row.task_name || '',
@@ -2772,6 +2794,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       drawingName: parts.drawingName,
       startDate: task.startDate || '',
       endDate: task.endDate || '',
+      releaseFinish: task.releaseFinish || getLocalReleaseFinish(task.id, ''),
       jo: task.jo || '',
       kodeJc: task.kodeJc || '',
       rev: task.rev || '0',
@@ -2806,6 +2829,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       : editFormData.jo;
     const nextStatus = trimmedKodeJc ? 'approved' : (editingTask.status || 'pending');
     const typeVal = editFormData.type || editingTask.type || 'Drawing';
+    const releaseFinishVal = editFormData.releaseFinish ? editFormData.releaseFinish.trim() : '';
     const updatePayload: any = {
       project: editFormData.project,
       project_code: editFormData.project,
@@ -2817,6 +2841,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       status: nextStatus,
       rev: revVal,
       release: releaseVal,
+      release_finish: releaseFinishVal,
       type: typeVal,
     };
     let { error } = await supabase
@@ -2826,7 +2851,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     if (error) {
       const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
       if (msg.includes('rev')) delete updatePayload.rev;
-      if (msg.includes('release')) delete updatePayload.release;
+      if (msg.includes('release_finish')) delete updatePayload.release_finish;
+      else if (msg.includes('release')) delete updatePayload.release;
       if (msg.includes('type')) delete updatePayload.type;
       const retry = await supabase.from('job_cards').update(updatePayload).eq('id', editingTask.id);
       error = retry.error;
@@ -2843,6 +2869,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       return;
     }
     saveLocalRelease(editingTask.id, releaseVal);
+    saveLocalReleaseFinish(editingTask.id, releaseFinishVal);
     saveLocalType(editingTask.id, typeVal);
     const updatedItem: TaskItem = {
       ...editingTask,
@@ -2855,6 +2882,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       status: nextStatus,
       rev: revVal,
       release: releaseVal,
+      releaseFinish: releaseFinishVal,
       type: typeVal,
     };
     if (accessMode === 'subkon' || SUBCON_WO_PREFIX_RE.test(String(updatedItem.kodeJc || '').trim())) {
@@ -3079,6 +3107,28 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     });
     setEditingScoreId(null);
     setEditingScoreVal('');
+  };
+
+  const handleQuickSaveReleaseFinish = async (taskId: string, newVal: string) => {
+    const trimmed = newVal.trim();
+    const { error } = await supabase.from('job_cards').update({ release_finish: trimmed }).eq('id', taskId);
+    if (error) {
+      const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+      if (!msg.includes('release_finish')) {
+        alert('Gagal menyimpan Release Finish: ' + error.message);
+        return;
+      }
+    }
+    saveLocalReleaseFinish(taskId, trimmed);
+    setManualTasks(prev => {
+      const next = { ...prev };
+      Object.keys(next).forEach(k => {
+        next[k] = next[k].map(t => t.id === taskId ? { ...t, releaseFinish: trimmed } : t);
+      });
+      return next;
+    });
+    setEditingReleaseFinishId(null);
+    setEditingReleaseFinishVal('');
   };
 
   const handleQuickSaveRelease = async (taskId: string, newVal: string) => {
@@ -4598,6 +4648,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                         <th className="py-2 px-2.5 text-center font-mono">Rev</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Start</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
+                                        <th className="py-2 px-2.5 font-mono text-teal-400">Release Finish</th>
                                         <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
                                         <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-300">Release</th>
@@ -4606,7 +4657,11 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                       <tbody className="divide-y divide-slate-800 text-slate-300">
                                         {drawingTasks.map((task, tIdx) => {
                                           const jcKey = cleanText(task.kodeJc || '');
-                                          const calculatedRealHours = getRealHoursForTask(task.pic, task.kodeJc);
+                                          const effectiveStart = task.startDate || (jcKey && hourPlannerMap[jcKey]?.start) || '';
+                                          const realJoFromFinish = calculateRealJoFromReleaseFinish(effectiveStart, task.releaseFinish || '');
+                                          const calculatedRealHours = realJoFromFinish !== null
+                                            ? realJoFromFinish
+                                            : getRealHoursForTask(task.pic, task.kodeJc);
                                           const rawJo = task.jo ? String(task.jo).replace(/^#+/, '').trim() : '';
                                           const displayPlanJo = (rawJo && rawJo !== '-')
                                             ? rawJo
@@ -4623,8 +4678,30 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                               <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
                                               <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
                                               <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
-                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate || (jcKey && hourPlannerMap[jcKey]?.start))}</td>
+                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(effectiveStart)}</td>
                                               <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
+                                              <td className="py-2 px-2.5 font-mono text-[11px]">
+                                                {editingReleaseFinishId === task.id ? (
+                                                  <div className="flex items-center gap-1">
+                                                    <input type="date" value={editingReleaseFinishVal} onChange={(e) => setEditingReleaseFinishVal(e.target.value)}
+                                                      style={{ colorScheme: 'dark' }} className="px-1.5 py-0.5 bg-slate-900 border border-teal-500 rounded text-xs text-white" autoFocus />
+                                                    <button onClick={() => handleQuickSaveReleaseFinish(task.id, editingReleaseFinishVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Release Finish">
+                                                      <Check className="w-3 h-3" />
+                                                    </button>
+                                                    <button onClick={() => setEditingReleaseFinishId(null)} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
+                                                      <X className="w-3 h-3" />
+                                                    </button>
+                                                  </div>
+                                                ) : (
+                                                  <div className="flex items-center gap-1.5 group">
+                                                    <span className="text-teal-300 font-semibold">{formatDisplayDate(task.releaseFinish)}</span>
+                                                    <button onClick={(e) => { e.stopPropagation(); setEditingReleaseFinishId(task.id); setEditingReleaseFinishVal(parseToStandardDate(task.releaseFinish) || ''); }}
+                                                      className="p-0.5 rounded text-slate-400 hover:text-teal-300 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100" title="Edit Tanggal Release Finish (1 hari = 8 jam Real JO)">
+                                                      <Pencil className="w-3 h-3" />
+                                                    </button>
+                                                  </div>
+                                                )}
+                                              </td>
                                               <td className="py-2 px-2.5 font-mono text-violet-300">{displayPlanJo}</td>
                                               <td className="py-2 px-2.5 font-mono font-bold">
                                                 {calculatedRealHours !== undefined ? (
@@ -4697,6 +4774,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                         <th className="py-2 px-2.5 text-center font-mono">Rev</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Start</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
+                                        <th className="py-2 px-2.5 font-mono text-teal-400">Release Finish</th>
                                         <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
                                         <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
                                         <th className="py-2 px-2.5 font-mono text-purple-400">Score</th>
@@ -4705,7 +4783,11 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                       <tbody className="divide-y divide-slate-800 text-slate-300">
                                         {nonDrawingTasks.map((task, tIdx) => {
                                           const jcKey = cleanText(task.kodeJc || '');
-                                          const calculatedRealHours = getRealHoursForTask(task.pic, task.kodeJc);
+                                          const effectiveStart = task.startDate || (jcKey && hourPlannerMap[jcKey]?.start) || '';
+                                          const realJoFromFinish = calculateRealJoFromReleaseFinish(effectiveStart, task.releaseFinish || '');
+                                          const calculatedRealHours = realJoFromFinish !== null
+                                            ? realJoFromFinish
+                                            : getRealHoursForTask(task.pic, task.kodeJc);
                                           const rawJo = task.jo ? String(task.jo).replace(/^#+/, '').trim() : '';
                                           const displayPlanJo = (rawJo && rawJo !== '-')
                                             ? rawJo
@@ -4727,8 +4809,30 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                               <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
                                               <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
                                               <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
-                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate || (jcKey && hourPlannerMap[jcKey]?.start))}</td>
+                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(effectiveStart)}</td>
                                               <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
+                                              <td className="py-2 px-2.5 font-mono text-[11px]">
+                                                {editingReleaseFinishId === task.id ? (
+                                                  <div className="flex items-center gap-1">
+                                                    <input type="date" value={editingReleaseFinishVal} onChange={(e) => setEditingReleaseFinishVal(e.target.value)}
+                                                      style={{ colorScheme: 'dark' }} className="px-1.5 py-0.5 bg-slate-900 border border-teal-500 rounded text-xs text-white" autoFocus />
+                                                    <button onClick={() => handleQuickSaveReleaseFinish(task.id, editingReleaseFinishVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Release Finish">
+                                                      <Check className="w-3 h-3" />
+                                                    </button>
+                                                    <button onClick={() => setEditingReleaseFinishId(null)} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
+                                                      <X className="w-3 h-3" />
+                                                    </button>
+                                                  </div>
+                                                ) : (
+                                                  <div className="flex items-center gap-1.5 group">
+                                                    <span className="text-teal-300 font-semibold">{formatDisplayDate(task.releaseFinish)}</span>
+                                                    <button onClick={(e) => { e.stopPropagation(); setEditingReleaseFinishId(task.id); setEditingReleaseFinishVal(parseToStandardDate(task.releaseFinish) || ''); }}
+                                                      className="p-0.5 rounded text-slate-400 hover:text-teal-300 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100" title="Edit Tanggal Release Finish (1 hari = 8 jam Real JO)">
+                                                      <Pencil className="w-3 h-3" />
+                                                    </button>
+                                                  </div>
+                                                )}
+                                              </td>
                                               <td className="py-2 px-2.5 font-mono text-violet-300">{displayPlanJo}</td>
                                               <td className="py-2 px-2.5 font-mono font-bold">
                                                 {calculatedRealHours !== undefined ? (
@@ -5275,6 +5379,25 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   />
                 </div>
               </div>
+              {accessMode === 'organik' && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-400">Release Finish <span className="text-[10px] text-teal-400">(1 hari kerja = 8 jam Real JO)</span></label>
+                    {editFormData.startDate && editFormData.releaseFinish && (
+                      <span className="text-[10px] text-emerald-400 font-mono font-bold">
+                        Real JO: {calculateRealJoFromReleaseFinish(editFormData.startDate, editFormData.releaseFinish)} Jam
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="date"
+                    value={editFormData.releaseFinish}
+                    onChange={(e) => setEditFormData(prev => ({ ...prev, releaseFinish: e.target.value }))}
+                    style={{ colorScheme: 'dark' }}
+                    className="w-full px-3 py-2 bg-slate-950 border border-teal-700/60 rounded-lg text-white focus:outline-none cursor-pointer"
+                  />
+                </div>
+              )}
               <div className="pt-3 border-t border-slate-800 flex justify-end gap-2">
                 <button
                   type="button"
