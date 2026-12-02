@@ -1133,7 +1133,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         const hp = key ? hourPlanner[key] : undefined;
         const normStart = normalizeDate(row.start_date || hp?.start);
         const normReleaseFinish = normalizeDate(rawReleaseFinish);
-        const realJoFromFinish = calculateRealJoFromReleaseFinish(normStart, normReleaseFinish);
+        const resolvedType = row.type || typeLocal[row.id] || 'Drawing';
+        const isRowNonDrawing = String(resolvedType).trim().toLowerCase() !== 'drawing';
+        const realJoFromFinish = isRowNonDrawing ? calculateRealJoFromReleaseFinish(normStart, normReleaseFinish) : null;
         const computedRealJo = realJoFromFinish !== null
           ? realJoFromFinish
           : (key ? realHoursFor(pic, key) + (tsMap.get(key) || 0) : 0);
@@ -1149,9 +1151,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           kodeJc,
           rev: rawRev.trim() || '0',
           release: normalizeDate(rawRelease),
-          releaseFinish: normReleaseFinish,
+          releaseFinish: isRowNonDrawing ? normReleaseFinish : '',
           realJo: computedRealJo,
-          typeDrawing: row.type || typeLocal[row.id] || 'Drawing',
+          typeDrawing: resolvedType,
           score: parsedScore,
         };
       }).filter((r: JobCardRow) => {
@@ -2342,7 +2344,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
                           <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
                           <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                          <td className="py-2 px-2.5 font-mono text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</td>
+                          <td className="py-2 px-2.5 font-mono text-teal-300">{isNonDrawing ? formatDisplayDate(c.releaseFinish || '') : '-'}</td>
                           <td className="py-2 px-2.5 font-mono">
                             {isNonDrawing ? (
                               typeof c.score === 'number' && !isNaN(c.score) ? (
