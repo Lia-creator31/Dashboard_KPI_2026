@@ -2496,7 +2496,6 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                         <th className="py-2 px-2.5 text-center font-mono">Rev</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Start</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
-                                        <th className="py-2 px-2.5 font-mono text-teal-400">Release Finish</th>
                                         <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
                                         <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-300">Release</th>
@@ -2505,10 +2504,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                       <tbody className="divide-y divide-slate-800 text-slate-300">
                                         {drawingTasks.map((task, tIdx) => {
                                           const jcKey = cleanText(task.kodeJc || '');
-                                          const realJoFromFinish = calculateRealJoFromReleaseFinish(task.startDate, task.releaseFinish || '');
-                                          const calculatedRealHours = realJoFromFinish !== null
-                                            ? realJoFromFinish
-                                            : (jcKey ? realisasiMap.get(jcKey) : undefined);
+                                          const calculatedRealHours = jcKey ? realisasiMap.get(jcKey) : undefined;
                                           return (
                                             <tr key={task.id} className="hover:bg-slate-900/40">
                                               <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
@@ -2523,28 +2519,6 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                               <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
                                               <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate)}</td>
                                               <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate)}</td>
-                                              <td className="py-2 px-2.5 font-mono text-[11px]">
-                                                {editingReleaseFinishId === task.id ? (
-                                                  <div className="flex items-center gap-1">
-                                                    <input type="date" value={editingReleaseFinishVal} onChange={(e) => setEditingReleaseFinishVal(e.target.value)}
-                                                      style={{ colorScheme: 'dark' }} className="px-1.5 py-0.5 bg-slate-900 border border-teal-500 rounded text-xs text-white" autoFocus />
-                                                    <button onClick={() => handleQuickSaveReleaseFinish(task.id, editingReleaseFinishVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Release Finish">
-                                                      <Check className="w-3 h-3" />
-                                                    </button>
-                                                    <button onClick={() => setEditingReleaseFinishId(null)} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
-                                                      <X className="w-3 h-3" />
-                                                    </button>
-                                                  </div>
-                                                ) : (
-                                                  <div className="flex items-center gap-1.5 group">
-                                                    <span className="text-teal-300 font-semibold">{formatDisplayDate(task.releaseFinish)}</span>
-                                                    <button onClick={(e) => { e.stopPropagation(); setEditingReleaseFinishId(task.id); setEditingReleaseFinishVal(parseToStandardDate(task.releaseFinish) || ''); }}
-                                                      className="p-0.5 rounded text-slate-400 hover:text-teal-300 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100" title="Edit Tanggal Release Finish (1 hari = 8 jam Real JO)">
-                                                      <Pencil className="w-3 h-3" />
-                                                    </button>
-                                                  </div>
-                                                )}
-                                              </td>
                                               <td className="py-2 px-2.5 font-mono text-violet-300">{task.jo ? String(task.jo).replace(/^#+/, '') : '-'}</td>
                                               <td className="py-2 px-2.5 font-mono font-bold">
                                                 {calculatedRealHours !== undefined ? (
@@ -2617,9 +2591,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                         <th className="py-2 px-2.5 text-center font-mono">Rev</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Start</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
-                                        <th className="py-2 px-2.5 font-mono text-teal-400">Release Finish</th>
                                         <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
                                         <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
+                                        <th className="py-2 px-2.5 font-mono text-teal-400">Release Finish</th>
                                         <th className="py-2 px-2.5 font-mono text-purple-400">Score</th>
                                         <th className="py-2 px-2.5 text-center w-20">Aksi</th>
                                       </tr></thead>
@@ -2649,6 +2623,12 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                               <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
                                               <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate)}</td>
                                               <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate)}</td>
+                                              <td className="py-2 px-2.5 font-mono text-violet-300">{task.jo ? String(task.jo).replace(/^#+/, '') : '-'}</td>
+                                              <td className="py-2 px-2.5 font-mono font-bold">
+                                                {calculatedRealHours !== undefined ? (
+                                                  <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100} Jam</span>
+                                                ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
+                                              </td>
                                               <td className="py-2 px-2.5 font-mono text-[11px]">
                                                 {editingReleaseFinishId === task.id ? (
                                                   <div className="flex items-center gap-1">
@@ -2670,12 +2650,6 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                                     </button>
                                                   </div>
                                                 )}
-                                              </td>
-                                              <td className="py-2 px-2.5 font-mono text-violet-300">{task.jo ? String(task.jo).replace(/^#+/, '') : '-'}</td>
-                                              <td className="py-2 px-2.5 font-mono font-bold">
-                                                {calculatedRealHours !== undefined ? (
-                                                  <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100} Jam</span>
-                                                ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
                                               </td>
                                               <td className="py-2 px-2.5 font-mono text-[11px]">
                                                 {editingScoreId === task.id ? (
@@ -3281,8 +3255,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                 </div>
               </div>
 
-              {/* Baris 6: Release Finish (menghitung Real JO otomatis 1 hari kerja = 8 jam) */}
-              {accessMode === 'organik' && (
+              {/* Baris 6: Release Finish (khusus Non-Drawing, menghitung Real JO otomatis 1 hari kerja = 8 jam) */}
+              {accessMode === 'organik' && (editFormData.type || 'Drawing').trim().toLowerCase() !== 'drawing' && (
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-slate-400">Release Finish <span className="text-[10px] text-teal-400">(1 hari kerja = 8 jam Real JO)</span></label>
