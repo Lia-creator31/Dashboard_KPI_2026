@@ -1,41 +1,31 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-display: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --ink: #e8edf5;
-  --muted: #8b98aa;
-  --surface: #111927;
-  --surface-raised: #172235;
-  --line: #26354a;
-  --accent: #f2b84b;
-  --accent-soft: rgba(242, 184, 75, .14);
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @layer base {
   html {
     scroll-behavior: smooth;
-    background-color: #0b111e;
-    color: #e2e8f0;
+    background-color: #f8fafc;
+    color: #0f172a;
+    color-scheme: light;
   }
   body {
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    background-color: #0b111e;
-    color: var(--ink);
-    letter-spacing: -0.005em;
+    background-color: #f8fafc;
+    color: #0f172a;
+    letter-spacing: -0.01em;
     line-height: 1.5;
   }
-  button, input, select, textarea { font: inherit; }
-  button { transition: background-color .16s ease, border-color .16s ease, color .16s ease, transform .16s ease; }
-  button:active { transform: translateY(1px); }
-  ::selection { background: var(--accent); color: #111927; }
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-display);
     letter-spacing: -0.02em;
@@ -51,121 +41,167 @@
     font-weight: 600;
     letter-spacing: 0.02em;
   }
-  /* Penyempurnaan kontras & ketajaman komponen agar terlihat seperti aplikasi engineering profesional (bukan template AI) */
-  .bg-slate-950 {
-    background-color: #0b111e !important;
+  input, select, textarea {
+    color-scheme: light !important;
   }
-  .bg-slate-900 {
-    background-color: #111927 !important;
-  }
-  .border-slate-800 {
-    border-color: #1e293b !important;
-  }
-  .border-slate-700 {
-    border-color: #293548 !important;
-  }
-  /* Radius tenang: hierarchy datang dari spacing dan garis, bukan bubble cards */
-  .rounded-2xl { border-radius: 0.5rem !important; }
-  .rounded-xl { border-radius: 0.375rem !important; }
-  .rounded-lg { border-radius: 0.3rem !important; }
-  .shadow-lg, .shadow-xl, .shadow-2xl { box-shadow: 0 12px 30px rgba(0, 0, 0, .18) !important; }
-  .text-slate-400, .text-slate-500 { color: var(--muted) !important; }
-  /* Light theme: white canvas with the same editorial hierarchy and amber accent. */
-  .light { --ink: #172235; --muted: #5f6b7a; --surface: #ffffff; --surface-raised: #f3f5f8; --line: #d8dee7; --accent: #b87908; --accent-soft: rgba(184, 121, 8, .12); min-height: 100vh; background: #ffffff; color: var(--ink); }
-  .light header, .light header.sticky, .light header[class*="sticky"] { background-color: rgba(255, 255, 255, .96) !important; background-image: none !important; border-bottom-color: #d8dee7 !important; color: #172235 !important; }
-  .light header .text-white, .light header .text-slate-300 { color: #172235 !important; }
-  .light header .text-slate-400, .light header .text-slate-500 { color: #5f6b7a !important; }
-  .light header .bg-slate-800, .light header .bg-slate-900, .light header [class*="bg-[#0b111e"] { background-color: #f3f5f8 !important; }
-  .light .bg-slate-950, .light .bg-\[\#0b111e\] { background-color: #f7f9fb !important; }
-  .light .bg-slate-900, .light .bg-\[\#111927\] { background-color: #ffffff !important; }
-  .light .bg-slate-800, .light .bg-\[\#172235\] { background-color: #f3f5f8 !important; }
-  .light .border-slate-800, .light .border-slate-700 { border-color: #d8dee7 !important; }
-  .light .text-white { color: #172235 !important; }
-  .light .text-slate-300 { color: #465467 !important; }
-  .light .text-slate-400, .light .text-slate-500 { color: #5f6b7a !important; }
-  .light .hover\:bg-slate-900:hover, .light .hover\:bg-slate-800:hover, .light .hover\:bg-\[\#172235\]:hover { background-color: #edf1f5 !important; }
-  .light .theme-toggle { background-color: #172235 !important; color: #f2b84b !important; border-color: #34445a !important; }
-  .light .organik-toolbar button, .light .organik-toolbar input, .light .master-data-toolbar, .light .master-data-toolbar label, .light .master-data-toolbar span { color: #111827 !important; }
-  .light .organik-toolbar button svg, .light .master-data-toolbar svg { color: #111827 !important; }
-  .light .organik-toolbar input { background-color: #ffffff !important; }
-  .light .organik-toolbar button.text-white { color: #111827 !important; }
-  .light button.export-action { color: #111827 !important; }
-  .light .kpi-portal-button { color: #111827 !important; }
-  .light .kpi-department-card, .light .kpi-department-card * { color: #111827 !important; }
-  .light .kpi-department-card .text-slate-400, .light .kpi-department-card .text-slate-500 { color: #111827 !important; }
-  .light .kpi-title-mark { color: rgba(184, 121, 8, .16) !important; }
-  .light .rendal-user-name { color: #111827 !important; border-left-color: #111827 !important; }
-  .light .rendal-portal-button, .light .rendal-logout-button { color: #111827 !important; border-color: #111827 !important; }
-  .light .rendal-portal-button:hover,
-  .light .rendal-portal-button:hover:focus,
-  .light .rendal-portal-button:hover:active,
-  .light button.rendal-portal-button:hover { background-color: #111827 !important; color: #ffffff !important; border-color: #111827 !important; }
-  .light .rendal-portal-button:hover,
-  .light .rendal-portal-button:hover * { color: #ffffff !important; }
-  .light .rendal-logout-button:hover { background-color: #fff1f2 !important; color: #991b1b !important; border-color: #991b1b !important; }
-  .light .kembali-button { background-color: #ffffff !important; color: #111827 !important; border-color: #111827 !important; }
-  .light .kembali-button svg { color: #111827 !important; }
-  .light .kembali-button:hover { background-color: #111827 !important; color: #ffffff !important; border-color: #111827 !important; }
-  .light .kembali-button:hover svg { color: #ffffff !important; }
-  .light button.bg-slate-800 { background-color: #ffffff !important; color: #111827 !important; border-color: #111827 !important; }
-  .light button.bg-slate-800 svg { color: #111827 !important; }
-  .light button.bg-slate-800:hover { background-color: #111827 !important; color: #ffffff !important; border-color: #111827 !important; }
-  .light button.bg-slate-800:hover svg { color: #ffffff !important; }
-  .bureau-action-button { min-height: 35px; line-height: 1.2; white-space: nowrap; width: auto; min-width: 0; padding-left: 16px; padding-right: 16px; border: 0 !important; border-radius: 9999px !important; background-color: #f0f0f0 !important; color: #171717 !important; transition: background-color .15s ease, color .15s ease, transform .15s ease; }
-  .bureau-action-button:hover { background-color: #d9d9d9 !important; color: #171717 !important; transform: translateY(-1px); }
-  .bureau-action-button.bureau-action-active { background-color: #171717 !important; color: #ffffff !important; font-weight: 600; }
-  .bureau-action-button.bureau-action-active:hover { background-color: #303030 !important; color: #ffffff !important; }
-  .light .bureau-action-button { background-color: #171717 !important; color: #ffffff !important; }
-  .light .bureau-action-button:hover { background-color: #303030 !important; color: #ffffff !important; }
-  .organik-detail-tabs .bureau-action-button { background-color: #f0f0f0 !important; color: #171717 !important; }
-  .organik-detail-tabs .bureau-action-button:hover { background-color: #d9d9d9 !important; color: #171717 !important; }
-  .organik-detail-tabs .bureau-action-button.bureau-action-active { background-color: #171717 !important; color: #ffffff !important; }
-  .light .organik-detail-tabs { background-color: #f0f0f0 !important; border-color: #d8dee7 !important; }
-  .light .organik-detail-tabs .bureau-action-button { background-color: #ffffff !important; color: #171717 !important; }
-  .light .organik-detail-tabs .bureau-action-button:hover { background-color: #e5e7eb !important; color: #171717 !important; }
-  .light .organik-detail-tabs .bureau-action-button.bureau-action-active { background-color: #171717 !important; color: #ffffff !important; }
-  .light .organik-detail-tabs .bureau-action-button.bureau-action-active:hover { background-color: #303030 !important; color: #ffffff !important; }
-  .organik-toolbar-action { border-radius: 0 !important; }
-  .organik-toolbar-planner { background-color: #b7791f !important; border-color: #d69e2e !important; color: #ffffff !important; }
-  .organik-toolbar-planner:hover { background-color: #d69e2e !important; color: #ffffff !important; }
-  .organik-toolbar-planner svg { color: #f6c35b !important; }
-  .organik-toolbar-kpi { background-color: #176b87 !important; border-color: #2b9cc0 !important; color: #ffffff !important; }
-  .organik-toolbar-kpi:hover { background-color: #238aaa !important; color: #ffffff !important; }
-  .organik-toolbar-kpi svg { color: #ffffff !important; }
-  .organik-toolbar-attendance { background-color: #475569 !important; border-color: #64748b !important; color: #ffffff !important; }
-  .organik-toolbar-attendance:hover { background-color: #64748b !important; color: #ffffff !important; }
-  .organik-toolbar-attendance svg { color: #ffffff !important; }
-  .light .organik-toolbar-action { background-color: #ffffff !important; color: #5f6b7a !important; border-color: #d8dee7 !important; }
-  .light .organik-toolbar-planner { background-color: #b7791f !important; border-color: #d69e2e !important; color: #ffffff !important; }
-  .light .organik-toolbar-planner:hover { background-color: #d69e2e !important; color: #ffffff !important; }
-  .light .organik-toolbar-kpi { background-color: #176b87 !important; border-color: #2b9cc0 !important; color: #ffffff !important; }
-  .light .organik-toolbar-kpi:hover { background-color: #238aaa !important; color: #ffffff !important; }
-  .light .organik-toolbar-attendance { background-color: #475569 !important; border-color: #64748b !important; color: #ffffff !important; }
-  .light .organik-toolbar-attendance:hover { background-color: #64748b !important; color: #ffffff !important; }
-  .light .organik-toolbar-action:hover { background-color: #f3f5f8 !important; color: #172235 !important; border-color: #b9c3d0 !important; }
-  .light .organik-toolbar-action svg { color: inherit !important; }
-  .rendal-hero-mark { color: rgba(255, 255, 255, .18); }
-  .light .rendal-hero-mark { color: rgba(23, 34, 53, .10); }
 
-  .kpi-legend-item { min-height: 40px; display: inline-flex; align-items: center; gap: 9px; padding: 0 4px; color: #e8edf5; font-size: 13px; line-height: 1.2; white-space: nowrap; }
-  .kpi-legend-mark { width: 22px; height: 4px; flex: 0 0 22px; background: var(--legend-color); }
-  .kpi-legend-label { color: #e8edf5; font-weight: 700; }
-  .kpi-legend-range { color: #aeb9c8; font-family: 'IBM Plex Mono', monospace; font-size: 12px; font-weight: 500; margin-left: 2px; }
-  .kpi-legend-range::before { content: '·'; margin-right: 9px; color: #64748b; }
-  .light .kpi-legend-item { color: #172235; }
-  .light .kpi-legend-label { color: #172235; }
-  .light .kpi-legend-range { color: #4b5563; }
-  .light .kpi-legend-range::before { color: #7b8794; }
-  .light input, .light select, .light textarea { color: #172235 !important; background-color: #ffffff !important; border-color: #c7d0dc !important; }
-  .light input::placeholder, .light textarea::placeholder { color: #718096 !important; }
-  .light .shadow-lg, .light .shadow-xl, .light .shadow-2xl { box-shadow: 0 8px 24px rgba(23, 34, 53, .08) !important; }
-  html:has(.light), body:has(.light) { background-color: #ffffff; color: #172235; }
-  .border-slate-800, .border-slate-700 { border-color: var(--line) !important; }
-  .bg-slate-900 { background-color: var(--surface) !important; }
-  .bg-slate-800 { background-color: var(--surface-raised) !important; }
-  .text-blue-400, .text-blue-500, .text-indigo-400, .text-indigo-500 { color: var(--accent) !important; }
-  .bg-blue-600, .bg-indigo-600 { background-color: var(--accent) !important; color: #111927 !important; }
-  .hover\:bg-blue-700:hover, .hover\:bg-indigo-700:hover { background-color: #e0a83f !important; }
+  /* ===== MODE TERANG (LIGHT MODE) GLOBAL ===== */
+  .bg-slate-950,
+  .bg-slate-950\/90,
+  .bg-slate-950\/80,
+  .bg-slate-950\/75,
+  .bg-slate-950\/60,
+  .bg-slate-950\/50,
+  .bg-slate-950\/40 {
+    background-color: #f8fafc !important;
+  }
+
+  .bg-slate-900,
+  .bg-slate-900\/95,
+  .bg-slate-900\/90,
+  .bg-slate-900\/80,
+  .bg-slate-900\/70,
+  .bg-slate-900\/60,
+  .bg-slate-900\/50,
+  .bg-slate-900\/40 {
+    background-color: #ffffff !important;
+  }
+
+  .bg-slate-800,
+  .bg-slate-800\/80,
+  .bg-slate-800\/60,
+  .bg-slate-800\/50,
+  .bg-slate-800\/40 {
+    background-color: #f1f5f9 !important;
+  }
+
+  .hover\:bg-slate-800:hover,
+  .hover\:bg-slate-800\/40:hover,
+  .hover\:bg-slate-700:hover,
+  .hover\:bg-slate-900\/50:hover,
+  .hover\:bg-slate-950\/50:hover,
+  .hover\:bg-slate-950\/60:hover {
+    background-color: #e2e8f0 !important;
+  }
+
+  .border-slate-800,
+  .border-slate-800\/80,
+  .border-slate-800\/60 {
+    border-color: #e2e8f0 !important;
+  }
+
+  .border-slate-700,
+  .border-slate-700\/80 {
+    border-color: #cbd5e1 !important;
+  }
+
+  .divide-slate-800 > :not([hidden]) ~ :not([hidden]),
+  .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]) {
+    border-color: #e2e8f0 !important;
+  }
+
+  /* Teks utama & sekunder di mode terang */
+  .text-white,
+  .text-slate-100 {
+    color: #0f172a !important;
+  }
+  .text-slate-200 {
+    color: #1e293b !important;
+  }
+  .text-slate-300 {
+    color: #334155 !important;
+  }
+  .text-slate-400 {
+    color: #475569 !important;
+  }
+  .text-slate-500,
+  .text-slate-600 {
+    color: #64748b !important;
+  }
+  .hover\:text-white:hover {
+    color: #0f172a !important;
+  }
+
+  /* Aksen warna agar tetap tajam & mudah dibaca di atas latar putih */
+  .text-blue-300,
+  .text-blue-400 {
+    color: #1d4ed8 !important;
+  }
+  .text-sky-300,
+  .text-sky-400 {
+    color: #0369a1 !important;
+  }
+  .text-cyan-300,
+  .text-cyan-400 {
+    color: #0e7490 !important;
+  }
+  .text-emerald-300,
+  .text-emerald-400 {
+    color: #047857 !important;
+  }
+  .text-purple-300,
+  .text-purple-400 {
+    color: #7e22ce !important;
+  }
+  .text-violet-300,
+  .text-violet-400 {
+    color: #6d28d9 !important;
+  }
+  .text-indigo-300,
+  .text-indigo-400 {
+    color: #4338ca !important;
+  }
+  .text-amber-300,
+  .text-amber-400 {
+    color: #b45309 !important;
+  }
+  .text-rose-300,
+  .text-rose-400 {
+    color: #be123c !important;
+  }
+  .text-red-300,
+  .text-red-400 {
+    color: #dc2626 !important;
+  }
+
+  /* Pertahankan teks putih pada tombol & badge berwarna solid */
+  .bg-blue-600.text-white, .bg-blue-500.text-white, .bg-blue-700.text-white,
+  .bg-emerald-600.text-white, .bg-emerald-500.text-white, .bg-emerald-700.text-white,
+  .bg-purple-600.text-white, .bg-purple-500.text-white, .bg-purple-700.text-white,
+  .bg-indigo-600.text-white, .bg-indigo-500.text-white, .bg-indigo-700.text-white,
+  .bg-rose-600.text-white, .bg-rose-500.text-white,
+  .bg-red-600.text-white, .bg-red-500.text-white,
+  .bg-amber-600.text-white, .bg-amber-500.text-white,
+  .bg-cyan-600.text-white, .bg-cyan-500.text-white,
+  .bg-sky-600.text-white, .bg-sky-500.text-white,
+  .bg-teal-600.text-white, .bg-teal-500.text-white,
+  .bg-violet-600.text-white, .bg-violet-500.text-white,
+  .bg-green-600.text-white, .bg-green-500.text-white,
+  .bg-blue-600 .text-white, .bg-emerald-600 .text-white, .bg-purple-600 .text-white,
+  .bg-indigo-600 .text-white, .bg-rose-600 .text-white, .bg-amber-600 .text-white,
+  .bg-purple-600 .text-cyan-400, .bg-blue-600 .text-cyan-400, .bg-indigo-600 .text-cyan-400,
+  .hover\:bg-blue-600:hover.hover\:text-white:hover {
+    color: #ffffff !important;
+  }
+
+  /* Shadow halus untuk kartu putih */
+  .bg-slate-900.border {
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  }
+
+  /* Overlay modal sedikit lebih lembut di mode terang */
+  .bg-black\/75,
+  .bg-black\/80 {
+    background-color: rgba(15, 23, 42, 0.45) !important;
+  }
+
+  /* Radius yang lebih tegas & rapi */
+  .rounded-2xl {
+    border-radius: 0.75rem !important;
+  }
+  .rounded-xl {
+    border-radius: 0.625rem !important;
+  }
   /* Tampilan PC full-width ujung ke ujung */
   .max-w-6xl,
   .max-w-7xl,
@@ -173,11 +209,6 @@
     max-width: 100% !important;
     width: 100% !important;
   }
-  /* Shared editorial shell: preserve copy, improve rhythm and density */
-  .rounded-xl { border-radius: 0.375rem !important; }
-  .rounded-2xl { border-radius: 0.5rem !important; }
-  .bg-blue-600 { background-color: var(--accent) !important; color: #0b111e !important; }
-  .text-blue-400, .text-blue-500 { color: var(--accent) !important; }
   input:focus, select:focus, textarea:focus {
     outline: none;
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
@@ -201,52 +232,18 @@
   }
 }
 
-/* Custom scrollbar dark mode yang bersih & nyaman digunakan */
+/* Custom scrollbar light mode yang bersih & nyaman digunakan */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #0b111e;
+  background: #f1f5f9;
 }
 ::-webkit-scrollbar-thumb {
-  background: #283548;
+  background: #cbd5e1;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3b4d66;
-}
-
-/* KPI dashboard interaction and responsive contract */
-@layer base {
-  :focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  button, [role="button"], a, select, input, textarea {
-    min-height: 40px;
-  }
-  button:disabled { cursor: not-allowed; opacity: .55; }
-  table { min-width: 680px; }
-  th { white-space: nowrap; }
-  td { vertical-align: middle; }
-}
-
-@media (max-width: 767px) {
-  body { font-size: 14px; overflow-x: hidden; }
-  .p-6 { padding: 1rem !important; }
-  .p-5 { padding: .875rem !important; }
-  .px-6 { padding-left: 1rem !important; padding-right: 1rem !important; }
-  .px-8 { padding-left: 1rem !important; padding-right: 1rem !important; }
-  .py-6 { padding-top: 1rem !important; padding-bottom: 1rem !important; }
-  .text-3xl { font-size: 1.5rem !important; }
-  .text-2xl { font-size: 1.25rem !important; }
-  .text-xl { font-size: 1.125rem !important; }
-  .overflow-x-auto { -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
-  .overflow-x-auto table { font-size: .75rem; }
-  .fixed.inset-0 > div { max-height: calc(100vh - 2rem); overflow-y: auto; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  background: #94a3b8;
 }
