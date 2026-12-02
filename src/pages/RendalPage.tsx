@@ -2776,6 +2776,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       kodeJc: task.kodeJc || '',
       rev: task.rev || '0',
       release: task.release || '',
+      type: task.type || 'Drawing',
+      deskripsi: task.deskripsi || '',
     });
     if (task.project) fetchDrawingControlForProject(task.project);
   };
@@ -2801,6 +2803,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       ? String(hpEntry.hour)
       : editFormData.jo;
     const nextStatus = trimmedKodeJc ? 'approved' : (editingTask.status || 'pending');
+    const typeVal = editFormData.type || editingTask.type || 'Drawing';
     const updatePayload: any = {
       project: editFormData.project,
       project_code: editFormData.project,
@@ -2812,22 +2815,33 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       status: nextStatus,
       rev: revVal,
       release: releaseVal,
+      type: typeVal,
     };
     let { error } = await supabase
       .from('job_cards')
       .update(updatePayload)
       .eq('id', editingTask.id);
-    if (error && (error.message?.includes('rev') || error.message?.includes('release') || (error as any).details?.includes('rev') || (error as any).details?.includes('release'))) {
-      delete updatePayload.rev;
-      delete updatePayload.release;
+    if (error) {
+      const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+      if (msg.includes('rev')) delete updatePayload.rev;
+      if (msg.includes('release')) delete updatePayload.release;
+      if (msg.includes('type')) delete updatePayload.type;
       const retry = await supabase.from('job_cards').update(updatePayload).eq('id', editingTask.id);
       error = retry.error;
+      // Coba pastikan kolom type tetap tersimpan ke database
+      if (!error && !('type' in updatePayload)) {
+        const { error: typeErr } = await supabase.from('job_cards').update({ type: typeVal }).eq('id', editingTask.id);
+        if (typeErr) {
+          console.warn('Kolom type belum tersimpan di Supabase:', typeErr.message);
+        }
+      }
     }
     if (error) {
       alert('Gagal mengupdate: ' + error.message);
       return;
     }
     saveLocalRelease(editingTask.id, releaseVal);
+    saveLocalType(editingTask.id, typeVal);
     const updatedItem: TaskItem = {
       ...editingTask,
       project: editFormData.project,
@@ -2839,6 +2853,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       status: nextStatus,
       rev: revVal,
       release: releaseVal,
+      type: typeVal,
     };
     if (accessMode === 'subkon' || SUBCON_WO_PREFIX_RE.test(String(updatedItem.kodeJc || '').trim())) {
       upsertSubconHistoryItem(updatedItem);
@@ -3158,10 +3173,20 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       let insertedRow: any = null;
       const { data: resData, error } = await supabase.from('job_cards').insert(insertPayload).select().single();
       if (error) {
-        delete insertPayload.rev; delete insertPayload.release; delete insertPayload.type;
+        const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+        if (msg.includes('rev')) delete insertPayload.rev;
+        if (msg.includes('release')) delete insertPayload.release;
+        if (msg.includes('type')) delete insertPayload.type;
+        if (!msg.includes('rev') && !msg.includes('release') && !msg.includes('type')) {
+          delete insertPayload.rev; delete insertPayload.release;
+        }
         const { data: retryData, error: retryError } = await supabase.from('job_cards').insert(insertPayload).select().single();
         if (retryError) { alert('Gagal simpan: ' + retryError.message); return; }
         insertedRow = retryData;
+        // Pastikan kolom type tetap diupdate ke Supabase
+        if (insertedRow?.id && !('type' in insertPayload)) {
+          await supabase.from('job_cards').update({ type: taskTypeVal }).eq('id', insertedRow.id);
+        }
       } else { insertedRow = resData; }
       if (releaseVal) saveLocalRelease(insertedRow.id, releaseVal);
       saveLocalType(insertedRow.id, taskTypeVal);
@@ -4966,18 +4991,32 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
               </button>
             </div>
             <form onSubmit={handleSaveEdit} className="p-4 space-y-3.5 text-xs">
-              <div>
-                <label className="block text-slate-400 mb-1">Kode Proyek</label>
-                <SearchableSelect
-                  options={projectOptions}
-                  value={editFormData.project}
-                  onChange={(val) => {
-                    setEditFormData(prev => ({ ...prev, project: val }));
-                    fetchDrawingControlForProject(val);
-                  }}
-                  placeholder="Ketik kode proyek..."
-                  required
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Kode Proyek</label>
+                  <SearchableSelect
+                    options={projectOptions}
+                    value={editFormData.project}
+                    onChange={(val) => {
+                      setEditFormData(prev => ({ ...prev, project: val }));
+                      fetchDrawingControlForProject(val);
+                    }}
+                    placeholder="Ketik kode proyek..."
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Type Drawing</label>
+                  <select
+                    value={editFormData.type || 'Drawing'}
+                    onChange={(e) => setEditFormData(prev => ({ ...prev, type: e.target.value }))}
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                  >
+                    {TASK_TYPE_OPTIONS.map(opt => (
+                      <option key={opt} value={opt}>{opt}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -5398,43 +5437,4 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                   {isRecentlyImported && (
                                     <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 border border-blue-500/30 text-[10px] font-bold">
                                       Baru
-                                    </span>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px]">
-                                  Kosong di Excel
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between shrink-0 text-xs text-slate-400">
-              <div>
-                Menampilkan <b className="text-white">{filteredRekapTasks.length}</b> tugas pegawai organik
-                {rekapFilterBiro !== 'all' ? ` pada biro "${rekapFilterBiro}"` : ' dari seluruh biro'}.
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowRekapInputKabiro(false)}
-                  className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg font-medium transition cursor-pointer"
-                >
-                  Tutup
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+ 
