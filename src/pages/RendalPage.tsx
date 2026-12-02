@@ -3856,7 +3856,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   }, [pendingTasksByBiro]);
 
   if (showKpi) {
-    return <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => setShowKpi(false)} />;
+    return <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />;
   }
   if (showRekapDivisi) {
     return (
