@@ -284,14 +284,14 @@ export default function RekapAbsensiDivisiPage({ groups, wb, sisaCuti, onBack, o
             <button
               onClick={exportExcel}
               disabled={!wb || sections.length === 0}
-              className="px-3 py-2 text-xs font-semibold rounded-lg border border-emerald-700 bg-emerald-600/10 text-emerald-300 hover:bg-emerald-600/20 flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="export-action px-3 py-2 text-xs font-semibold rounded-lg border border-emerald-700 bg-emerald-600/10 text-emerald-300 hover:bg-emerald-600/20 flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <FileDown className="w-3.5 h-3.5" /> Export Excel
             </button>
             <button
               onClick={exportPdf}
               disabled={!wb || sections.length === 0}
-              className="px-3 py-2 text-xs font-semibold rounded-lg border border-red-700 bg-red-600/10 text-red-300 hover:bg-red-600/20 flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="export-action px-3 py-2 text-xs font-semibold rounded-lg border border-red-700 bg-red-600/10 text-red-300 hover:bg-red-600/20 flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <FileText className="w-3.5 h-3.5" /> Export PDF
             </button>
