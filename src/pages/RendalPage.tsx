@@ -4818,146 +4818,183 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             {formPageMode === 'form' && (
               <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
                 <form onSubmit={handleSubmitForm} className="space-y-4 text-xs">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {/* 1. Nama Personel */}
-                    <div className="md:col-span-2">
-                      <label className="block text-slate-400 mb-1">Nama Personel (Organik) <span className="text-rose-400">*</span></label>
-                      <SearchableSelect options={currentBiroMembers.map(p => ({ value: p.nama, label: `${p.nama} (${p.status})` }))}
-                        value={formData.nama} onChange={(val) => setFormData(prev => ({ ...prev, nama: val }))}
-                        placeholder="Ketik nama personel organik..." required />
+                  {/* 1. Informasi Personel & Proyek */}
+                  <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
+                    <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
+                      <Users className="w-3.5 h-3.5 text-blue-400" />
+                      <span>1. Informasi Personel &amp; Proyek</span>
                     </div>
-
-                    {/* 2. Kode Proyek & Type Drawing */}
-                    <div>
-                      <label className="block text-slate-400 mb-1">Kode Proyek <span className="text-rose-400">*</span></label>
-                      <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
-                        placeholder="Pilih atau ketik nama proyek..." required />
-                    </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Type Drawing <span className="text-rose-400">*</span></label>
-                      <select
-                        value={formData.type || 'Drawing'}
-                        onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
-                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
-                      >
-                        {TASK_TYPE_OPTIONS.map(opt => (
-                          <option key={opt} value={opt}>{opt}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* 3. Drawing Number */}
-                    <div className="md:col-span-2">
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-400">Drawing Number</label>
-                        {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="md:col-span-2">
+                        <label className="block text-slate-400 mb-1">Nama Personel (Organik) <span className="text-rose-400">*</span></label>
+                        <SearchableSelect
+                          options={currentBiroMembers.map(p => ({ value: p.nama, label: `${p.nama} (${p.status})` }))}
+                          value={formData.nama}
+                          onChange={(val) => setFormData(prev => ({ ...prev, nama: val }))}
+                          allowCustom
+                          customAddLabel="+ Tambah Personel Organik"
+                          onAddCustom={(val) => {
+                            const trimmed = val.trim();
+                            if (trimmed) setFormData(prev => ({ ...prev, nama: trimmed }));
+                          }}
+                          placeholder="Ketik atau pilih nama personel organik..."
+                          required
+                        />
                       </div>
-                      <SearchableSelect
-                        options={formDrawingOpts.numberOptions}
-                        value={formData.drawingNumber}
-                        onChange={handleDrawingNumberChange}
-                        allowCustom
-                        customAddLabel="+ Tambah Drawing Number"
-                        onAddCustom={(val) => setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, val))}
-                        placeholder="Ketik / pilih no dwg (misal: E25291.01100)..."
-                      />
-                    </div>
-
-                    {/* 4. Drawing Name */}
-                    <div className="md:col-span-2">
-                      <label className="block text-slate-400 mb-1">Drawing Name</label>
-                      <SearchableSelect
-                        options={formDrawingOpts.nameOptions}
-                        value={formData.drawingName}
-                        onChange={handleDrawingNameChange}
-                        allowCustom
-                        customAddLabel="+ Tambah Drawing Name"
-                        onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
-                        placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
-                        required={!formData.drawingNumber}
-                      />
-                    </div>
-
-                    {/* 5. Deskripsi */}
-                    <div className="md:col-span-2">
-                      <label className="block text-slate-400 mb-1">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
-                      <input
-                        type="text"
-                        value={formData.deskripsi}
-                        onChange={(e) => setFormData(prev => ({ ...prev, deskripsi: e.target.value }))}
-                        placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
-                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
-
-                    {/* 6. Plan JO & Rev */}
-                    <div>
-                      <label className="block text-slate-400 mb-1">Plan JO <span className="text-rose-400">*</span></label>
-                      <input type="text" inputMode="decimal" value={formData.jo}
-                        onChange={(e) => {
-                          const newJo = e.target.value.replace(/[^0-9.]/g, '');
-                          const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                          setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
-                        }}
-                        placeholder="Contoh: 24" required
-                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
-                    </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
-                      <input type="text" value={formData.rev}
-                        onChange={(e) => {
-                          const newRev = e.target.value;
-                          const cleanProj = cleanText(formData.kodeProyek || '');
-                          const rows = drawingControlMap[cleanProj] || [];
-                          let autoRel = '';
-                          const exactMatch = rows.find(r => {
-                            const cFull = cleanText(r.fullDeskripsi); const cName = cleanText(r.drawingName);
-                            const isRevMatch = String(r.rev || '0').trim() === String(newRev).trim();
-                            const isNameMatch = cFull === cleanText(formData.taskName) || (cName && cleanText(formData.taskName).includes(cName));
-                            return isNameMatch && isRevMatch;
-                          });
-                          if (exactMatch && exactMatch.finishDate) autoRel = parseToStandardDate(exactMatch.finishDate);
-                          else autoRel = '';
-                          setFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
-                        }}
-                        placeholder="0" className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
-                    </div>
-
-                    <div className="hidden">
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-400">Release (Tanggal-Bulan-Tahun)</label>
-                        <div className="flex items-center gap-1.5">
-                          {formData.release && <span className="text-[10px] text-cyan-300 font-mono font-semibold">{formatDisplayDate(formData.release)}</span>}
-                          <button type="button" onClick={() => handleDeskripsiChange(formData.taskName)}
-                            className="px-1.5 py-0.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded text-[10px] flex items-center gap-1 cursor-pointer" title="Tarik ulang dari Link Drive">
-                            <Sparkles className="w-2.5 h-2.5" /> Dari Drive
-                          </button>
-                        </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">Kode Proyek <span className="text-rose-400">*</span></label>
+                        <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
+                          placeholder="Pilih atau ketik nama proyek..." required />
                       </div>
-                      <input type="date" value={formData.release} onChange={(e) => setFormData(prev => ({ ...prev, release: e.target.value }))}
-                        style={{ colorScheme: 'dark' }} className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
-                    </div>
-
-                    {/* 7. Plan Start & Plan Finish */}
-                    <div>
-                      <label className="block text-slate-400 mb-1">Plan Start <span className="text-rose-400">*</span></label>
-                      <input type="date" value={formData.startDate} onChange={(e) => {
-                        const newStart = e.target.value;
-                        const calcFinish = calculatePlanFinish(newStart, formData.jo);
-                        setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
-                      }}
-                        required style={{ colorScheme: 'dark' }}
-                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
-                    </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Plan Finish <span className="text-rose-400">*</span></label>
-                      <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
-                        required style={{ colorScheme: 'dark' }}
-                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                      <div>
+                        <label className="block text-slate-400 mb-1">Type Pekerjaan <span className="text-rose-400">*</span></label>
+                        <select
+                          value={formData.type || 'Drawing'}
+                          onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                        >
+                          {TASK_TYPE_OPTIONS.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
                   </div>
+
+                  {/* 2. Detail Gambar, Deskripsi & Plan JO (Berurutan) */}
+                  <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
+                    <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>2. Detail Gambar, Deskripsi &amp; Plan JO</span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="md:col-span-2">
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Drawing Number</label>
+                          {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
+                        </div>
+                        <SearchableSelect
+                          options={formDrawingOpts.numberOptions}
+                          value={formData.drawingNumber}
+                          onChange={handleDrawingNumberChange}
+                          allowCustom
+                          customAddLabel="+ Tambah Drawing Number"
+                          onAddCustom={(val) => setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, val))}
+                          placeholder="Ketik / pilih no dwg (misal: E25291.01100)..."
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="block text-slate-400 mb-1">Drawing Name</label>
+                        <SearchableSelect
+                          options={formDrawingOpts.nameOptions}
+                          value={formData.drawingName}
+                          onChange={handleDrawingNameChange}
+                          allowCustom
+                          customAddLabel="+ Tambah Drawing Name"
+                          onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
+                          placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
+                          required={!formData.drawingNumber}
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
+                          <span className="text-[10px] text-cyan-400 font-mono">Bisa diedit</span>
+                        </div>
+                        <input
+                          type="text"
+                          value={formData.deskripsi}
+                          onChange={(e) => setFormData(prev => ({ ...prev, deskripsi: e.target.value }))}
+                          placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 mb-1">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
+                        <input type="text" inputMode="decimal" value={formData.jo}
+                          onChange={(e) => {
+                            const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                            const calcFinish = calculatePlanFinish(formData.startDate, newJo);
+                            setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                          }}
+                          placeholder="Contoh: 24" required
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
+                        <input type="text" value={formData.rev}
+                          onChange={(e) => {
+                            const newRev = e.target.value;
+                            const cleanProj = cleanText(formData.kodeProyek || '');
+                            const rows = drawingControlMap[cleanProj] || [];
+                            let autoRel = '';
+                            const exactMatch = rows.find(r => {
+                              const cFull = cleanText(r.fullDeskripsi); const cName = cleanText(r.drawingName);
+                              const isRevMatch = String(r.rev || '0').trim() === String(newRev).trim();
+                              const isNameMatch = cFull === cleanText(formData.taskName) || (cName && cleanText(formData.taskName).includes(cName));
+                              return isNameMatch && isRevMatch;
+                            });
+                            if (exactMatch && exactMatch.finishDate) autoRel = parseToStandardDate(exactMatch.finishDate);
+                            else autoRel = '';
+                            setFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
+                          }}
+                          placeholder="0" className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
+                      </div>
+
+                      <div className="hidden">
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Release (Tanggal-Bulan-Tahun)</label>
+                          <div className="flex items-center gap-1.5">
+                            {formData.release && <span className="text-[10px] text-cyan-300 font-mono font-semibold">{formatDisplayDate(formData.release)}</span>}
+                            <button type="button" onClick={() => handleDeskripsiChange(formData.taskName)}
+                              className="px-1.5 py-0.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded text-[10px] flex items-center gap-1 cursor-pointer" title="Tarik ulang dari Link Drive">
+                              <Sparkles className="w-2.5 h-2.5" /> Dari Drive
+                            </button>
+                          </div>
+                        </div>
+                        <input type="date" value={formData.release} onChange={(e) => setFormData(prev => ({ ...prev, release: e.target.value }))}
+                          style={{ colorScheme: 'dark' }} className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3. Jadwal Pelaksanaan */}
+                  <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
+                    <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
+                      <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>3. Jadwal Pelaksanaan</span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-slate-400 mb-1">Plan Start <span className="text-rose-400">*</span></label>
+                        <input type="date" value={formData.startDate} onChange={(e) => {
+                          const newStart = e.target.value;
+                          const calcFinish = calculatePlanFinish(newStart, formData.jo);
+                          setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                        }}
+                          required style={{ colorScheme: 'dark' }}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
+                          {formData.jo && formData.startDate && (
+                            <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
+                          )}
+                        </div>
+                        <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
+                          required style={{ colorScheme: 'dark' }}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="flex justify-end pt-2">
-                    <button type="submit" className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg cursor-pointer">
+                    <button type="submit" className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg cursor-pointer transition shadow-md">
                       Simpan Tugas
                     </button>
                   </div>
