@@ -67,6 +67,8 @@ interface MonthlyEfisiensiDetail {
   otAcc: number | null;       // % timesheet overtime
   tsScore: number | null;     // Ts (%) = ((Tidak OT + OT) / 2)
   finalScore: number;         // Nilai Pertama% x Ts%
+  drawingFinalScore: number | null;     // Hasil Efisiensi JO khusus Drawing
+  nonDrawingFinalScore: number | null;  // Hasil Efisiensi JO khusus Non Drawing
   cardCount: number;
   releaseDrawingPct: number | null;
   releaseDrawingReleased: number;
@@ -591,11 +593,14 @@ function scorePerson(
   // 2) Ts bulanan = ((% Tidak Overtime + % Overtime) / 2) x 100%
   // 3) Hasil bulanan = Nilai Pertama% x Ts%
   const byMonth = new Map<string, number[]>();
+  const byMonthDrawing = new Map<string, number[]>();
+  const byMonthNonDrawing = new Map<string, number[]>();
   const byMonthCards = new Map<string, JobCardRow[]>();
   valid.forEach(c => {
     if ((c as any).noJobcardDesc) return;
     if (A_ONLY_REV0 && Number(c.rev) !== 0) return;
-    const effectiveReleaseDate = isDrawingType(c) ? c.release : (c.releaseFinish || '');
+    const isDwg = isDrawingType(c);
+    const effectiveReleaseDate = isDwg ? c.release : (c.releaseFinish || '');
     const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(effectiveReleaseDate);
     if (mName) {
       if (!byMonthCards.has(mName)) byMonthCards.set(mName, []);
@@ -605,6 +610,13 @@ function scorePerson(
     if (score === null || !mName) return;
     if (!byMonth.has(mName)) byMonth.set(mName, []);
     byMonth.get(mName)!.push(score);
+    if (isDwg) {
+      if (!byMonthDrawing.has(mName)) byMonthDrawing.set(mName, []);
+      byMonthDrawing.get(mName)!.push(score);
+    } else {
+      if (!byMonthNonDrawing.has(mName)) byMonthNonDrawing.set(mName, []);
+      byMonthNonDrawing.get(mName)!.push(score);
+    }
   });
 
   const monthlyEfisiensi: MonthlyEfisiensiDetail[] = [];
@@ -625,6 +637,17 @@ function scorePerson(
       ? (planReleaseScore / 100) * (tsScore / 100) * 100
       : planReleaseScore;
 
+    const dwgScores = byMonthDrawing.get(month) || [];
+    const nonDwgScores = byMonthNonDrawing.get(month) || [];
+    const dwgPlanScore = dwgScores.length > 0 ? dwgScores.reduce((s, v) => s + v, 0) / dwgScores.length : null;
+    const nonDwgPlanScore = nonDwgScores.length > 0 ? nonDwgScores.reduce((s, v) => s + v, 0) / nonDwgScores.length : null;
+    const drawingFinalScore = dwgPlanScore !== null
+      ? (tsScore !== null ? (dwgPlanScore / 100) * (tsScore / 100) * 100 : dwgPlanScore)
+      : null;
+    const nonDrawingFinalScore = nonDwgPlanScore !== null
+      ? (tsScore !== null ? (nonDwgPlanScore / 100) * (tsScore / 100) * 100 : nonDwgPlanScore)
+      : null;
+
     const mCards = byMonthCards.get(month) || [];
     const dwgCards = mCards.filter(isDrawingType);
     const nonDwgCards = mCards.filter(c => !isDrawingType(c));
@@ -639,6 +662,8 @@ function scorePerson(
       otAcc: tsInfo?.otAcc ?? null,
       tsScore,
       finalScore,
+      drawingFinalScore,
+      nonDrawingFinalScore,
       cardCount: scores.length,
       releaseDrawingPct: dwgCards.length > 0 ? (dwgRel / dwgCards.length) * 100 : null,
       releaseDrawingReleased: dwgRel,
@@ -2101,14 +2126,19 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="text-slate-400 border-b border-slate-800">
-                        <th className="py-2 px-3">Bulan</th>
-                        <th className="py-2 px-3 text-center">Jumlah Jobcard</th>
-                        <th className="py-2 px-3 text-right">Tidak Overtime</th>
-                        <th className="py-2 px-3 text-right">Overtime</th>
-                        <th className="py-2 px-3 text-right">Nilai Ts</th>
-                        <th className="py-2 px-3 text-right">Hasil Efisiensi JO</th>
-                        <th className="py-2 px-3 text-right">Drawing</th>
-                        <th className="py-2 px-3 text-right">Non Drawing</th>
+                        <th rowSpan={2} className="py-2 px-3 align-middle">Bulan</th>
+                        <th rowSpan={2} className="py-2 px-3 text-center align-middle">Jumlah Jobcard</th>
+                        <th rowSpan={2} className="py-2 px-3 text-right align-middle">Tidak Overtime</th>
+                        <th rowSpan={2} className="py-2 px-3 text-right align-middle">Overtime</th>
+                        <th rowSpan={2} className="py-2 px-3 text-right align-middle">Nilai Ts</th>
+                        <th colSpan={2} className="py-1.5 px-3 text-center border-l border-slate-800 text-emerald-400">Hasil Efisiensi JO</th>
+                        <th colSpan={2} className="py-1.5 px-3 text-center border-l border-slate-800 text-amber-400">Release Drawing</th>
+                      </tr>
+                      <tr className="text-slate-400 border-b border-slate-800 text-[11px]">
+                        <th className="py-1.5 px-3 text-right border-l border-slate-800">Drawing</th>
+                        <th className="py-1.5 px-3 text-right">Non Drawing</th>
+                        <th className="py-1.5 px-3 text-right border-l border-slate-800">Drawing</th>
+                        <th className="py-1.5 px-3 text-right">Non Drawing</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -2125,10 +2155,13 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           <td className="py-2 px-3 text-right font-mono font-semibold text-indigo-400">
                             {row.tsScore !== null ? `${Math.round(row.tsScore * 10) / 10}%` : '— (belum ada TS)'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400">
-                            {Math.round(row.finalScore * 10) / 10}%
+                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400 border-l border-slate-800/70">
+                            {row.drawingFinalScore !== null ? `${Math.round(row.drawingFinalScore * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-amber-400">
+                          <td className="py-2 px-3 text-right font-mono font-bold text-teal-400">
+                            {row.nonDrawingFinalScore !== null ? `${Math.round(row.nonDrawingFinalScore * 10) / 10}%` : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-amber-400 border-l border-slate-800/70">
                             {row.releaseDrawingPct !== null ? (
                               <span>
                                 {Math.round(row.releaseDrawingPct * 10) / 10}%{' '}
