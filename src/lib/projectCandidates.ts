@@ -882,6 +882,44 @@ export function calculatePlanFinish(startDateStr: string, joHoursStr: string | n
   return `${curr.getFullYear()}-${pad(curr.getMonth() + 1)}-${pad(curr.getDate())}`;
 }
 
+function parseFlexibleYmd(dateStr: string): Date | null {
+  const s = String(dateStr || '').trim();
+  if (!s) return null;
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) {
+    const d = new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmy) {
+    const d = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
+// Hitung Real JO otomatis dari Plan Start s/d Release Finish (1 hari kerja Senin-Jumat = 8 jam)
+export function calculateRealJoFromReleaseFinish(startDateStr: string, releaseFinishStr: string): number | null {
+  const start = parseFlexibleYmd(startDateStr);
+  const finish = parseFlexibleYmd(releaseFinishStr);
+  if (!start || !finish) return null;
+  if (finish.getTime() < start.getTime()) return 0;
+
+  let workingDays = 0;
+  const curr = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  const endTime = new Date(finish.getFullYear(), finish.getMonth(), finish.getDate()).getTime();
+
+  while (curr.getTime() <= endTime) {
+    const day = curr.getDay(); // 0 = Minggu, 6 = Sabtu
+    if (day !== 0 && day !== 6) {
+      workingDays++;
+    }
+    curr.setDate(curr.getDate() + 1);
+  }
+
+  return Math.max(1, workingDays) * 8;
+}
+
 // Ambil Plan Start, Plan Finish (kolom PLAN FINISH) dan Plan JO (kolom JO) untuk satu gambar dari Drawing Control.
 // Di sheet Drive, nilai plan biasanya hanya ditulis pada baris Rev 0, sedangkan baris Rev 1, 2, dst. kosong.
 // Karena itu: utamakan baris dengan Rev yang sama, lalu lengkapi nilai yang kosong dari baris lain dengan NO DWG yang sama.
