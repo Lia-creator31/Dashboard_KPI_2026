@@ -30,5 +30,7 @@ export interface JobCard {
   created_at: string;
   rev?: string;
   release?: string;
+  release_finish?: string;
   type?: string;
+  score?: number | null;
 }
