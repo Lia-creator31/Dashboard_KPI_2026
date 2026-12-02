@@ -583,8 +583,11 @@ function scorePerson(
   const isDrawingType = (c: JobCardRow) =>
     (c.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing';
 
+  const isNonDrawingReleased = (c: JobCardRow) =>
+    Boolean((c.releaseFinish || '').trim() !== '' || (typeof c.score === 'number' && !isNaN(c.score)));
+
   // A = Efisiensi JO bulanan:
-  // 1) Klasifikasi Plan Finish vs Release Date (130% / 100% / 80% / 69%) dirata-rata per bulan
+  // 1) Klasifikasi Plan Finish vs Release (untuk Drawing) / Release Finish (untuk Non Drawing) -> (130% / 100% / 80% / 69%) dirata-rata per bulan
   // 2) Ts bulanan = ((% Tidak Overtime + % Overtime) / 2) x 100%
   // 3) Hasil bulanan = Nilai Pertama% x Ts%
   const byMonth = new Map<string, number[]>();
@@ -592,12 +595,13 @@ function scorePerson(
   valid.forEach(c => {
     if ((c as any).noJobcardDesc) return;
     if (A_ONLY_REV0 && Number(c.rev) !== 0) return;
-    const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(c.release);
+    const effectiveReleaseDate = isDrawingType(c) ? c.release : (c.releaseFinish || '');
+    const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(effectiveReleaseDate);
     if (mName) {
       if (!byMonthCards.has(mName)) byMonthCards.set(mName, []);
       byMonthCards.get(mName)!.push(c);
     }
-    const score = calcPlanVsReleaseScore(c.endDate, c.release);
+    const score = calcPlanVsReleaseScore(c.endDate, effectiveReleaseDate);
     if (score === null || !mName) return;
     if (!byMonth.has(mName)) byMonth.set(mName, []);
     byMonth.get(mName)!.push(score);
@@ -625,13 +629,8 @@ function scorePerson(
     const dwgCards = mCards.filter(isDrawingType);
     const nonDwgCards = mCards.filter(c => !isDrawingType(c));
     const dwgRel = dwgCards.filter(c => c.release !== '').length;
-    const nonDwgScored = nonDwgCards.filter(c => typeof c.score === 'number' && !isNaN(c.score));
-    const nonDwgRel = nonDwgScored.length > 0
-      ? nonDwgScored.length
-      : nonDwgCards.filter(c => c.release !== '').length;
-    const nonDwgPct = nonDwgScored.length > 0
-      ? nonDwgScored.reduce((s, c) => s + (c.score as number), 0) / nonDwgScored.length
-      : (nonDwgCards.length > 0 ? (nonDwgRel / nonDwgCards.length) * 100 : null);
+    const nonDwgRel = nonDwgCards.filter(isNonDrawingReleased).length;
+    const nonDwgPct = nonDwgCards.length > 0 ? (nonDwgRel / nonDwgCards.length) * 100 : null;
 
     monthlyEfisiensi.push({
       month,
@@ -658,21 +657,16 @@ function scorePerson(
     : null;
 
   // B = Release Drawing = rata-rata dari Drawing dan Non Drawing:
-  // - Drawing       -> % item Type "Drawing" yang sudah release
-  // - Non Drawing   -> rata-rata Score dari Kabiro untuk item selain "Drawing"
+  // - Drawing       -> (jumlah Drawing sudah release / total Drawing) x 100%
+  // - Non Drawing   -> (jumlah Non Drawing sudah release finish / total Non Drawing) x 100%
   const targets = valid.filter(c => !(c as any).noJobcardDesc);
-  const onTime = targets.filter(c => isDrawingType(c) ? c.release !== '' : (typeof c.score === 'number' || c.release !== ''));
+  const onTime = targets.filter(c => isDrawingType(c) ? c.release !== '' : isNonDrawingReleased(c));
   const drawingTargets = targets.filter(isDrawingType);
   const drawingReleased = drawingTargets.filter(c => c.release !== '').length;
   const nonDrawingTargets = targets.filter(c => !isDrawingType(c));
-  const nonDrawingScored = nonDrawingTargets.filter(c => typeof c.score === 'number' && !isNaN(c.score));
-  const nonDrawingReleased = nonDrawingScored.length > 0
-    ? nonDrawingScored.length
-    : nonDrawingTargets.filter(c => c.release !== '').length;
+  const nonDrawingReleased = nonDrawingTargets.filter(isNonDrawingReleased).length;
   const releaseDrawingPct = drawingTargets.length ? (drawingReleased / drawingTargets.length) * 100 : null;
-  const nonReleaseDrawingPct = nonDrawingScored.length > 0
-    ? nonDrawingScored.reduce((s, c) => s + (c.score as number), 0) / nonDrawingScored.length
-    : (nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null);
+  const nonReleaseDrawingPct = nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null;
   const b = avg([releaseDrawingPct, nonReleaseDrawingPct]);
 
   let kpi: number | null = null;
@@ -1666,6 +1660,11 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   const cardStatus = (c: JobCardRow): { text: string; cls: string } => {
     if ((c as any).noJobcardDesc) return { text: 'Deskripsi kegiatan (tanpa Jobcard)', cls: 'text-slate-400' };
     if (REQUIRE_JOBCARD_CODE && !c.kodeJc) return { text: 'Menunggu Planner', cls: 'text-rose-300' };
+    const isNonDwg = (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing';
+    if (isNonDwg) {
+      if (!c.releaseFinish) return { text: 'Belum release', cls: 'text-amber-300' };
+      return { text: `Sudah release (Rev ${c.rev})`, cls: 'text-emerald-300' };
+    }
     if (!c.release) return { text: 'Belum release', cls: 'text-amber-300' };
     return { text: `Sudah release (Rev ${c.rev})`, cls: 'text-emerald-300' };
   };
