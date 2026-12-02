@@ -6,5 +6,6 @@ ALTER TABLE job_cards
   ADD COLUMN IF NOT EXISTS type text DEFAULT 'Drawing',
   ADD COLUMN IF NOT EXISTS score numeric,
   ADD COLUMN IF NOT EXISTS deskripsi text DEFAULT '';
+
 -- Segarkan cache skema PostgREST Supabase agar kolom baru langsung terbaca API
 NOTIFY pgrst, 'reload schema';
