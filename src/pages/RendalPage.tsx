@@ -2785,7 +2785,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTask) return;
-    const combinedTaskName = combineDrawingParts(editFormData.drawingNumber, editFormData.drawingName) || editFormData.taskName;
+    const combinedTaskName = (editFormData.taskName && editFormData.taskName.trim())
+      ? editFormData.taskName.trim()
+      : (combineDrawingParts(editFormData.drawingNumber, editFormData.drawingName) || '-');
     const revVal = (editFormData.rev && editFormData.rev.trim() !== '') ? editFormData.rev.trim() : '0';
     let releaseVal = editFormData.release ? editFormData.release.trim() : '';
     const keyChanged = editingTask.project !== editFormData.project
@@ -3133,7 +3135,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       const resolvedJo = accessMode === 'subkon'
         ? (formData.jo || generateAutoSubconJo(activeBiro, formData.nama, getSubconMembersForBiro(activeBiro), currentList))
         : formData.jo;
-      const combinedTaskName = combineDrawingParts(formData.drawingNumber, formData.drawingName) || formData.taskName;
+      const combinedTaskName = (formData.taskName && formData.taskName.trim())
+        ? formData.taskName.trim()
+        : (combineDrawingParts(formData.drawingNumber, formData.drawingName) || '-');
       if (formData.drawingNumber.trim()) {
         setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, formData.drawingNumber.trim()));
       }
@@ -4905,8 +4909,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         </div>
                         <input
                           type="text"
-                          value={formData.deskripsi}
-                          onChange={(e) => setFormData(prev => ({ ...prev, deskripsi: e.target.value }))}
+                          value={formData.taskName}
+                          onChange={(e) => setFormData(prev => ({ ...prev, taskName: e.target.value }))}
                           placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
                           className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
                         />
@@ -5181,6 +5185,19 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                     required={!editFormData.drawingNumber}
                   />
                 </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
+                  <span className="text-[10px] text-cyan-400 font-mono">Otomatis dari Drawing · Bisa diedit</span>
+                </div>
+                <input
+                  type="text"
+                  value={editFormData.taskName}
+                  onChange={(e) => setEditFormData(prev => ({ ...prev, taskName: e.target.value }))}
+                  placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
+                />
               </div>
               {accessMode === 'organik' && (
                 <div className="grid grid-cols-2 gap-3">
