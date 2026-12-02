@@ -31,6 +31,7 @@ const HOUR_PLANNER_FILE = 'hourplanner.json';
 
 const MASTER_BUCKET = 'master-files';
 const OTHER_DEPT_ID = '__other__';
+let isSyncingKpiCardsToDb = false;
 
 interface JobCardRow {
   id: string;
@@ -1163,8 +1164,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       });
 
       // Jobcard yang ada di Realisasi JO tetapi belum diinput lewat Form -> tetap tampil sebagai penugasan
+      // dan otomatis disinkronkan ke tabel job_cards Supabase agar juga muncul & bisa diedit di halaman tiap anggota
+      const toSyncToDb: JobCardRow[] = [];
       if (INCLUDE_REALISASI_JOBCARDS && realRows.length > 0) {
         const existing = new Set(rows.filter(r => r.kodeJc).map(r => `${cleanText(r.pic)}|${cleanText(r.kodeJc)}`));
+        const existingNoJcMap = new Map<string, JobCardRow>();
+        rows.filter(r => !r.kodeJc).forEach(r => {
+          const nk = `${cleanText(r.pic)}|${cleanText(r.project)}|${cleanText((r.taskName || '').slice(0, 60))}`;
+          if (!existingNoJcMap.has(nk)) existingNoJcMap.set(nk, r);
+        });
         const extra = new Map<string, JobCardRow>();
 
         // === Baris DENGAN jobcard: sudah ada kode Jobcard dari file yang diimpor ===
@@ -1223,7 +1231,16 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           const effectiveProj = derivedProjFromDesc || proj;
           // Kunci unik: nama + project efektif + deskripsi (dedupe baris harian)
           const descKey = cleanText(r.woDesc.slice(0, 60));
-          const k = `nojc|${cleanText(m.nama)}|${cleanText(effectiveProj)}|${descKey}`;
+          const nk = `${cleanText(m.nama)}|${cleanText(effectiveProj)}|${descKey}`;
+          const existingDbNoJc = existingNoJcMap.get(nk);
+          if (existingDbNoJc) {
+            // Sudah tersimpan di database job_cards -> cukup lengkapi jam realisasi bila belum ada dari Release Finish
+            if (!existingDbNoJc.releaseFinish) {
+              existingDbNoJc.realJo = (existingDbNoJc.realJo || 0) + r.hours;
+            }
+            return;
+          }
+          const k = `nojc|${nk}`;
           if (noJcSeen.has(k)) {
             // Akumulasi jam
             const ex = noJcSeen.get(k)!;
@@ -1248,16 +1265,95 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             noJobcardDesc: true,      // flag: ini baris tanpa jobcard dengan deskripsi
           } as any);
         });
-        rows.push(...extra.values(), ...noJcSeen.values());
+        const newExtraList = [...extra.values(), ...noJcSeen.values()];
+        rows.push(...newExtraList);
+        toSyncToDb.push(...newExtraList);
       }
 
       setCards(rows);
 
-      // Sinkronisasi otomatis tanggal Release dari Google Drive untuk kartu yang belum punya release
+      // Sinkronkan baris baru dari KPI (Realisasi JO) ke tabel job_cards Supabase
+      // agar otomatis muncul & bisa diedit di halaman tiap anggota (Kabiro / Rendal)
+      if (toSyncToDb.length > 0 && !isSyncingKpiCardsToDb) {
+        isSyncingKpiCardsToDb = true;
+        (async () => {
+          try {
+            const { data: biroList } = await supabase.from('biros').select('id, name');
+            if (!biroList || biroList.length === 0) return;
+            const resolveBiroId = (biroName: string) => {
+              const target = cleanText(biroName || '');
+              const exact = biroList.find(b => cleanText(b.name) === target);
+              if (exact) return exact.id;
+              const partial = biroList.find(b => {
+                const bn = cleanText(b.name);
+                return bn && target && (bn.includes(target) || target.includes(bn));
+              });
+              return partial ? partial.id : biroList[0].id;
+            };
+
+            const idMap = new Map<string, string>();
+            for (let i = 0; i < toSyncToDb.length; i += 40) {
+              const batch = toSyncToDb.slice(i, i + 40);
+              const payloads: any[] = batch.map(item => ({
+                biro_id: resolveBiroId(item.biro),
+                biro_name: item.biro || 'Tanpa Biro',
+                personil_name: item.pic,
+                pic: item.pic,
+                project_code: item.project || '-',
+                project: item.project || '-',
+                task_name: item.taskName || '-',
+                start_date: item.startDate || '',
+                end_date: item.endDate || '',
+                jo: item.plannedJo ? String(item.plannedJo) : '',
+                kode_jc: item.kodeJc || '',
+                status: 'approved',
+                rev: item.rev || '0',
+                release: item.release || '',
+                type: item.typeDrawing || 'Drawing',
+              }));
+
+              let { data: inserted, error: insErr } = await supabase.from('job_cards').insert(payloads).select('id');
+              if (insErr) {
+                const msg = `${insErr.message || ''} ${(insErr as any).details || ''}`.toLowerCase();
+                const cleaned = payloads.map(p => {
+                  const cp = { ...p };
+                  if (msg.includes('rev')) delete cp.rev;
+                  if (msg.includes('release')) delete cp.release;
+                  if (msg.includes('type')) delete cp.type;
+                  return cp;
+                });
+                const retry = await supabase.from('job_cards').insert(cleaned).select('id');
+                inserted = retry.data;
+              }
+              if (inserted && inserted.length === batch.length) {
+                batch.forEach((item, idx) => {
+                  const newId = String((inserted as any)[idx].id);
+                  idMap.set(item.id, newId);
+                  item.id = newId;
+                });
+              }
+            }
+            if (idMap.size > 0) {
+              setCards(prev => prev.map(c => idMap.has(c.id) ? { ...c, id: idMap.get(c.id)! } : c));
+            }
+          } catch (syncErr) {
+            console.warn('Gagal menyinkronkan jobcard KPI ke database:', syncErr);
+          } finally {
+            isSyncingKpiCardsToDb = false;
+          }
+        })();
+      }
+
+      // Sinkronisasi otomatis tanggal Release dari Google Drive untuk kartu Drawing yang belum punya release
       // 1) Jika proyek adalah CORP2026 dan di deskripsi ada nama proyek (mis. W000314), cari di proyek tsb.
       // 2) Khusus CORP2026 yang tidak menulis kode proyek di deskripsi tapi punya nomor gambar (mis. "E90961.92009 - LIGHTWEIGHT ESTIMATION"),
       //    cari satu per satu di seluruh proyek Drawing Control yang ada di link Google Drive.
-      const missingRelease = rows.filter(r => (r.project || r.taskName) && r.taskName && !r.release);
+      const missingRelease = rows.filter(r =>
+        (r.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing' &&
+        (r.project || r.taskName) &&
+        r.taskName &&
+        !r.release
+      );
       if (missingRelease.length > 0) {
         const targetProjOf = (r: JobCardRow) => resolveDrawingProject(r.project, r.taskName);
         const needsAllDriveSearch = missingRelease.some(r => isCorpProject(targetProjOf(r)) && !!extractDrawingNumber(r.taskName));
