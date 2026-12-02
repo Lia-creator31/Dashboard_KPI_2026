@@ -898,12 +898,18 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       .update(updatePayload)
       .eq('id', editingTask.id);
 
-    if (error && (error.message?.includes('rev') || error.message?.includes('release') || error.message?.includes('type') || (error as any).details?.includes('rev') || (error as any).details?.includes('release') || (error as any).details?.includes('type'))) {
-      delete updatePayload.type;
-      delete updatePayload.rev;
-      delete updatePayload.release;
-      const retry = await supabase.from('job_cards').update(updatePayload).eq('id', editingTask.id);
-      error = retry.error;
+    if (error) {
+      const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+      if (msg.includes('rev')) delete updatePayload.rev;
+      if (msg.includes('release')) delete updatePayload.release;
+      if (msg.includes('type')) delete updatePayload.type;
+      if (msg.includes('rev') || msg.includes('release') || msg.includes('type')) {
+        const retry = await supabase.from('job_cards').update(updatePayload).eq('id', editingTask.id);
+        error = retry.error;
+        if (!error && !('type' in updatePayload)) {
+          await supabase.from('job_cards').update({ type: typeVal }).eq('id', editingTask.id);
+        }
+      }
     }
 
     if (error) {
@@ -1241,10 +1247,19 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       let insertedRow: any = null;
       const { data: resData, error } = await supabase.from('job_cards').insert(insertPayload).select().single();
       if (error) {
-        delete insertPayload.type; delete insertPayload.rev; delete insertPayload.release;
+        const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+        if (msg.includes('rev')) delete insertPayload.rev;
+        if (msg.includes('release')) delete insertPayload.release;
+        if (msg.includes('type')) delete insertPayload.type;
+        if (!msg.includes('rev') && !msg.includes('release') && !msg.includes('type')) {
+          delete insertPayload.rev; delete insertPayload.release;
+        }
         const { data: retryData, error: retryError } = await supabase.from('job_cards').insert(insertPayload).select().single();
         if (retryError) { alert('Gagal simpan: ' + retryError.message); return; }
         insertedRow = retryData;
+        if (insertedRow?.id && !('type' in insertPayload)) {
+          await supabase.from('job_cards').update({ type: typeVal }).eq('id', insertedRow.id);
+        }
       } else { insertedRow = resData; }
       saveLocalType(insertedRow.id, typeVal);
       
