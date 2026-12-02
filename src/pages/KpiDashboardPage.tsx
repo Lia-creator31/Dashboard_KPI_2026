@@ -5,7 +5,7 @@ import autoTable from 'jspdf-autotable';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
-import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate } from '../lib/projectCandidates';
+import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish } from '../lib/projectCandidates';
 import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check } from 'lucide-react';
 import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
@@ -44,6 +44,7 @@ interface JobCardRow {
   kodeJc: string;
   rev: string;
   release: string;
+  releaseFinish?: string;
   realJo: number;
   typeDrawing?: string;
   score?: number | null;     // nilai score (0-130) untuk type selain Drawing, diisi oleh masing-masing Kabiro
@@ -655,9 +656,9 @@ function scorePerson(
       )
     : null;
 
-  // B = Release Drawing dibagi 2 berdasarkan Type Drawing:
-  // - Type "Drawing"       -> Penilaian Release Drawing (berdasarkan tanggal release)
-  // - Selain "Drawing"     -> Penilaian Non Release Drawing (berdasarkan Score dari Kabiro)
+  // B = Release Drawing = rata-rata dari Drawing dan Non Drawing:
+  // - Drawing       -> % item Type "Drawing" yang sudah release
+  // - Non Drawing   -> rata-rata Score dari Kabiro untuk item selain "Drawing"
   const targets = valid.filter(c => !(c as any).noJobcardDesc);
   const onTime = targets.filter(c => isDrawingType(c) ? c.release !== '' : (typeof c.score === 'number' || c.release !== ''));
   const drawingTargets = targets.filter(isDrawingType);
@@ -671,7 +672,7 @@ function scorePerson(
   const nonReleaseDrawingPct = nonDrawingScored.length > 0
     ? nonDrawingScored.reduce((s, c) => s + (c.score as number), 0) / nonDrawingScored.length
     : (nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null);
-  const b = targets.length ? (onTime.length / targets.length) * 100 : null;
+  const b = avg([releaseDrawingPct, nonReleaseDrawingPct]);
 
   let kpi: number | null = null;
   if (a !== null && b !== null) kpi = WEIGHT_A * a + WEIGHT_B * b;
@@ -1105,6 +1106,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
       const revLocal = getLocalMap('task_rev_map');
       const releaseLocal = getLocalMap('task_release_map');
+      const releaseFinishLocal = getLocalMap('task_release_finish_map');
       const typeLocal = getLocalMap('task_type_map');
 
       const rows: JobCardRow[] = (jcAllData || []).map((row: any) => {
@@ -1117,6 +1119,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         const rawRelease = scoreMatch
           ? ''
           : (rawReleaseStr !== '' ? row.release : releaseLocal[row.id]);
+        const rawReleaseFinish = (row.release_finish !== undefined && row.release_finish !== null && String(row.release_finish).trim() !== '')
+          ? String(row.release_finish).trim()
+          : (releaseFinishLocal[row.id] || '');
         const dbScore = row.score !== undefined && row.score !== null && String(row.score).trim() !== ''
           ? Number(row.score)
           : (scoreMatch ? Number(scoreMatch[1]) : null);
@@ -1126,19 +1131,26 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         const pic = member ? member.nama : rawPic;
         const plannedJo = parseNumber(row.jo) || planFromHourPlanner(key);
         const hp = key ? hourPlanner[key] : undefined;
+        const normStart = normalizeDate(row.start_date || hp?.start);
+        const normReleaseFinish = normalizeDate(rawReleaseFinish);
+        const realJoFromFinish = calculateRealJoFromReleaseFinish(normStart, normReleaseFinish);
+        const computedRealJo = realJoFromFinish !== null
+          ? realJoFromFinish
+          : (key ? realHoursFor(pic, key) + (tsMap.get(key) || 0) : 0);
         return {
           id: row.id,
           biro: row.biro_name || 'Tanpa Biro',
           pic,
           project: row.project || '',
           taskName: row.task_name || '',
-          startDate: normalizeDate(row.start_date || hp?.start),
+          startDate: normStart,
           endDate: normalizeDate(row.end_date || hp?.end),
           plannedJo,
           kodeJc,
           rev: rawRev.trim() || '0',
           release: normalizeDate(rawRelease),
-          realJo: key ? realHoursFor(pic, key) + (tsMap.get(key) || 0) : 0,
+          releaseFinish: normReleaseFinish,
+          realJo: computedRealJo,
           typeDrawing: row.type || typeLocal[row.id] || 'Drawing',
           score: parsedScore,
         };
@@ -1936,12 +1948,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="text-[11px] text-slate-400">
                   {activePerson.targetRev0 === 0
                     ? 'Belum ada drawing dalam daftar'
-                    : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} total item sudah release`}
+                    : (activePerson.releaseDrawingPct !== null && activePerson.nonReleaseDrawingPct !== null
+                        ? 'Rata-rata Drawing & Non Drawing'
+                        : `${activePerson.onTimeRev0} dari ${activePerson.targetRev0} total item sudah release`)}
                 </div>
                 {activePerson.targetRev0 > 0 && (
                   <div className="w-full pt-2.5 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2.5">
                     <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
-                      <div className="text-slate-400 text-xs font-semibold">Release Drawing</div>
+                      <div className="text-slate-400 text-xs font-semibold">Drawing</div>
                       <div className="font-mono text-xl font-extrabold text-amber-400 mt-0.5">
                         {activePerson.releaseDrawingPct !== null ? `${Math.round(activePerson.releaseDrawingPct * 10) / 10}%` : '-'}
                       </div>
@@ -1950,7 +1964,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       </div>
                     </div>
                     <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
-                      <div className="text-slate-400 text-xs font-semibold">Non Release Drawing</div>
+                      <div className="text-slate-400 text-xs font-semibold">Non Drawing</div>
                       <div className="font-mono text-xl font-extrabold text-purple-400 mt-0.5">
                         {activePerson.nonReleaseDrawingPct !== null ? `${Math.round(activePerson.nonReleaseDrawingPct * 10) / 10}%` : '-'}
                       </div>
@@ -1996,8 +2010,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                         <th className="py-2 px-3 text-right">Overtime</th>
                         <th className="py-2 px-3 text-right">Nilai Ts</th>
                         <th className="py-2 px-3 text-right">Hasil Efisiensi JO</th>
-                        <th className="py-2 px-3 text-right">Release Drawing</th>
-                        <th className="py-2 px-3 text-right">Non Release Drawing</th>
+                        <th className="py-2 px-3 text-right">Drawing</th>
+                        <th className="py-2 px-3 text-right">Non Drawing</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -2291,13 +2305,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       <th className="py-2 px-2.5 text-right">Real JO</th>
                       <th className="py-2 px-2.5">Plan Start</th>
                       <th className="py-2 px-2.5">Plan Finish</th>
+                      <th className="py-2 px-2.5 text-teal-400">Release Finish</th>
                       <th className="py-2 px-2.5">Release / Score</th>
                       <th className="py-2 px-2.5">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800 text-slate-300">
                     {activePerson.cards.length === 0 && (
-                      <tr><td colSpan={11} className="py-6 text-center text-slate-500 italic">Belum ada penugasan pada periode terpilih.</td></tr>
+                      <tr><td colSpan={12} className="py-6 text-center text-slate-500 italic">Belum ada penugasan pada periode terpilih.</td></tr>
                     )}
                     {activePerson.cards.map(c => {
                       const st = cardStatus(c);
@@ -2327,6 +2342,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
                           <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
                           <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
+                          <td className="py-2 px-2.5 font-mono text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</td>
                           <td className="py-2 px-2.5 font-mono">
                             {isNonDrawing ? (
                               typeof c.score === 'number' && !isNaN(c.score) ? (
