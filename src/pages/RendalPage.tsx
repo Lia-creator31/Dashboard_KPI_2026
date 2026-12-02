@@ -4682,32 +4682,13 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                 ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
                                               </td>
                                               <td className="py-2 px-2.5 font-mono text-[11px]">
-                                                {editingReleaseId === task.id ? (
-                                                  <div className="flex items-center gap-1">
-                                                    <input type="date" value={editingReleaseVal} onChange={(e) => setEditingReleaseVal(e.target.value)}
-                                                      style={{ colorScheme: 'dark' }} className="px-1.5 py-0.5 bg-slate-900 border border-blue-500 rounded text-xs text-white" autoFocus />
-                                                    <button onClick={() => handleQuickSaveRelease(task.id, editingReleaseVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan">
-                                                      <Check className="w-3 h-3" />
-                                                    </button>
-                                                    <button onClick={() => setEditingReleaseId(null)} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
-                                                      <X className="w-3 h-3" />
-                                                    </button>
-                                                  </div>
-                                                ) : (
-                                                  <div className="flex items-center gap-1.5 group">
-                                                    <span className="text-cyan-300 font-semibold">{formatDisplayDate(task.release)}</span>
-                                                    <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition">
-                                                      <button onClick={(e) => { e.stopPropagation(); setEditingReleaseId(task.id); setEditingReleaseVal(parseToStandardDate(task.release) || ''); }}
-                                                        className="p-0.5 rounded text-slate-400 hover:text-cyan-300 hover:bg-slate-800 transition cursor-pointer" title="Edit Langsung Tanggal Release">
-                                                        <Pencil className="w-3 h-3" />
-                                                      </button>
-                                                      <button onClick={(e) => { e.stopPropagation(); handleSyncReleaseFromDrive(task); }}
-                                                        className="p-0.5 rounded text-slate-400 hover:text-amber-400 hover:bg-slate-800 transition cursor-pointer" title="Tarik Otomatis dari Link Google Drive">
-                                                        <Sparkles className="w-3 h-3" />
-                                                      </button>
-                                                    </div>
-                                                  </div>
-                                                )}
+                                                <div className="flex items-center gap-1.5 group">
+                                                  <span className="text-cyan-300 font-semibold">{formatDisplayDate(task.release)}</span>
+                                                  <button onClick={(e) => { e.stopPropagation(); handleSyncReleaseFromDrive(task); }}
+                                                    className="p-0.5 rounded text-slate-400 hover:text-amber-400 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100" title="Tarik Otomatis dari Link Google Drive">
+                                                    <Sparkles className="w-3 h-3" />
+                                                  </button>
+                                                </div>
                                               </td>
                                               <td className="py-2 px-2.5 text-center">
                                                 <div className="flex items-center justify-center gap-1.5">
