@@ -619,11 +619,26 @@ function findReleaseInRows(rows: DrawingControlRow[], taskName: string, rev: str
 const MASTER_BUCKET = 'master-files';
 type MasterKey = 'jobcard' | 'im4' | 'realisasi' | 'timeoff';
 
-async function saveMasterFile(key: MasterKey, file: File) {
-  const { error } = await supabase.storage
+async function saveMasterFile(key: MasterKey, file: File): Promise<Error | null> {
+  const upload = () => supabase.storage
     .from(MASTER_BUCKET)
     .upload(`${key}.xlsx`, file, { upsert: true, contentType: file.type || 'application/octet-stream' });
-  return error;
+  // Coba ulang satu kali saat koneksi ke server gagal total (mis. jaringan sedang terputus)
+  let first: Error | null = null;
+  try {
+    const { error } = await upload();
+    if (!error) return null;
+    first = new Error(error.message);
+  } catch (e: any) {
+    first = e instanceof Error ? e : new Error(String(e));
+  }
+  try {
+    const { error } = await upload();
+    if (!error) return null;
+    return new Error(error.message);
+  } catch (e: any) {
+    return e instanceof Error ? e : new Error(String(e));
+  }
 }
 
 export async function loadMasterFile(key: MasterKey): Promise<XLSX.WorkBook | null> {
@@ -2119,7 +2134,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         setIm4Workbook(XLSX.read(evt.target?.result, { type: 'binary' }));
         const err = await saveMasterFile('im4', file);
         alert(err
-          ? `File terbaca, tapi gagal disimpan ke server: ${err.message}`
+          ? `File terbaca di peramban ini, tapi gagal disimpan ke server setelah dua kali percobaan (${err.message}). Periksa koneksi internet, lalu coba unggah ulang file yang sama.`
           : `Master Personel "${file.name}" berhasil diperbarui dan tersimpan!`);
       } catch { alert('Gagal membaca file Excel Personel IM4.'); }
     };
@@ -2135,7 +2150,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         setJobcardWorkbook(wb);
         const err = await saveMasterFile('jobcard', file);
         if (err) {
-          alert(`File "${file.name}" terbaca, tapi gagal disimpan ke server: ${err.message}`);
+          alert(`File "${file.name}" terbaca di peramban ini, tapi gagal disimpan ke server setelah dua kali percobaan (${err.message}). Periksa koneksi internet, lalu coba unggah ulang file yang sama.`);
         } else {
           alert(`Katalog Jobcard "${file.name}" berhasil diperbarui dan tersimpan permanen di server!`);
         }
@@ -2168,7 +2183,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         setTimeOffWorkbook(XLSX.read(evt.target?.result, { type: 'binary' }));
         const err = await saveMasterFile('timeoff', file);
         alert(err
-          ? `File terbaca, tapi gagal disimpan ke server: ${err.message}`
+          ? `File terbaca di peramban ini, tapi gagal disimpan ke server setelah dua kali percobaan (${err.message}). Periksa koneksi internet, lalu coba unggah ulang file yang sama.`
           : `Data Time Off "${file.name}" berhasil diperbarui dan tersimpan!`);
       } catch { alert('Gagal membaca file Time Off.'); }
       input.value = '';
@@ -2677,7 +2692,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         const filled = await autoAssignJobcardsFromRealisasi(wb);
         const info = filled > 0 ? `\n${filled} tugas terisi kode Jobcard otomatis dari file ini.` : '';
         if (err) {
-          alert(`File "${file.name}" terbaca, tapi gagal disimpan ke server: ${err.message}${info}`);
+          alert(`File "${file.name}" terbaca di peramban ini, tapi gagal disimpan ke server setelah dua kali percobaan (${err.message}). Periksa koneksi internet, lalu coba unggah ulang file yang sama.${info}`);
         } else {
           alert(`File "${file.name}" berhasil diperbarui dan tersimpan permanen! Real JO langsung terhitung otomatis.${info}`);
         }
