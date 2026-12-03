@@ -66,6 +66,8 @@ interface TaskItem {
   type?: string;
   deskripsi?: string;
   score?: number | null;
+  isExcluded?: boolean;
+  excludeComment?: string;
 }
 
 interface SelectOption {
@@ -367,6 +369,29 @@ function saveLocalReleaseFinish(id: string, val: string) {
     const map = JSON.parse(localStorage.getItem('task_release_finish_map') || '{}');
     map[id] = val;
     localStorage.setItem('task_release_finish_map', JSON.stringify(map));
+  } catch {}
+}
+
+function getLocalExclude(id: string): { excluded: boolean; comment: string } {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_excluded_map') || '{}');
+    const entry = map[id];
+    if (entry && typeof entry === 'object') {
+      return { excluded: !!entry.excluded, comment: String(entry.comment || '') };
+    }
+    return { excluded: false, comment: '' };
+  } catch { return { excluded: false, comment: '' }; }
+}
+
+function saveLocalExclude(id: string, excluded: boolean, comment: string) {
+  try {
+    const map = JSON.parse(localStorage.getItem('task_excluded_map') || '{}');
+    if (excluded) {
+      map[id] = { excluded: true, comment };
+    } else {
+      delete map[id];
+    }
+    localStorage.setItem('task_excluded_map', JSON.stringify(map));
   } catch {}
 }
 
@@ -1857,6 +1882,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const [editingReleaseFinishVal, setEditingReleaseFinishVal] = useState<string>('');
   const [editingScoreId, setEditingScoreId] = useState<string | null>(null);
   const [editingScoreVal, setEditingScoreVal] = useState<string>('');
+  const [excludingTask, setExcludingTask] = useState<TaskItem | null>(null);
+  const [excludeCommentInput, setExcludeCommentInput] = useState<string>('');
   const [drawingControlMap, setDrawingControlMap] = useState<Record<string, DrawingControlRow[]>>({});
   const [activeDrawingSheetTitle, setActiveDrawingSheetTitle] = useState<string>('');
   const [isFetchingDrawing, setIsFetchingDrawing] = useState<boolean>(false);
@@ -1898,6 +1925,13 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
           const persistedReleaseFinish = (row.release_finish !== undefined && row.release_finish !== null && String(row.release_finish).trim() !== '')
             ? String(row.release_finish).trim()
             : getLocalReleaseFinish(row.id, '');
+          const localExcl = getLocalExclude(row.id);
+          const persistedExcluded = row.is_excluded !== undefined && row.is_excluded !== null
+            ? Boolean(row.is_excluded)
+            : localExcl.excluded;
+          const persistedExcludeComment = (row.exclude_comment !== undefined && row.exclude_comment !== null && String(row.exclude_comment).trim() !== '')
+            ? String(row.exclude_comment).trim()
+            : localExcl.comment;
           const item: TaskItem = {
             id: row.id, biroName: row.biro_name || '', project: row.project || '', taskName: row.task_name || '',
             startDate: row.start_date || '', endDate: row.end_date || '', pic: row.pic || row.personil_name || '', jo: row.jo || '',
@@ -1906,6 +1940,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             type: row.type || getLocalType(row.id, 'Drawing'),
             deskripsi: row.deskripsi || row.task_name || '',
             score: persistedScore,
+            isExcluded: persistedExcluded,
+            excludeComment: persistedExcludeComment,
           };
           grouped[biroKey].push(item);
           seenIds.add(String(row.id));
@@ -3129,6 +3165,49 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     });
     setEditingReleaseFinishId(null);
     setEditingReleaseFinishVal('');
+  };
+
+  const applyExcludeStatus = async (taskId: string, excluded: boolean, comment: string) => {
+    const cleanComment = excluded ? comment.trim() : '';
+    const { error } = await supabase
+      .from('job_cards')
+      .update({ is_excluded: excluded, exclude_comment: cleanComment })
+      .eq('id', taskId);
+    if (error) {
+      const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+      if (!msg.includes('is_excluded') && !msg.includes('exclude_comment')) {
+        alert('Gagal menyimpan status perhitungan KPI: ' + error.message);
+        return false;
+      }
+    }
+    saveLocalExclude(taskId, excluded, cleanComment);
+    setManualTasks(prev => {
+      const next = { ...prev };
+      Object.keys(next).forEach(k => {
+        next[k] = next[k].map(t => t.id === taskId ? { ...t, isExcluded: excluded, excludeComment: cleanComment } : t);
+      });
+      return next;
+    });
+    return true;
+  };
+
+  const handleToggleExcludeClick = async (task: TaskItem) => {
+    if (task.isExcluded) {
+      await applyExcludeStatus(task.id, false, '');
+    } else {
+      setExcludingTask(task);
+      setExcludeCommentInput(task.excludeComment || '');
+    }
+  };
+
+  const handleConfirmExclude = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!excludingTask) return;
+    const ok = await applyExcludeStatus(excludingTask.id, true, excludeCommentInput);
+    if (ok) {
+      setExcludingTask(null);
+      setExcludeCommentInput('');
+    }
   };
 
   const handleQuickSaveRelease = async (taskId: string, newVal: string) => {
@@ -4662,7 +4741,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                             ? rawJo
                                             : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-');
                                           return (
-                                            <tr key={task.id} className="hover:bg-slate-900/40">
+                                            <tr key={task.id} className={`hover:bg-slate-900/40 ${task.isExcluded ? 'opacity-60 bg-rose-950/10' : ''}`}>
                                               <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
                                               <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
                                               <td className="py-2 px-2.5">
@@ -4671,7 +4750,15 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                 </span>
                                               </td>
                                               <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
-                                              <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
+                                              <td className="py-2 px-2.5 text-slate-200">
+                                                <div className={task.isExcluded ? 'line-through text-slate-400' : ''}>{task.taskName}</div>
+                                                {task.isExcluded && (
+                                                  <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
+                                                    <span className="font-semibold">Tidak dihitung KPI</span>
+                                                    {task.excludeComment && <span>· {task.excludeComment}</span>}
+                                                  </div>
+                                                )}
+                                              </td>
                                               <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
                                               <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate || (jcKey && hourPlannerMap[jcKey]?.start))}</td>
                                               <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
@@ -4692,6 +4779,21 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                               </td>
                                               <td className="py-2 px-2.5 text-center">
                                                 <div className="flex items-center justify-center gap-1.5">
+                                                  <button
+                                                    onClick={(e) => { e.stopPropagation(); handleToggleExcludeClick(task); }}
+                                                    className={`p-1.5 rounded border transition cursor-pointer ${
+                                                      task.isExcluded
+                                                        ? 'bg-rose-500/20 border-rose-500/50 hover:bg-rose-500/30'
+                                                        : 'bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30'
+                                                    }`}
+                                                    title={
+                                                      task.isExcluded
+                                                        ? `Tidak dihitung KPI${task.excludeComment ? `: ${task.excludeComment}` : ''} (Klik untuk mengaktifkan kembali)`
+                                                        : 'Aktif dihitung KPI (Klik untuk mengecualikan & beri komentar)'
+                                                    }
+                                                  >
+                                                    <span className={`block w-2.5 h-2.5 rounded-full ${task.isExcluded ? 'bg-rose-500' : 'bg-amber-400'}`} />
+                                                  </button>
                                                   <button
                                                     onClick={(e) => { e.stopPropagation(); handleOpenEdit(task); }}
                                                     className="p-1 rounded bg-slate-800 hover:bg-blue-500/20 text-slate-400 hover:text-blue-400 transition cursor-pointer"
@@ -4747,7 +4849,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                             ? rawJo
                                             : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-');
                                           return (
-                                            <tr key={task.id} className="hover:bg-slate-900/40">
+                                            <tr key={task.id} className={`hover:bg-slate-900/40 ${task.isExcluded ? 'opacity-60 bg-rose-950/10' : ''}`}>
                                               <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
                                               <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
                                               <td className="py-2 px-2.5">
@@ -4761,7 +4863,15 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                 </span>
                                               </td>
                                               <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
-                                              <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
+                                              <td className="py-2 px-2.5 text-slate-200">
+                                                <div className={task.isExcluded ? 'line-through text-slate-400' : ''}>{task.taskName}</div>
+                                                {task.isExcluded && (
+                                                  <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
+                                                    <span className="font-semibold">Tidak dihitung KPI</span>
+                                                    {task.excludeComment && <span>· {task.excludeComment}</span>}
+                                                  </div>
+                                                )}
+                                              </td>
                                               <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
                                               <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(effectiveStart)}</td>
                                               <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
@@ -4843,6 +4953,21 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                               </td>
                                               <td className="py-2 px-2.5 text-center">
                                                 <div className="flex items-center justify-center gap-1.5">
+                                                  <button
+                                                    onClick={(e) => { e.stopPropagation(); handleToggleExcludeClick(task); }}
+                                                    className={`p-1.5 rounded border transition cursor-pointer ${
+                                                      task.isExcluded
+                                                        ? 'bg-rose-500/20 border-rose-500/50 hover:bg-rose-500/30'
+                                                        : 'bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30'
+                                                    }`}
+                                                    title={
+                                                      task.isExcluded
+                                                        ? `Tidak dihitung KPI${task.excludeComment ? `: ${task.excludeComment}` : ''} (Klik untuk mengaktifkan kembali)`
+                                                        : 'Aktif dihitung KPI (Klik untuk mengecualikan & beri komentar)'
+                                                    }
+                                                  >
+                                                    <span className={`block w-2.5 h-2.5 rounded-full ${task.isExcluded ? 'bg-rose-500' : 'bg-amber-400'}`} />
+                                                  </button>
                                                   <button
                                                     onClick={(e) => { e.stopPropagation(); handleOpenEdit(task); }}
                                                     className="p-1 rounded bg-slate-800 hover:bg-blue-500/20 text-slate-400 hover:text-blue-400 transition cursor-pointer"
@@ -5602,6 +5727,56 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL EXCLUDE JOBCARD & COMMENT */}
+      {excludingTask && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
+                <h3 className="text-sm font-bold text-white">Kecualikan Jobcard dari Rumus KPI</h3>
+              </div>
+              <button onClick={() => setExcludingTask(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmExclude} className="p-5 space-y-3.5 text-xs">
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1">
+                <div className="text-[11px] font-mono text-amber-300 font-bold">{excludingTask.kodeJc || '(Tanpa Kode Jobcard)'} · {excludingTask.project}</div>
+                <div className="text-slate-300">{excludingTask.taskName}</div>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1.5">Alasan / Comment <span className="text-rose-400">*</span></label>
+                <textarea
+                  rows={3}
+                  value={excludeCommentInput}
+                  onChange={(e) => setExcludeCommentInput(e.target.value)}
+                  placeholder="Contoh: Cancel proyek, duplikat, revisi dari klien, dll."
+                  required
+                  autoFocus
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-rose-500 resize-none"
+                />
+              </div>
+              <div className="pt-2 border-t border-slate-800 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setExcludingTask(null)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-lg cursor-pointer transition"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg cursor-pointer transition"
+                >
+                  Simpan (Tidak Dihitung)
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
