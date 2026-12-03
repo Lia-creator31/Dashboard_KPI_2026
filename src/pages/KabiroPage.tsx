@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef, ChangeEvent }
 import { departmentsData, Department } from '../data';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
+import { syncKeyToDatabase } from '../lib/sharedStore';
 import { UserSession } from '../App';
 import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, findDrawingPlanInfo, calculatePlanFinish, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
 import KpiDashboardPage from './KpiDashboardPage';
@@ -328,6 +329,7 @@ function saveLocalRelease(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_release_map', JSON.stringify(map));
   } catch {}
+  syncKeyToDatabase('task_release_map');
 }
 
 function getLocalType(id: string, defaultVal: string = 'Drawing'): string {
@@ -343,6 +345,7 @@ function saveLocalType(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_type_map', JSON.stringify(map));
   } catch {}
+  syncKeyToDatabase('task_type_map');
 }
 
 function getLocalReleaseFinish(id: string, defaultVal: string = ''): string {
@@ -358,6 +361,7 @@ function saveLocalReleaseFinish(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_release_finish_map', JSON.stringify(map));
   } catch {}
+  syncKeyToDatabase('task_release_finish_map');
 }
 
 function getLocalExclude(id: string): { excluded: boolean; comment: string } {
@@ -381,6 +385,7 @@ function saveLocalExclude(id: string, excluded: boolean, comment: string) {
     }
     localStorage.setItem('task_excluded_map', JSON.stringify(map));
   } catch {}
+  syncKeyToDatabase('task_excluded_map');
 }
 
 function isBiroMatch(biro1: string, biro2: string): boolean {
@@ -467,6 +472,7 @@ function saveSubconHistoryLocal(items: TaskItem[]) {
   try {
     localStorage.setItem(SUBCON_HISTORY_KEY, JSON.stringify(items));
   } catch {}
+  syncKeyToDatabase(SUBCON_HISTORY_KEY);
 }
 
 function upsertSubconHistoryItem(item: TaskItem) {
@@ -504,6 +510,7 @@ function addCustomListByKey(storageKey: string, val: string): string[] {
     try {
       localStorage.setItem(storageKey, JSON.stringify(list));
     } catch {}
+    syncKeyToDatabase(storageKey);
   }
   return list;
 }
@@ -2057,6 +2064,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                 setCustomSubconNames(prev => {
                                   const next = Array.from(new Set([...prev, trimmed]));
                                   try { localStorage.setItem('custom_subcon_members_v1', JSON.stringify(next)); } catch {}
+                                  syncKeyToDatabase('custom_subcon_members_v1');
                                   return next;
                                 });
                                 const autoJo = generateAutoSubconJo(subconSelectedBiro || '', trimmed, activeSubconMembers, currentActiveBiroTasks);

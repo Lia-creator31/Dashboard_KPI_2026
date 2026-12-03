@@ -297,6 +297,7 @@ export async function parseUploadedTimesheetFolder(
   try {
     if (Object.keys(parsed).length > 0) {
       localStorage.setItem(TIMESHEET_STORAGE_KEY, JSON.stringify(nextUploaded));
+      syncKeyToDatabase(TIMESHEET_STORAGE_KEY);
     }
   } catch (e) {
     console.warn('Failed to persist timesheet to localStorage:', e);

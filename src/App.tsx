@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { pullSharedStore } from './lib/sharedStore';
 import LoginPage from './pages/LoginPage';
 import RendalPage from './pages/RendalPage';
 import KabiroPage from './pages/KabiroPage';
@@ -21,6 +22,9 @@ export default function App() {
       return null;
     }
   });
+
+  // Tarik data bersama dari Supabase saat aplikasi dibuka, agar semua pengguna melihat data yang sama
+  useEffect(() => { void pullSharedStore(); }, []);
 
   const handleSetSession = (userData: UserSession | null) => {
     setSession(userData);

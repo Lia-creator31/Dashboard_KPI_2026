@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
+import { syncKeyToDatabase } from '../lib/sharedStore';
 import { UserSession } from '../App';
 import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, clearDrawingControlCache, DrawingControlRow, parseDrawingControlDate } from '../lib/projectCandidates';
 import { ArrowLeft, RefreshCw, Save, Check, AlertTriangle } from 'lucide-react';
@@ -88,6 +89,7 @@ function getLocalRelease(id: string): string {
 }
 function saveLocalRelease(id: string, val: string) {
   try { const m = JSON.parse(localStorage.getItem('task_release_map') || '{}'); m[id] = val; localStorage.setItem('task_release_map', JSON.stringify(m)); } catch { /* abaikan */ }
+  syncKeyToDatabase('task_release_map');
 }
 
 const showDate = (iso: string) => {

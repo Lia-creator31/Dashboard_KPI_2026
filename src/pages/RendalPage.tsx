@@ -340,6 +340,7 @@ function saveLocalRelease(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_release_map', JSON.stringify(map));
   } catch {}
+  syncKeyToDatabase('task_release_map');
 }
 
 function getLocalType(id: string, defaultVal: string = 'Drawing'): string {
@@ -355,6 +356,7 @@ function saveLocalType(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_type_map', JSON.stringify(map));
   } catch {}
+  syncKeyToDatabase('task_type_map');
 }
 
 function getLocalReleaseFinish(id: string, defaultVal: string = ''): string {
@@ -370,6 +372,7 @@ function saveLocalReleaseFinish(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_release_finish_map', JSON.stringify(map));
   } catch {}
+  syncKeyToDatabase('task_release_finish_map');
 }
 
 function getLocalExclude(id: string): { excluded: boolean; comment: string } {
@@ -393,6 +396,7 @@ function saveLocalExclude(id: string, excluded: boolean, comment: string) {
     }
     localStorage.setItem('task_excluded_map', JSON.stringify(map));
   } catch {}
+  syncKeyToDatabase('task_excluded_map');
 }
 
 function isBiroMatch(biro1: string, biro2: string): boolean {
@@ -484,6 +488,7 @@ function saveSubconHistoryLocal(items: TaskItem[]) {
   try {
     localStorage.setItem(SUBCON_HISTORY_KEY, JSON.stringify(items));
   } catch {}
+  syncKeyToDatabase(SUBCON_HISTORY_KEY);
 }
 
 function upsertSubconHistoryItem(item: TaskItem) {
@@ -521,6 +526,7 @@ function addCustomListByKey(storageKey: string, val: string): string[] {
     try {
       localStorage.setItem(storageKey, JSON.stringify(list));
     } catch {}
+    syncKeyToDatabase(storageKey);
   }
   return list;
 }
@@ -2502,6 +2508,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         localStorage.removeItem('task_rev_map');
         localStorage.removeItem('task_release_map');
       } catch {}
+      syncKeyToDatabase('task_rev_map');
+      syncKeyToDatabase('task_release_map');
 
       // 2. Petakan biro_id dari tabel biros di Supabase
       const { data: biroList } = await supabase.from('biros').select('id, name');
@@ -3624,6 +3632,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         setImportedJobcardIds(prev => {
           const merged = Array.from(new Set([...newlyIds, ...prev]));
           try { localStorage.setItem('imported_jobcard_ids_v1', JSON.stringify(merged)); } catch {}
+          syncKeyToDatabase('imported_jobcard_ids_v1');
           return merged;
         });
         setRekapTab('import');

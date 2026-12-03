@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { supabase } from '../lib/supabase';
+import { syncKeyToDatabase } from '../lib/sharedStore';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
 import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish } from '../lib/projectCandidates';
@@ -178,6 +179,7 @@ function saveLocalRelease(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_release_map', JSON.stringify(map));
   } catch {}
+  syncKeyToDatabase('task_release_map');
 }
 
 /* ===== Sinkronisasi Release Drawing otomatis dari Google Drive ===== */

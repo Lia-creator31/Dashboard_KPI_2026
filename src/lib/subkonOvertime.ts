@@ -18,6 +18,8 @@ export interface SubkonSyncStatus {
   message?: string;
 }
 
+import { syncKeyToDatabase } from './sharedStore';
+
 const CACHE_KEY = 'subkon_overtime_records_cache_v1';
 
 // Data awal hasil pembacaan dari https://subkon.pal.co.id/overtime (Modul Lembur -> Approval Lembur, akun: pwdesain)
@@ -170,6 +172,7 @@ function saveCachedOvertimeRecords(records: SubkonOvertimeRecord[]) {
   try {
     localStorage.setItem(CACHE_KEY, JSON.stringify(records));
   } catch {}
+  syncKeyToDatabase(CACHE_KEY);
 }
 
 function mergeRecords(base: SubkonOvertimeRecord[], incoming: SubkonOvertimeRecord[]): SubkonOvertimeRecord[] {
