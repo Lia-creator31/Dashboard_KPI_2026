@@ -33,4 +33,6 @@ export interface JobCard {
   release_finish?: string;
   type?: string;
   score?: number | null;
+  is_excluded?: boolean;
+  exclude_comment?: string;
 }
