@@ -49,6 +49,8 @@ interface JobCardRow {
   realJo: number;
   typeDrawing?: string;
   score?: number | null;     // nilai score (0-130) untuk type selain Drawing, diisi oleh masing-masing Kabiro
+  isExcluded?: boolean;      // true = dikecualikan (tombol merah), tidak ikut dihitung di rumus KPI
+  excludeComment?: string;   // alasan pengecualian jobcard
   fromRealisasi?: boolean;   // true = diambil dari file Realisasi JO (tidak ada di job_cards)
   noJobcardDesc?: boolean;   // true = baris tanpa kode jobcard, deskripsi dari WO/Description
 }
@@ -562,7 +564,7 @@ function scorePerson(
   cards: JobCardRow[],
   timesheetAllData: Record<string, MonthTimesheetData> = {}
 ): PersonScore {
-  const valid = cards.filter(c => !REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '');
+  const valid = cards.filter(c => !c.isExcluded && (!REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== ''));
 
   // Peta nilai Ts bulanan per personil:
   // Ts = ((% Timesheet Tidak Overtime + % Timesheet Overtime) / 2) x 100%
@@ -829,7 +831,7 @@ function Pill({ score }: { score: number | null }) {
 
 // Jumlah Plan JO dan Real JO dari sekumpulan jobcard (hanya yang sudah punya kode Jobcard bila aturannya demikian)
 function sumJo(cards: JobCardRow[]) {
-  const valid = cards.filter(c => !REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '');
+  const valid = cards.filter(c => !c.isExcluded && (!REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== ''));
   return {
     plan: valid.reduce((s, c) => s + c.plannedJo, 0),
     real: valid.reduce((s, c) => s + c.realJo, 0),
@@ -1128,6 +1130,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       const releaseLocal = getLocalMap('task_release_map');
       const releaseFinishLocal = getLocalMap('task_release_finish_map');
       const typeLocal = getLocalMap('task_type_map');
+      const excludeLocal = getLocalMap('task_excluded_map');
 
       const rows: JobCardRow[] = (jcAllData || []).map((row: any) => {
         const kodeJc = String(row.kode_jc || '').trim();
@@ -1146,6 +1149,13 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           ? Number(row.score)
           : (scoreMatch ? Number(scoreMatch[1]) : null);
         const parsedScore = dbScore !== null && !isNaN(dbScore) ? dbScore : null;
+        const localEx = excludeLocal[row.id];
+        const isExcluded = row.is_excluded !== undefined && row.is_excluded !== null
+          ? Boolean(row.is_excluded)
+          : Boolean(localEx && typeof localEx === 'object' ? localEx.excluded : false);
+        const excludeComment = (row.exclude_comment !== undefined && row.exclude_comment !== null && String(row.exclude_comment).trim() !== '')
+          ? String(row.exclude_comment).trim()
+          : String(localEx && typeof localEx === 'object' ? (localEx.comment || '') : '');
         const rawPic = String(row.pic || row.personil_name || '').trim();
         const member = resolveMember(rawPic);
         const pic = member ? member.nama : rawPic;
@@ -1175,6 +1185,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           realJo: computedRealJo,
           typeDrawing: resolvedType,
           score: parsedScore,
+          isExcluded,
+          excludeComment,
         };
       }).filter((r: JobCardRow) => {
         if (r.pic === '') return false;
@@ -1683,6 +1695,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   ];
 
   const cardStatus = (c: JobCardRow): { text: string; cls: string } => {
+    if (c.isExcluded) return { text: 'Dikecualikan', cls: 'text-rose-400' };
     if ((c as any).noJobcardDesc) return { text: 'Deskripsi kegiatan (tanpa Jobcard)', cls: 'text-slate-400' };
     if (REQUIRE_JOBCARD_CODE && !c.kodeJc) return { text: 'Menunggu Planner', cls: 'text-rose-300' };
     const isNonDwg = (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing';
@@ -2191,7 +2204,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
             {/* Rincian per proyek */}
             {(() => {
-              const valid = activePerson.cards.filter(c => !REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '');
+              const valid = activePerson.cards.filter(c => !c.isExcluded && (!REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== ''));
               const map = new Map<string, { project: string; plan: number; real: number; total: number; released: number; cards: JobCardRow[] }>();
               valid.forEach(c => {
                 const k = c.project || '(tanpa proyek)';
@@ -2452,7 +2465,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                               const st = cardStatus(c);
                               const isDescOnly = !!(c as any).noJobcardDesc;
                               return (
-                                <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
+                                <tr key={c.id} className={`hover:bg-slate-950/50 ${c.isExcluded ? 'opacity-60 bg-rose-950/10' : isDescOnly ? 'opacity-70' : ''}`}>
                                   <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
                                     {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
                                       {isDescOnly ? '(deskripsi)' : '-'}
@@ -2464,7 +2477,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     </span>
                                   </td>
                                   <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
-                                  <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
+                                  <td className="py-2 px-2.5 text-slate-200">
+                                    <div className={c.isExcluded ? 'line-through text-slate-400' : ''}>{c.taskName}</div>
+                                    {c.isExcluded && (
+                                      <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
+                                        <span className="font-semibold">Tidak dihitung KPI</span>
+                                        {c.excludeComment && <span>· {c.excludeComment}</span>}
+                                      </div>
+                                    )}
+                                  </td>
                                   <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
                                   <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
                                   <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
@@ -2506,7 +2527,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                               const st = cardStatus(c);
                               const isDescOnly = !!(c as any).noJobcardDesc;
                               return (
-                                <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
+                                <tr key={c.id} className={`hover:bg-slate-950/50 ${c.isExcluded ? 'opacity-60 bg-rose-950/10' : isDescOnly ? 'opacity-70' : ''}`}>
                                   <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
                                     {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
                                       {isDescOnly ? '(deskripsi)' : '-'}
@@ -2523,7 +2544,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     </span>
                                   </td>
                                   <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
-                                  <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
+                                  <td className="py-2 px-2.5 text-slate-200">
+                                    <div className={c.isExcluded ? 'line-through text-slate-400' : ''}>{c.taskName}</div>
+                                    {c.isExcluded && (
+                                      <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
+                                        <span className="font-semibold">Tidak dihitung KPI</span>
+                                        {c.excludeComment && <span>· {c.excludeComment}</span>}
+                                      </div>
+                                    )}
+                                  </td>
                                   <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
                                   <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
                                   <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
@@ -2539,8 +2568,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
                                     )}
                                   </td>
-                                  <td className={`py-2 px-2.5 font-semibold ${typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
-                                    {typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
+                                  <td className={`py-2 px-2.5 font-semibold ${!c.isExcluded && typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
+                                    {!c.isExcluded && typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
                                   </td>
                                 </tr>
                               );
