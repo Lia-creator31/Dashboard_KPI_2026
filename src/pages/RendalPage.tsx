@@ -2003,22 +2003,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     loadAllJobCards();
   }, [loadAllJobCards]);
 
-  // Sinkronkan otomatis data Realisasi JO (yang tampil di KPI) ke job_cards agar langsung muncul di halaman Anggota
-  useEffect(() => {
-    if (!realisasiWorkbook || allParsedFromExcel.length === 0) return;
-    let cancelled = false;
-    syncRealisasiToJobCards({
-      realisasiWorkbook,
-      members: allParsedFromExcel,
-      hourPlannerMap,
-    }).then(insertedCount => {
-      if (!cancelled && insertedCount > 0) {
-        loadAllJobCards();
-      }
-    });
-    return () => { cancelled = true; };
-  }, [realisasiWorkbook, allParsedFromExcel, hourPlannerMap, loadAllJobCards]);
-
   const refreshSisaCuti = useCallback(async () => {
     const data = await fetchSisaCuti();
     if (data) setSisaCuti(data);
@@ -2805,6 +2789,22 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       return results;
     } catch { return []; }
   }, [im4Workbook]);
+
+  // Sinkronkan otomatis data Realisasi JO (yang tampil di KPI) ke job_cards agar langsung muncul di halaman Anggota
+  useEffect(() => {
+    if (!realisasiWorkbook || allParsedFromExcel.length === 0) return;
+    let cancelled = false;
+    syncRealisasiToJobCards({
+      realisasiWorkbook,
+      members: allParsedFromExcel,
+      hourPlannerMap,
+    }).then(insertedCount => {
+      if (!cancelled && insertedCount > 0) {
+        loadAllJobCards();
+      }
+    });
+    return () => { cancelled = true; };
+  }, [realisasiWorkbook, allParsedFromExcel, hourPlannerMap, loadAllJobCards]);
 
   const dynamicOutsourcingList = useMemo(() => {
     return allParsedFromExcel.filter(p => p.status.toLowerCase().includes('outsourcing'));
