@@ -729,21 +729,6 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     loadAllJobCards();
   }, [loadAllJobCards]);
 
-  // Sinkronkan otomatis data Realisasi JO (yang tampil di KPI) ke job_cards agar langsung muncul di halaman Anggota
-  useEffect(() => {
-    if (!realisasiWorkbook || allParsedFromExcel.length === 0) return;
-    let cancelled = false;
-    syncRealisasiToJobCards({
-      realisasiWorkbook,
-      members: allParsedFromExcel,
-    }).then(insertedCount => {
-      if (!cancelled && insertedCount > 0) {
-        loadAllJobCards();
-      }
-    });
-    return () => { cancelled = true; };
-  }, [realisasiWorkbook, allParsedFromExcel, loadAllJobCards]);
-
   // Parse Realisasi Map
   const parseValToNumber = (val: any): number => {
     if (val === null || val === undefined || val === '') return 0;
@@ -824,6 +809,21 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       return results;
     } catch { return []; }
   }, [im4Workbook]);
+
+  // Sinkronkan otomatis data Realisasi JO (yang tampil di KPI) ke job_cards agar langsung muncul di halaman Anggota
+  useEffect(() => {
+    if (!realisasiWorkbook || allParsedFromExcel.length === 0) return;
+    let cancelled = false;
+    syncRealisasiToJobCards({
+      realisasiWorkbook,
+      members: allParsedFromExcel,
+    }).then(insertedCount => {
+      if (!cancelled && insertedCount > 0) {
+        loadAllJobCards();
+      }
+    });
+    return () => { cancelled = true; };
+  }, [realisasiWorkbook, allParsedFromExcel, loadAllJobCards]);
 
   // Deteksi Biro dan Departemen milik Kabiro yang sedang login
   const detectedKabiroInfo = useMemo(() => {
