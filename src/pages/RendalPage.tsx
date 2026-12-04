@@ -6,6 +6,7 @@ import { UserSession } from '../App';
 import KpiDashboardPage from './KpiDashboardPage';
 import RekapAbsensiDivisiPage, { DivisiGroup } from './RekapAbsensiDivisiPage';
 import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, TASK_TYPE_OPTIONS, calculatePlanFinish, calculateRealJoFromReleaseFinish } from '../lib/projectCandidates';
+import { syncRealisasiToJobCards } from '../lib/realisasiSync';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
   Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles,
@@ -340,7 +341,6 @@ function saveLocalRelease(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_release_map', JSON.stringify(map));
   } catch {}
-  syncKeyToDatabase('task_release_map');
 }
 
 function getLocalType(id: string, defaultVal: string = 'Drawing'): string {
@@ -356,7 +356,6 @@ function saveLocalType(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_type_map', JSON.stringify(map));
   } catch {}
-  syncKeyToDatabase('task_type_map');
 }
 
 function getLocalReleaseFinish(id: string, defaultVal: string = ''): string {
@@ -372,7 +371,6 @@ function saveLocalReleaseFinish(id: string, val: string) {
     map[id] = val;
     localStorage.setItem('task_release_finish_map', JSON.stringify(map));
   } catch {}
-  syncKeyToDatabase('task_release_finish_map');
 }
 
 function getLocalExclude(id: string): { excluded: boolean; comment: string } {
@@ -396,7 +394,6 @@ function saveLocalExclude(id: string, excluded: boolean, comment: string) {
     }
     localStorage.setItem('task_excluded_map', JSON.stringify(map));
   } catch {}
-  syncKeyToDatabase('task_excluded_map');
 }
 
 function isBiroMatch(biro1: string, biro2: string): boolean {
@@ -488,7 +485,6 @@ function saveSubconHistoryLocal(items: TaskItem[]) {
   try {
     localStorage.setItem(SUBCON_HISTORY_KEY, JSON.stringify(items));
   } catch {}
-  syncKeyToDatabase(SUBCON_HISTORY_KEY);
 }
 
 function upsertSubconHistoryItem(item: TaskItem) {
@@ -526,7 +522,6 @@ function addCustomListByKey(storageKey: string, val: string): string[] {
     try {
       localStorage.setItem(storageKey, JSON.stringify(list));
     } catch {}
-    syncKeyToDatabase(storageKey);
   }
   return list;
 }
@@ -619,26 +614,11 @@ function findReleaseInRows(rows: DrawingControlRow[], taskName: string, rev: str
 const MASTER_BUCKET = 'master-files';
 type MasterKey = 'jobcard' | 'im4' | 'realisasi' | 'timeoff';
 
-async function saveMasterFile(key: MasterKey, file: File): Promise<Error | null> {
-  const upload = () => supabase.storage
+async function saveMasterFile(key: MasterKey, file: File) {
+  const { error } = await supabase.storage
     .from(MASTER_BUCKET)
     .upload(`${key}.xlsx`, file, { upsert: true, contentType: file.type || 'application/octet-stream' });
-  // Coba ulang satu kali saat koneksi ke server gagal total (mis. jaringan sedang terputus)
-  let first: Error | null = null;
-  try {
-    const { error } = await upload();
-    if (!error) return null;
-    first = new Error(error.message);
-  } catch (e: any) {
-    first = e instanceof Error ? e : new Error(String(e));
-  }
-  try {
-    const { error } = await upload();
-    if (!error) return null;
-    return new Error(error.message);
-  } catch (e: any) {
-    return e instanceof Error ? e : new Error(String(e));
-  }
+  return error;
 }
 
 export async function loadMasterFile(key: MasterKey): Promise<XLSX.WorkBook | null> {
@@ -2023,6 +2003,22 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     loadAllJobCards();
   }, [loadAllJobCards]);
 
+  // Sinkronkan otomatis data Realisasi JO (yang tampil di KPI) ke job_cards agar langsung muncul di halaman Anggota
+  useEffect(() => {
+    if (!realisasiWorkbook || allParsedFromExcel.length === 0) return;
+    let cancelled = false;
+    syncRealisasiToJobCards({
+      realisasiWorkbook,
+      members: allParsedFromExcel,
+      hourPlannerMap,
+    }).then(insertedCount => {
+      if (!cancelled && insertedCount > 0) {
+        loadAllJobCards();
+      }
+    });
+    return () => { cancelled = true; };
+  }, [realisasiWorkbook, allParsedFromExcel, hourPlannerMap, loadAllJobCards]);
+
   const refreshSisaCuti = useCallback(async () => {
     const data = await fetchSisaCuti();
     if (data) setSisaCuti(data);
@@ -2134,7 +2130,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         setIm4Workbook(XLSX.read(evt.target?.result, { type: 'binary' }));
         const err = await saveMasterFile('im4', file);
         alert(err
-          ? `File terbaca di peramban ini, tapi gagal disimpan ke server setelah dua kali percobaan (${err.message}). Periksa koneksi internet, lalu coba unggah ulang file yang sama.`
+          ? `File terbaca, tapi gagal disimpan ke server: ${err.message}`
           : `Master Personel "${file.name}" berhasil diperbarui dan tersimpan!`);
       } catch { alert('Gagal membaca file Excel Personel IM4.'); }
     };
@@ -2150,7 +2146,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         setJobcardWorkbook(wb);
         const err = await saveMasterFile('jobcard', file);
         if (err) {
-          alert(`File "${file.name}" terbaca di peramban ini, tapi gagal disimpan ke server setelah dua kali percobaan (${err.message}). Periksa koneksi internet, lalu coba unggah ulang file yang sama.`);
+          alert(`File "${file.name}" terbaca, tapi gagal disimpan ke server: ${err.message}`);
         } else {
           alert(`Katalog Jobcard "${file.name}" berhasil diperbarui dan tersimpan permanen di server!`);
         }
@@ -2183,7 +2179,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         setTimeOffWorkbook(XLSX.read(evt.target?.result, { type: 'binary' }));
         const err = await saveMasterFile('timeoff', file);
         alert(err
-          ? `File terbaca di peramban ini, tapi gagal disimpan ke server setelah dua kali percobaan (${err.message}). Periksa koneksi internet, lalu coba unggah ulang file yang sama.`
+          ? `File terbaca, tapi gagal disimpan ke server: ${err.message}`
           : `Data Time Off "${file.name}" berhasil diperbarui dan tersimpan!`);
       } catch { alert('Gagal membaca file Time Off.'); }
       input.value = '';
@@ -2523,8 +2519,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         localStorage.removeItem('task_rev_map');
         localStorage.removeItem('task_release_map');
       } catch {}
-      syncKeyToDatabase('task_rev_map');
-      syncKeyToDatabase('task_release_map');
 
       // 2. Petakan biro_id dari tabel biros di Supabase
       const { data: biroList } = await supabase.from('biros').select('id, name');
@@ -2692,7 +2686,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         const filled = await autoAssignJobcardsFromRealisasi(wb);
         const info = filled > 0 ? `\n${filled} tugas terisi kode Jobcard otomatis dari file ini.` : '';
         if (err) {
-          alert(`File "${file.name}" terbaca di peramban ini, tapi gagal disimpan ke server setelah dua kali percobaan (${err.message}). Periksa koneksi internet, lalu coba unggah ulang file yang sama.${info}`);
+          alert(`File "${file.name}" terbaca, tapi gagal disimpan ke server: ${err.message}${info}`);
         } else {
           alert(`File "${file.name}" berhasil diperbarui dan tersimpan permanen! Real JO langsung terhitung otomatis.${info}`);
         }
@@ -3647,7 +3641,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         setImportedJobcardIds(prev => {
           const merged = Array.from(new Set([...newlyIds, ...prev]));
           try { localStorage.setItem('imported_jobcard_ids_v1', JSON.stringify(merged)); } catch {}
-          syncKeyToDatabase('imported_jobcard_ids_v1');
           return merged;
         });
         setRekapTab('import');
@@ -4695,7 +4688,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             {formPageMode === 'members' && (
               <div className="space-y-2.5">
                 {currentBiroMembers.length > 0 ? currentBiroMembers.map((person) => {
-                  const personTasks = allOrganicTasksList.filter(t => cleanText(t.pic) === cleanText(person.nama));
+                  const personTasks = allOrganicTasksList.filter(t => cleanText(t.pic) === cleanText(person.nama) || sameNameFuzzy(t.pic, person.nama));
                   const isExpanded = !!expandedCards[person.nama];
                   return (
                     <div key={`${person.nama}-${person.nip}`} className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
