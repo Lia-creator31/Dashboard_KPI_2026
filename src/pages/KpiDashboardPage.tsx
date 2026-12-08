@@ -49,8 +49,6 @@ interface JobCardRow {
   realJo: number;
   typeDrawing?: string;
   score?: number | null;     // nilai score (0-130) untuk type selain Drawing, diisi oleh masing-masing Kabiro
-  isExcluded?: boolean;      // true = dikecualikan (tombol merah), tidak ikut dihitung di rumus KPI
-  excludeComment?: string;   // alasan pengecualian jobcard
   isExcluded?: boolean;      // true = status HOLD (tombol merah), efisiensi JO memakai holdScore × TS
   excludeComment?: string;   // alasan hold jobcard
   holdScore?: number | null; // nilai progress/score (0-130) saat jobcard di-Hold
@@ -528,12 +526,6 @@ async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
 
 /* ====================== Perhitungan skor ====================== */
 /**
- * Klasifikasi nilai ketepatan Plan Finish vs Release Date:
- * diffDays = Release Date - Plan Finish (dalam hari)
- * - Release <= Plan Finish - 1 hari (diffDays <= -1): 130%
- * - Release == Plan Finish          (diffDays === 0): 100%
- * - Release terlambat 1 s/d 7 hari  (1 <= diffDays <= 7): 80%
- * - Release terlambat > 7 hari / belum release: 69%
  * Klasifikasi nilai Efisiensi JO berdasarkan selisih jam (x = Plan JO - Realisasi JO):
  * - Jika status HOLD -> langsung memakai nilai Progress/Score yang diisi saat Hold
  * - Jika belum ada tanggal Release (untuk Drawing) / Release Finish (untuk Non Drawing) -> null (Error)
@@ -542,9 +534,6 @@ async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
  * - -56 <= x <= -1    -> y = 80%
  * - x <= -57          -> y = 69%
  */
-function calcPlanVsReleaseScore(planFinish: string, releaseDate: string): number | null {
-  const pf = normalizeDate(planFinish);
-  if (!pf) return null;
 function calcEfisiensiJoScore(
   plannedJo: number,
   realJo: number,
@@ -556,17 +545,6 @@ function calcEfisiensiJoScore(
     return holdScore;
   }
   const rd = normalizeDate(releaseDate);
-  // Jika release date belum update / belum release, tetap diberi nilai 69%
-  if (!rd) return 69;
-  const [py, pm, pd] = pf.split('-').map(Number);
-  const [ry, rm, rdNum] = rd.split('-').map(Number);
-  if (!py || !pm || !pd || !ry || !rm || !rdNum) return 69;
-  const pfMs = Date.UTC(py, pm - 1, pd);
-  const rdMs = Date.UTC(ry, rm - 1, rdNum);
-  const diffDays = Math.round((rdMs - pfMs) / 86400000);
-  if (diffDays <= -1) return 130;
-  if (diffDays === 0) return 100;
-  if (diffDays >= 1 && diffDays <= 7) return 80;
   if (!rd) return null; // Belum ada release date -> error
   if (!plannedJo || plannedJo <= 0) return null;
   const x = plannedJo - realJo;
@@ -590,7 +568,6 @@ function scorePerson(
   cards: JobCardRow[],
   timesheetAllData: Record<string, MonthTimesheetData> = {}
 ): PersonScore {
-  const valid = cards.filter(c => !c.isExcluded && (!REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== ''));
   const valid = cards.filter(c => !REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '');
 
   // Peta nilai Ts bulanan per personil:
@@ -630,13 +607,11 @@ function scorePerson(
     if (A_ONLY_REV0 && Number(c.rev) !== 0) return;
     const isDwg = isDrawingType(c);
     const effectiveReleaseDate = isDwg ? c.release : (c.releaseFinish || '');
-    const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(effectiveReleaseDate);
     const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(effectiveReleaseDate) || isoDateToMonthName(c.startDate);
     if (mName) {
       if (!byMonthCards.has(mName)) byMonthCards.set(mName, []);
       byMonthCards.get(mName)!.push(c);
     }
-    const score = calcPlanVsReleaseScore(c.endDate, effectiveReleaseDate);
     const score = calcEfisiensiJoScore(c.plannedJo, c.realJo, effectiveReleaseDate, c.isExcluded, c.holdScore);
     if (score === null || !mName) return;
     if (!byMonth.has(mName)) byMonth.set(mName, []);
@@ -860,7 +835,6 @@ function Pill({ score }: { score: number | null }) {
 
 // Jumlah Plan JO dan Real JO dari sekumpulan jobcard (hanya yang sudah punya kode Jobcard bila aturannya demikian)
 function sumJo(cards: JobCardRow[]) {
-  const valid = cards.filter(c => !c.isExcluded && (!REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== ''));
   const valid = cards.filter(c => !REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '');
   return {
     plan: valid.reduce((s, c) => s + c.plannedJo, 0),
@@ -1732,7 +1706,6 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   ];
 
   const cardStatus = (c: JobCardRow): { text: string; cls: string } => {
-    if (c.isExcluded) return { text: 'Dikecualikan', cls: 'text-rose-400' };
     if (c.isExcluded) {
       const hsText = typeof c.holdScore === 'number' && !isNaN(c.holdScore) ? ` (Score: ${Math.round(c.holdScore * 10) / 10}%)` : '';
       return { text: `HOLD${hsText}`, cls: 'text-rose-400' };
@@ -1741,11 +1714,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     if (REQUIRE_JOBCARD_CODE && !c.kodeJc) return { text: 'Menunggu Planner', cls: 'text-rose-300' };
     const isNonDwg = (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing';
     if (isNonDwg) {
-      if (!c.releaseFinish) return { text: 'Belum release', cls: 'text-amber-300' };
       if (!c.releaseFinish) return { text: 'Error (Belum Release)', cls: 'text-rose-400' };
       return { text: `Sudah release (Rev ${c.rev})`, cls: 'text-emerald-300' };
     }
-    if (!c.release) return { text: 'Belum release', cls: 'text-amber-300' };
     if (!c.release) return { text: 'Error (Belum Release)', cls: 'text-rose-400' };
     return { text: `Sudah release (Rev ${c.rev})`, cls: 'text-emerald-300' };
   };
@@ -2168,15 +2139,10 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   <div>
                     <h2 className="text-sm font-bold text-white">Rincian Penilaian Efisiensi JO Bulanan</h2>
                     <p className="text-xs text-slate-400">
-                      Nilai Klasifikasi (Plan Finish vs Release) × Ts Bulanan = Hasil Efisiensi JO
                       x = Plan JO - Real JO → Klasifikasi (y) × (Release = 1 / Belum Release = Error) × Ts Bulanan (Hold = Progress × Ts)
                     </p>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-400">
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">≤ -1 hr: 130%</span>
-                    <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-semibold">Tepat: 100%</span>
-                    <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">+1–7 hr: 80%</span>
-                    <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-semibold">&gt; 7 hr / belum release: 69%</span>
                     <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">x &gt; 0: 130%</span>
                     <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-semibold">x = 0: 100%</span>
                     <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">-56 ≤ x ≤ -1: 80%</span>
@@ -2253,7 +2219,6 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
             {/* Rincian per proyek */}
             {(() => {
-              const valid = activePerson.cards.filter(c => !c.isExcluded && (!REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== ''));
               const valid = activePerson.cards.filter(c => !REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '');
               const map = new Map<string, { project: string; plan: number; real: number; total: number; released: number; cards: JobCardRow[] }>();
               valid.forEach(c => {
@@ -2528,11 +2493,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                   </td>
                                   <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                                   <td className="py-2 px-2.5 text-slate-200">
-                                    <div className={c.isExcluded ? 'line-through text-slate-400' : ''}>{c.taskName}</div>
                                     <div className={c.isExcluded ? 'text-slate-300' : ''}>{c.taskName}</div>
                                     {c.isExcluded && (
-                                      <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
-                                        <span className="font-semibold">Tidak dihitung KPI</span>
                                       <div className="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
                                         <span className="font-bold">HOLD</span>
                                         {typeof c.holdScore === 'number' && !isNaN(c.holdScore) && (
@@ -2601,11 +2563,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                   </td>
                                   <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                                   <td className="py-2 px-2.5 text-slate-200">
-                                    <div className={c.isExcluded ? 'line-through text-slate-400' : ''}>{c.taskName}</div>
                                     <div className={c.isExcluded ? 'text-slate-300' : ''}>{c.taskName}</div>
                                     {c.isExcluded && (
-                                      <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
-                                        <span className="font-semibold">Tidak dihitung KPI</span>
                                       <div className="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
                                         <span className="font-bold">HOLD</span>
                                         {typeof c.holdScore === 'number' && !isNaN(c.holdScore) && (
