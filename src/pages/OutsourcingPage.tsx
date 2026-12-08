@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
+import { sameNameFuzzy } from '../lib/realisasiSync';
 import { departmentsData } from '../data';
 import {
   syncSubkonOvertimeFromServer,
@@ -70,10 +71,14 @@ function findDeptForBiro(biroName: string): string {
 function normalizeDate(dateStr: string): string {
   if (!dateStr) return '';
   const clean = String(dateStr).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
-  if (/^\d{2}-\d{2}-\d{4}$/.test(clean)) {
-    const parts = clean.split('-');
-    return `${parts[2]}-${parts[1]}-${parts[0]}`;
+  if (/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(clean)) return clean.slice(0, 10);
+  if (/^\d{2}[-/]\d{2}[-/]\d{4}$/.test(clean)) {
+    const parts = clean.split(/[-/]/);
+    const day = Number(parts[0]);
+    const month = Number(parts[1]);
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+      return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
+    }
   }
   return clean;
 }
@@ -82,7 +87,9 @@ function formatDisplayDate(dateStr: string): string {
   const normalized = normalizeDate(dateStr);
   if (!normalized) return '-';
   const parts = normalized.split('-');
-  if (parts.length === 3) return `${parts[2]}-${parts[1]}-${parts[0]}`;
+  if (parts.length === 3 && /^\d{4}$/.test(parts[0])) {
+    return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
+  }
   return dateStr;
 }
 
@@ -90,7 +97,7 @@ function getDayName(dateStr: string): string {
   const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const normalized = normalizeDate(dateStr);
   if (!normalized) return '';
-  const date = new Date(normalized);
+  const date = new Date(`${normalized}T12:00:00`);
   return days[date.getDay()];
 }
 
@@ -128,9 +135,9 @@ function isSamePerson(a: any, b: any): boolean {
   if (!left || !right) return false;
   if (left === right) return true;
   if (left.length >= 4 && right.length >= 4) {
-    return left.includes(right) || right.includes(left);
+    if (left.includes(right) || right.includes(left)) return true;
   }
-  return false;
+  return sameNameFuzzy(String(a || ''), String(b || ''));
 }
 
 function isOutsourcingWorkOrder(wo: any): boolean {
@@ -251,19 +258,28 @@ export default function OutsourcingPage({ user, onLogout }: OutsourcingPageProps
     }
   }, [user.nip, user.nama]);
 
-  // Load work orders
+  // Load work orders (paginasi > 1000 baris agar Work Order terbaru dari Kabiro selalu terbaca)
   const loadAvailableWorkOrders = useCallback(async (selectedDate?: string) => {
     try {
-      const { data, error } = await supabase
-        .from('job_cards')
-        .select('*');
+      const data: any[] = [];
+      let error: any = null;
+      for (let from = 0; ; from += 1000) {
+        const res = await supabase
+          .from('job_cards')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .range(from, from + 999);
+        if (res.error) { error = res.error; break; }
+        data.push(...(res.data || []));
+        if (!res.data || res.data.length < 1000) break;
+      }
 
       if (error) {
         console.error('Error Supabase:', error);
         return;
       }
 
-      const filteredData = (data || []).filter((wo: any) => {
+      const filteredData = data.filter((wo: any) => {
         const isNameMatch =
           isSamePerson(wo.pic, user.nama) ||
           isSamePerson(wo.personil_name, user.nama);
