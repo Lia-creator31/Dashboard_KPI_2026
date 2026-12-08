@@ -35,4 +35,5 @@ export interface JobCard {
   score?: number | null;
   is_excluded?: boolean;
   exclude_comment?: string;
+  hold_score?: number | null;
 }
