@@ -2598,6 +2598,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                           {personTasks.length > 0 ? (() => {
                             const drawingTasks = personTasks.filter(t => (t.type || 'Drawing').trim().toLowerCase() === 'drawing');
                             const nonDrawingTasks = personTasks.filter(t => (t.type || 'Drawing').trim().toLowerCase() !== 'drawing');
+                            const hasHeldDrawing = drawingTasks.some(t => t.isExcluded);
                             return (
                               <div className="space-y-4">
                                 {drawingTasks.length > 0 && (
@@ -2615,6 +2616,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                         <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
                                         <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
                                         <th className="py-2 px-2.5 font-mono text-cyan-300">Release</th>
+                                        {hasHeldDrawing && <th className="py-2 px-2.5 font-mono text-purple-400">Score</th>}
                                         <th className="py-2 px-2.5 text-center w-20">Aksi</th>
                                       </tr></thead>
                                       <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -2661,6 +2663,17 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                                   </button>
                                                 </div>
                                               </td>
+                                              {hasHeldDrawing && (
+                                                <td className="py-2 px-2.5 font-mono text-[11px]">
+                                                  {task.isExcluded && typeof task.holdScore === 'number' && !isNaN(task.holdScore) ? (
+                                                    <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                                      {Math.round(task.holdScore * 10) / 10}%
+                                                    </span>
+                                                  ) : (
+                                                    <span className="text-slate-600">-</span>
+                                                  )}
+                                                </td>
+                                              )}
                                               <td className="py-2 px-2.5 text-center">
                                                 <div className="flex items-center justify-center gap-1.5">
                                                   <button
