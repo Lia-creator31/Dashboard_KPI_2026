@@ -116,6 +116,28 @@ function getWoDescription(wo: any): string {
   );
 }
 
+function normalizePersonName(value: any): string {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function isSamePerson(a: any, b: any): boolean {
+  const left = normalizePersonName(a);
+  const right = normalizePersonName(b);
+  if (!left || !right) return false;
+  if (left === right) return true;
+  if (left.length >= 4 && right.length >= 4) {
+    return left.includes(right) || right.includes(left);
+  }
+  return false;
+}
+
+function isOutsourcingWorkOrder(wo: any): boolean {
+  const code = String(wo?.kode_jc || wo?.kodeJc || '').trim().toUpperCase();
+  return /^(DP|DL|DA|PD|NK|KS|KP|SL|AK|PL|PR|SP|PP|HV|SK|KO|SE|HP|WO)\d+$/i.test(code);
+}
+
 export default function OutsourcingPage({ user, onLogout }: OutsourcingPageProps) {
   const [viewMode, setViewMode] = useState<'list' | 'create' | 'detail'>('list');
   const [selectedTimesheet, setSelectedTimesheet] = useState<TimesheetHeader | null>(null);
@@ -234,8 +256,7 @@ export default function OutsourcingPage({ user, onLogout }: OutsourcingPageProps
     try {
       const { data, error } = await supabase
         .from('job_cards')
-        .select('*')
-        .eq('status', 'approved');
+        .select('*');
 
       if (error) {
         console.error('Error Supabase:', error);
@@ -243,9 +264,14 @@ export default function OutsourcingPage({ user, onLogout }: OutsourcingPageProps
       }
 
       const filteredData = (data || []).filter((wo: any) => {
-        const isNameMatch = wo.pic?.toLowerCase().includes(user.nama.toLowerCase()) ||
-                            user.nama.toLowerCase().includes(wo.pic?.toLowerCase()) ||
-                            wo.personil_name?.toLowerCase().includes(user.nama.toLowerCase());
+        const isNameMatch =
+          isSamePerson(wo.pic, user.nama) ||
+          isSamePerson(wo.personil_name, user.nama);
+
+        const status = String(wo.status || '').trim().toLowerCase();
+        const isAvailableStatus =
+          status === 'approved' || status === '' || isOutsourcingWorkOrder(wo);
+        if (!isNameMatch || !isAvailableStatus) return false;
 
         let isDateMatch = true;
         if (selectedDate) {
@@ -279,6 +305,17 @@ export default function OutsourcingPage({ user, onLogout }: OutsourcingPageProps
     loadTimesheets();
     loadAvailableWorkOrders();
     handleSyncSubkonOvertime();
+
+    const channel = supabase
+      .channel('outsourcing-job-cards')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'job_cards' }, () => {
+        loadAvailableWorkOrders();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, [loadTimesheets, loadAvailableWorkOrders, handleSyncSubkonOvertime]);
 
   const getActualOvertimeForDate = useCallback((dateVal: string, customActual?: number): SubkonOvertimeRecord | undefined => {
