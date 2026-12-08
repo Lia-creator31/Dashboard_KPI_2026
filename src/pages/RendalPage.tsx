@@ -5059,13 +5059,18 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                   </div>
                                                 ) : (
                                                   <div className="flex items-center gap-1.5 group">
-                                                    {typeof task.score === 'number' && !isNaN(task.score) ? (
-                                                      <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                                        {Math.round(task.score * 10) / 10}%
-                                                      </span>
-                                                    ) : (
-                                                      <span className="text-slate-500 italic text-[11px]">Belum dinilai</span>
-                                                    )}
+                                                    {(() => {
+                                                      const dispScore = task.isExcluded && typeof task.holdScore === 'number' && !isNaN(task.holdScore)
+                                                        ? task.holdScore
+                                                        : task.score;
+                                                      return typeof dispScore === 'number' && !isNaN(dispScore) ? (
+                                                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                                          {Math.round(dispScore * 10) / 10}%
+                                                        </span>
+                                                      ) : (
+                                                        <span className="text-slate-500 italic text-[11px]">Belum dinilai</span>
+                                                      );
+                                                    })()}
                                                     <button
                                                       onClick={(e) => {
                                                         e.stopPropagation();
