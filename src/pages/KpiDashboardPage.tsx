@@ -2455,6 +2455,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               ) : (() => {
                 const drawingCards = activePerson.cards.filter(c => (c.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing');
                 const nonDrawingCards = activePerson.cards.filter(c => (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing');
+                const hasHeldDrawing = drawingCards.some(c => c.isExcluded);
                 return (
                   <div className="space-y-4">
                     {drawingCards.length > 0 && (
@@ -2472,6 +2473,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                               <th className="py-2 px-2.5">Plan Start</th>
                               <th className="py-2 px-2.5">Plan Finish</th>
                               <th className="py-2 px-2.5 text-cyan-300">Release</th>
+                              {hasHeldDrawing && <th className="py-2 px-2.5 text-purple-400">Score</th>}
                               <th className="py-2 px-2.5">Status</th>
                             </tr>
                           </thead>
@@ -2512,6 +2514,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                   <td className="py-2 px-2.5 font-mono">
                                     <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
                                   </td>
+                                  {hasHeldDrawing && (
+                                    <td className="py-2 px-2.5 font-mono">
+                                      {c.isExcluded && typeof c.holdScore === 'number' && !isNaN(c.holdScore) ? (
+                                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                          {Math.round(c.holdScore * 10) / 10}%
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-600">-</span>
+                                      )}
+                                    </td>
+                                  )}
                                   <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
                                 </tr>
                               );
