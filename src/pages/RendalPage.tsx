@@ -374,30 +374,24 @@ function saveLocalReleaseFinish(id: string, val: string) {
   } catch {}
 }
 
-function getLocalExclude(id: string): { excluded: boolean; comment: string } {
 function getLocalExclude(id: string): { excluded: boolean; comment: string; holdScore: number | null } {
   try {
     const map = JSON.parse(localStorage.getItem('task_excluded_map') || '{}');
     const entry = map[id];
     if (entry && typeof entry === 'object') {
-      return { excluded: !!entry.excluded, comment: String(entry.comment || '') };
       const hs = entry.holdScore !== undefined && entry.holdScore !== null && !isNaN(Number(entry.holdScore))
         ? Number(entry.holdScore)
         : null;
       return { excluded: !!entry.excluded, comment: String(entry.comment || ''), holdScore: hs };
     }
-    return { excluded: false, comment: '' };
-  } catch { return { excluded: false, comment: '' }; }
     return { excluded: false, comment: '', holdScore: null };
   } catch { return { excluded: false, comment: '', holdScore: null }; }
 }
 
-function saveLocalExclude(id: string, excluded: boolean, comment: string) {
 function saveLocalExclude(id: string, excluded: boolean, comment: string, holdScore: number | null) {
   try {
     const map = JSON.parse(localStorage.getItem('task_excluded_map') || '{}');
     if (excluded) {
-      map[id] = { excluded: true, comment };
       map[id] = { excluded: true, comment, holdScore };
     } else {
       delete map[id];
@@ -3199,20 +3193,13 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     setEditingReleaseFinishVal('');
   };
 
-  const applyExcludeStatus = async (taskId: string, excluded: boolean, comment: string) => {
   const applyExcludeStatus = async (taskId: string, excluded: boolean, comment: string, holdScore: number | null) => {
     const cleanComment = excluded ? comment.trim() : '';
-    const { error } = await supabase
-      .from('job_cards')
-      .update({ is_excluded: excluded, exclude_comment: cleanComment })
-      .eq('id', taskId);
     const cleanHoldScore = excluded ? holdScore : null;
     const payload: any = { is_excluded: excluded, exclude_comment: cleanComment, hold_score: cleanHoldScore };
     let { error } = await supabase.from('job_cards').update(payload).eq('id', taskId);
     if (error) {
       const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
-      if (!msg.includes('is_excluded') && !msg.includes('exclude_comment')) {
-        alert('Gagal menyimpan status perhitungan KPI: ' + error.message);
       if (msg.includes('hold_score')) {
         delete payload.hold_score;
         const retry = await supabase.from('job_cards').update(payload).eq('id', taskId);
@@ -3224,12 +3211,10 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         return false;
       }
     }
-    saveLocalExclude(taskId, excluded, cleanComment);
     saveLocalExclude(taskId, excluded, cleanComment, cleanHoldScore);
     setManualTasks(prev => {
       const next = { ...prev };
       Object.keys(next).forEach(k => {
-        next[k] = next[k].map(t => t.id === taskId ? { ...t, isExcluded: excluded, excludeComment: cleanComment } : t);
         next[k] = next[k].map(t => t.id === taskId ? { ...t, isExcluded: excluded, excludeComment: cleanComment, holdScore: cleanHoldScore } : t);
       });
       return next;
@@ -3239,7 +3224,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
 
   const handleToggleExcludeClick = async (task: TaskItem) => {
     if (task.isExcluded) {
-      await applyExcludeStatus(task.id, false, '');
       await applyExcludeStatus(task.id, false, '', null);
     } else {
       setExcludingTask(task);
@@ -3251,7 +3235,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const handleConfirmExclude = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!excludingTask) return;
-    const ok = await applyExcludeStatus(excludingTask.id, true, excludeCommentInput);
     const numScore = Number(excludeScoreInput.trim().replace(',', '.'));
     if (excludeScoreInput.trim() === '' || isNaN(numScore) || numScore < 0 || numScore > 130) {
       alert('Masukkan nilai Score / Progress antara 0 sampai 130.');
@@ -4806,11 +4789,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                               </td>
                                               <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
                                               <td className="py-2 px-2.5 text-slate-200">
-                                                <div className={task.isExcluded ? 'line-through text-slate-400' : ''}>{task.taskName}</div>
                                                 <div className={task.isExcluded ? 'text-slate-300' : ''}>{task.taskName}</div>
                                                 {task.isExcluded && (
-                                                  <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
-                                                    <span className="font-semibold">Tidak dihitung KPI</span>
                                                   <div className="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
                                                     <span className="font-bold">HOLD</span>
                                                     {typeof task.holdScore === 'number' && !isNaN(task.holdScore) && (
@@ -4849,8 +4829,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                     }`}
                                                     title={
                                                       task.isExcluded
-                                                        ? `Tidak dihitung KPI${task.excludeComment ? `: ${task.excludeComment}` : ''} (Klik untuk mengaktifkan kembali)`
-                                                        : 'Aktif dihitung KPI (Klik untuk mengecualikan & beri komentar)'
                                                         ? `HOLD${typeof task.holdScore === 'number' ? ` (Score: ${Math.round(task.holdScore * 10) / 10}%)` : ''}${task.excludeComment ? ` · ${task.excludeComment}` : ''} — Klik untuk lepas Hold`
                                                         : 'Aktif (Klik untuk Hold & isi nilai Score)'
                                                     }
@@ -4927,11 +4905,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                               </td>
                                               <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
                                               <td className="py-2 px-2.5 text-slate-200">
-                                                <div className={task.isExcluded ? 'line-through text-slate-400' : ''}>{task.taskName}</div>
                                                 <div className={task.isExcluded ? 'text-slate-300' : ''}>{task.taskName}</div>
                                                 {task.isExcluded && (
-                                                  <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
-                                                    <span className="font-semibold">Tidak dihitung KPI</span>
                                                   <div className="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
                                                     <span className="font-bold">HOLD</span>
                                                     {typeof task.holdScore === 'number' && !isNaN(task.holdScore) && (
@@ -5031,8 +5006,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                     }`}
                                                     title={
                                                       task.isExcluded
-                                                        ? `Tidak dihitung KPI${task.excludeComment ? `: ${task.excludeComment}` : ''} (Klik untuk mengaktifkan kembali)`
-                                                        : 'Aktif dihitung KPI (Klik untuk mengecualikan & beri komentar)'
                                                         ? `HOLD${typeof task.holdScore === 'number' ? ` (Score: ${Math.round(task.holdScore * 10) / 10}%)` : ''}${task.excludeComment ? ` · ${task.excludeComment}` : ''} — Klik untuk lepas Hold`
                                                         : 'Aktif (Klik untuk Hold & isi nilai Score)'
                                                     }
@@ -5802,7 +5775,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         </div>
       )}
 
-      {/* MODAL EXCLUDE JOBCARD & COMMENT */}
       {/* MODAL HOLD JOBCARD & ISI SCORE */}
       {excludingTask && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-sm">
@@ -5810,7 +5782,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                <h3 className="text-sm font-bold text-white">Kecualikan Jobcard dari Rumus KPI</h3>
                 <h3 className="text-sm font-bold text-white">Hold Jobcard &amp; Isi Nilai Score</h3>
               </div>
               <button onClick={() => setExcludingTask(null)} className="text-slate-400 hover:text-white cursor-pointer">
@@ -5823,7 +5794,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                 <div className="text-slate-300">{excludingTask.taskName}</div>
               </div>
               <div>
-                <label className="block text-slate-300 font-semibold mb-1.5">Alasan / Comment <span className="text-rose-400">*</span></label>
                 <label className="block text-slate-300 font-semibold mb-1.5">Nilai Score / Progress (%) <span className="text-rose-400">*</span></label>
                 <input
                   type="number"
@@ -5842,13 +5812,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
               <div>
                 <label className="block text-slate-300 font-semibold mb-1.5">Alasan / Comment (opsional)</label>
                 <textarea
-                  rows={3}
                   rows={2}
                   value={excludeCommentInput}
                   onChange={(e) => setExcludeCommentInput(e.target.value)}
-                  placeholder="Contoh: Cancel proyek, duplikat, revisi dari klien, dll."
-                  required
-                  autoFocus
                   placeholder="Contoh: Menunggu revisi klien, hold sementara, dll."
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-rose-500 resize-none"
                 />
@@ -5865,7 +5831,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   type="submit"
                   className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg cursor-pointer transition"
                 >
-                  Simpan (Tidak Dihitung)
                   Simpan Hold &amp; Score
                 </button>
               </div>
