@@ -1092,7 +1092,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       rev: '0',
       startDate: '',
       endDate: '',
-      ...(accessMode === 'organik' ? { jo: '' } : {}),
+      jo: '',
       release: '',
     }));
     fetchDrawingControlForProject(newProject);
@@ -1122,7 +1122,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
           const plan = findDrawingPlanInfo(rowsForThisProj, selectedNoDwg, nextName, autoRev);
           if (plan.planStart) autoStart = plan.planStart;
           if (plan.planFinish) autoEnd = plan.planFinish;
-          if (accessMode === 'organik' && plan.jo) autoJo = plan.jo;
+          if (plan.jo) autoJo = plan.jo;
           if (plan.rev) autoRev = plan.rev;
         }
       }
@@ -1176,7 +1176,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
           const plan = findDrawingPlanInfo(rowsForThisProj, nextNo, selectedName, autoRev);
           if (plan.planStart) autoStart = plan.planStart;
           if (plan.planFinish) autoEnd = plan.planFinish;
-          if (accessMode === 'organik' && plan.jo) autoJo = plan.jo;
+          if (plan.jo) autoJo = plan.jo;
           if (plan.rev) autoRev = plan.rev;
         }
       }
@@ -2074,18 +2074,12 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         <div className="md:col-span-2">
                           <label className="block text-slate-400 mb-1">Nama Drafter / Personel (Outsourcing) <span className="text-rose-400">*</span></label>
                           <SearchableSelect
-                            options={activeSubconMembers.map((p, idx) => {
-                              const autoJo = generateAutoSubconJo(subconSelectedBiro || '', p.nama, activeSubconMembers, currentActiveBiroTasks);
-                              return {
-                                value: p.nama,
-                                label: `${String(idx + 1).padStart(2, '0')}. ${p.nama} (${p.jabatan || 'Outsourcing'}) — JO: ${autoJo}`,
-                              };
-                            })}
+                            options={activeSubconMembers.map((p, idx) => ({
+                              value: p.nama,
+                              label: `${String(idx + 1).padStart(2, '0')}. ${p.nama} (${p.jabatan || 'Outsourcing'})`,
+                            }))}
                             value={formData.nama}
-                            onChange={(val) => {
-                              const autoJo = generateAutoSubconJo(subconSelectedBiro || '', val, activeSubconMembers, currentActiveBiroTasks);
-                              setFormData(prev => ({ ...prev, nama: val, jo: autoJo }));
-                            }}
+                            onChange={(val) => setFormData(prev => ({ ...prev, nama: val }))}
                             allowCustom
                             customAddLabel="+ Tambah Personel Outsourcing Baru"
                             onAddCustom={(val) => {
@@ -2096,8 +2090,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                   try { localStorage.setItem('custom_subcon_members_v1', JSON.stringify(next)); } catch {}
                                   return next;
                                 });
-                                const autoJo = generateAutoSubconJo(subconSelectedBiro || '', trimmed, activeSubconMembers, currentActiveBiroTasks);
-                                setFormData(prev => ({ ...prev, nama: trimmed, jo: autoJo }));
+                                setFormData(prev => ({ ...prev, nama: trimmed }));
                               }
                             }}
                             placeholder="Ketik atau pilih nama personel outsourcing..."
@@ -2124,14 +2117,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       </div>
                     </div>
 
-                    {/* 2. Detail Gambar & Deskripsi Tugas */}
+                    {/* 2. Detail Gambar, Deskripsi & Plan JO */}
                     <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
                       <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
                         <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>2. Detail Gambar &amp; Deskripsi Tugas</span>
+                        <span>2. Detail Gambar, Deskripsi &amp; Plan JO</span>
                       </div>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <div>
+                        <div className="md:col-span-2">
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-slate-400">Drawing Number</label>
                             {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
@@ -2143,10 +2136,10 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                             allowCustom
                             customAddLabel="+ Tambah Drawing Number"
                             onAddCustom={(val) => setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, val))}
-                            placeholder="Ketik / pilih nomor gambar (misal: E25291.01100)..."
+                            placeholder="Ketik / pilih no dwg (misal: E25291.01100)..."
                           />
                         </div>
-                        <div>
+                        <div className="md:col-span-2">
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-slate-400">Drawing Name</label>
                             {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
@@ -2167,36 +2160,10 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                               allowCustom
                               customAddLabel="+ Tambah Drawing Name"
                               onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
-                              placeholder="Ketik / pilih nama gambar..."
+                              placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
                               required={!formData.drawingNumber}
                             />
                           )}
-                        </div>
-
-                        <div className="md:col-span-2">
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="text-slate-400">Nomor JO (Otomatis)</label>
-                            {subconSelectedBiro && formData.nama && (() => {
-                              const { deptOrder, biroOrder } = getDeptAndBiroOrder(subconSelectedBiro);
-                              const pIdx = activeSubconMembers.findIndex(p => cleanText(p.nama) === cleanText(formData.nama));
-                              const pNum = String((pIdx >= 0 ? pIdx : 0) + 1).padStart(2, '0');
-                              const curJo = formData.jo || generateAutoSubconJo(subconSelectedBiro, formData.nama, activeSubconMembers, currentActiveBiroTasks);
-                              const joSeq = curJo.slice(-2) || '01';
-                              return (
-                                <span className="text-[10px] font-mono text-amber-400">
-                                  Dept {deptOrder} • Biro {biroOrder} • Urutan #{pNum} • JO #{joSeq}
-                                </span>
-                              );
-                            })()}
-                          </div>
-                          <input
-                            type="text"
-                            readOnly
-                            value={formData.jo || (formData.nama && subconSelectedBiro ? generateAutoSubconJo(subconSelectedBiro, formData.nama, activeSubconMembers, currentActiveBiroTasks) : '')}
-                            placeholder="Otomatis terisi saat pilih nama personel..."
-                            required
-                            className="w-full px-3 py-2 bg-slate-950/80 border border-amber-500/40 rounded-lg text-amber-300 font-mono font-bold cursor-not-allowed"
-                          />
                         </div>
 
                         <div className="md:col-span-2">
@@ -2212,6 +2179,56 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                             className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
                           />
                         </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
+                            {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                          </div>
+                          <input type="text" inputMode="decimal" value={formData.jo}
+                            onChange={(e) => {
+                              const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                              const calcFinish = calculatePlanFinish(formData.startDate, newJo);
+                              setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                            }}
+                            placeholder="Contoh: 24" required
+                            readOnly={isDrawingNumberExisting}
+                            className={`w-full px-3 py-2 rounded-lg font-mono ${
+                              isDrawingNumberExisting
+                                ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                                : 'bg-slate-950 border border-slate-700 text-white'
+                            }`} />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">Rev (Revisi)</label>
+                            {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari kolom rev</span>}
+                          </div>
+                          <input type="text" value={formData.rev}
+                            onChange={(e) => {
+                              const newRev = e.target.value;
+                              const cleanProj = cleanText(formData.kodeProyek || '');
+                              const rows = drawingControlMap[cleanProj] || [];
+                              let autoRel = '';
+                              const exactMatch = rows.find(r => {
+                                const cFull = cleanText(r.fullDeskripsi); const cName = cleanText(r.drawingName);
+                                const isRevMatch = String(r.rev || '0').trim() === String(newRev).trim();
+                                const isNameMatch = cFull === cleanText(formData.taskName) || (cName && cleanText(formData.taskName).includes(cName));
+                                return isNameMatch && isRevMatch;
+                              });
+                              if (exactMatch && exactMatch.finishDate) autoRel = parseToStandardDate(exactMatch.finishDate);
+                              else autoRel = '';
+                              setFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
+                            }}
+                            readOnly={isDrawingNumberExisting}
+                            placeholder="0"
+                            className={`w-full px-3 py-2 rounded-lg font-mono ${
+                              isDrawingNumberExisting
+                                ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                                : 'bg-slate-950 border border-slate-700 text-white'
+                            }`} />
+                        </div>
                       </div>
                     </div>
 
@@ -2223,7 +2240,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       </div>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-slate-400 mb-1">Tanggal Mulai <span className="text-rose-400">*</span></label>
+                          <label className="block text-slate-400 mb-1">Plan Start <span className="text-rose-400">*</span></label>
                           <input
                             type="date"
                             value={formData.startDate}
@@ -2239,9 +2256,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         </div>
                         <div>
                           <div className="flex items-center justify-between mb-1">
-                            <label className="text-slate-400">Tanggal Selesai <span className="text-rose-400">*</span></label>
+                            <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
                             {formData.jo && formData.startDate && (
-                              <span className="text-[10px] text-cyan-400 font-mono">Otomatis (1 hari = 8 jam) · Bisa diedit</span>
+                              <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
                             )}
                           </div>
                           <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
