@@ -2452,166 +2452,217 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               {activePerson.cards.length === 0 ? (
                 <div className="py-6 text-center text-xs text-slate-500 italic">Belum ada penugasan pada periode terpilih.</div>
               ) : (() => {
-                const drawingCards = activePerson.cards.filter(c => (c.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing');
-                const nonDrawingCards = activePerson.cards.filter(c => (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing');
-                const hasHeldDrawing = drawingCards.some(c => c.isExcluded);
+                const drawingCards = activePerson.cards.filter(c => !c.isExcluded && (c.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing');
+                const nonDrawingCards = activePerson.cards.filter(c => !c.isExcluded && (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing');
+                const heldCards = activePerson.cards.filter(c => c.isExcluded);
                 return (
-                  <div className="space-y-4">
+                  <div className="space-y-5">
                     {drawingCards.length > 0 && (
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                          <thead>
-                            <tr className="text-slate-400 border-b border-slate-800">
-                              <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
-                              <th className="py-2 px-2.5">Type</th>
-                              <th className="py-2 px-2.5">Proyek</th>
-                              <th className="py-2 px-2.5">Deskripsi</th>
-                              <th className="py-2 px-2.5 text-center">Rev</th>
-                              <th className="py-2 px-2.5 text-right">Plan JO</th>
-                              <th className="py-2 px-2.5 text-right">Real JO</th>
-                              <th className="py-2 px-2.5">Plan Start</th>
-                              <th className="py-2 px-2.5">Plan Finish</th>
-                              <th className="py-2 px-2.5 text-cyan-300">Release</th>
-                              {hasHeldDrawing && <th className="py-2 px-2.5 text-purple-400">Score</th>}
-                              <th className="py-2 px-2.5">Status</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-800 text-slate-300">
-                            {drawingCards.map(c => {
-                              const st = cardStatus(c);
-                              const isDescOnly = !!(c as any).noJobcardDesc;
-                              return (
-                                <tr key={c.id} className={`hover:bg-slate-950/50 ${c.isExcluded ? 'opacity-60 bg-rose-950/10' : isDescOnly ? 'opacity-70' : ''}`}>
-                                  <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
-                                    {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
-                                      {isDescOnly ? '(deskripsi)' : '-'}
-                                    </span>}
-                                  </td>
-                                  <td className="py-2 px-2.5">
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
-                                      {c.typeDrawing || 'Drawing'}
-                                    </span>
-                                  </td>
-                                  <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
-                                  <td className="py-2 px-2.5 text-slate-200">
-                                    <div className={c.isExcluded ? 'text-slate-300' : ''}>{c.taskName}</div>
-                                    {c.isExcluded && (
-                                      <div className="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
-                                        <span className="font-bold">HOLD</span>
-                                        {typeof c.holdScore === 'number' && !isNaN(c.holdScore) && (
-                                          <span className="font-mono font-bold text-amber-300">· Score: {Math.round(c.holdScore * 10) / 10}%</span>
-                                        )}
-                                        {c.excludeComment && <span>· {c.excludeComment}</span>}
-                                      </div>
-                                    )}
-                                  </td>
-                                  <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
-                                  <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
-                                  <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
-                                  <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
-                                  <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                                  <td className="py-2 px-2.5 font-mono">
-                                    <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
-                                  </td>
-                                  {hasHeldDrawing && (
-                                    <td className="py-2 px-2.5 font-mono">
-                                      {c.isExcluded && typeof c.holdScore === 'number' && !isNaN(c.holdScore) ? (
-                                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                          {Math.round(c.holdScore * 10) / 10}%
-                                        </span>
-                                      ) : (
-                                        <span className="text-slate-600">-</span>
-                                      )}
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold text-blue-300 flex items-center gap-2">
+                          <span className="w-2 h-2 rounded-full bg-blue-400" />
+                          <span>Drawing ({drawingCards.length})</span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className="text-slate-400 border-b border-slate-800">
+                                <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
+                                <th className="py-2 px-2.5">Type</th>
+                                <th className="py-2 px-2.5">Proyek</th>
+                                <th className="py-2 px-2.5">Deskripsi</th>
+                                <th className="py-2 px-2.5 text-center">Rev</th>
+                                <th className="py-2 px-2.5 text-right">Plan JO</th>
+                                <th className="py-2 px-2.5 text-right">Real JO</th>
+                                <th className="py-2 px-2.5">Plan Start</th>
+                                <th className="py-2 px-2.5">Plan Finish</th>
+                                <th className="py-2 px-2.5 text-cyan-300">Release</th>
+                                <th className="py-2 px-2.5">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800 text-slate-300">
+                              {drawingCards.map(c => {
+                                const st = cardStatus(c);
+                                const isDescOnly = !!(c as any).noJobcardDesc;
+                                return (
+                                  <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
+                                    <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
+                                      {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
+                                        {isDescOnly ? '(deskripsi)' : '-'}
+                                      </span>}
                                     </td>
-                                  )}
-                                  <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
+                                    <td className="py-2 px-2.5">
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
+                                        {c.typeDrawing || 'Drawing'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
+                                    <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
+                                    <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
+                                    <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
+                                    <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
+                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
+                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
+                                    <td className="py-2 px-2.5 font-mono">
+                                      <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
+                                    </td>
+                                    <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
                     )}
 
                     {nonDrawingCards.length > 0 && (
-                      <div className={`overflow-x-auto ${drawingCards.length > 0 ? 'pt-3 border-t border-slate-800' : ''}`}>
-                        <table className="w-full text-left text-xs">
-                          <thead>
-                            <tr className="text-slate-400 border-b border-slate-800">
-                              <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
-                              <th className="py-2 px-2.5">Type</th>
-                              <th className="py-2 px-2.5">Proyek</th>
-                              <th className="py-2 px-2.5">Deskripsi</th>
-                              <th className="py-2 px-2.5 text-center">Rev</th>
-                              <th className="py-2 px-2.5 text-right">Plan JO</th>
-                              <th className="py-2 px-2.5 text-right">Real JO</th>
-                              <th className="py-2 px-2.5">Plan Start</th>
-                              <th className="py-2 px-2.5">Plan Finish</th>
-                              <th className="py-2 px-2.5 text-teal-400">Release Finish</th>
-                              <th className="py-2 px-2.5 text-purple-400">Score</th>
-                              <th className="py-2 px-2.5">Status</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-800 text-slate-300">
-                            {nonDrawingCards.map(c => {
-                              const st = cardStatus(c);
-                              const isDescOnly = !!(c as any).noJobcardDesc;
-                              return (
-                                <tr key={c.id} className={`hover:bg-slate-950/50 ${c.isExcluded ? 'opacity-60 bg-rose-950/10' : isDescOnly ? 'opacity-70' : ''}`}>
-                                  <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
-                                    {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
-                                      {isDescOnly ? '(deskripsi)' : '-'}
-                                    </span>}
-                                  </td>
-                                  <td className="py-2 px-2.5">
-                                    <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                                      c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
-                                      c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
-                                      c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                                      'bg-slate-800 text-slate-300 border-slate-700'
-                                    }`}>
-                                      {c.typeDrawing}
-                                    </span>
-                                  </td>
-                                  <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
-                                  <td className="py-2 px-2.5 text-slate-200">
-                                    <div className={c.isExcluded ? 'text-slate-300' : ''}>{c.taskName}</div>
-                                    {c.isExcluded && (
-                                      <div className="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
-                                        <span className="font-bold">HOLD</span>
-                                        {typeof c.holdScore === 'number' && !isNaN(c.holdScore) && (
-                                          <span className="font-mono font-bold text-amber-300">· Score: {Math.round(c.holdScore * 10) / 10}%</span>
-                                        )}
-                                        {c.excludeComment && <span>· {c.excludeComment}</span>}
-                                      </div>
-                                    )}
-                                  </td>
-                                  <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
-                                  <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
-                                  <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
-                                  <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
-                                  <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                                  <td className="py-2 px-2.5 font-mono text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</td>
-                                  <td className="py-2 px-2.5 font-mono">
-                                    {(() => {
-                                      const dispScore = c.isExcluded && typeof c.holdScore === 'number' && !isNaN(c.holdScore) ? c.holdScore : c.score;
-                                      return typeof dispScore === 'number' && !isNaN(dispScore) ? (
+                      <div className={`space-y-2 ${drawingCards.length > 0 ? 'pt-3 border-t border-slate-800' : ''}`}>
+                        <div className="text-xs font-bold text-purple-300 flex items-center gap-2">
+                          <span className="w-2 h-2 rounded-full bg-purple-400" />
+                          <span>Non-Drawing ({nonDrawingCards.length})</span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className="text-slate-400 border-b border-slate-800">
+                                <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
+                                <th className="py-2 px-2.5">Type</th>
+                                <th className="py-2 px-2.5">Proyek</th>
+                                <th className="py-2 px-2.5">Deskripsi</th>
+                                <th className="py-2 px-2.5 text-center">Rev</th>
+                                <th className="py-2 px-2.5 text-right">Plan JO</th>
+                                <th className="py-2 px-2.5 text-right">Real JO</th>
+                                <th className="py-2 px-2.5">Plan Start</th>
+                                <th className="py-2 px-2.5">Plan Finish</th>
+                                <th className="py-2 px-2.5 text-teal-400">Release Finish</th>
+                                <th className="py-2 px-2.5 text-purple-400">Score</th>
+                                <th className="py-2 px-2.5">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800 text-slate-300">
+                              {nonDrawingCards.map(c => {
+                                const st = cardStatus(c);
+                                const isDescOnly = !!(c as any).noJobcardDesc;
+                                return (
+                                  <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
+                                    <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
+                                      {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
+                                        {isDescOnly ? '(deskripsi)' : '-'}
+                                      </span>}
+                                    </td>
+                                    <td className="py-2 px-2.5">
+                                      <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                        c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                        c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                        c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                        'bg-slate-800 text-slate-300 border-slate-700'
+                                      }`}>
+                                        {c.typeDrawing}
+                                      </span>
+                                    </td>
+                                    <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
+                                    <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
+                                    <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
+                                    <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
+                                    <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
+                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
+                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
+                                    <td className="py-2 px-2.5 font-mono text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</td>
+                                    <td className="py-2 px-2.5 font-mono">
+                                      {typeof c.score === 'number' && !isNaN(c.score) ? (
                                         <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                          {Math.round(dispScore * 10) / 10}%
+                                          {Math.round(c.score * 10) / 10}%
                                         </span>
                                       ) : (
                                         <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
-                                      );
-                                    })()}
-                                  </td>
-                                  <td className={`py-2 px-2.5 font-semibold ${!c.isExcluded && typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
-                                    {!c.isExcluded && typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
+                                      )}
+                                    </td>
+                                    <td className={`py-2 px-2.5 font-semibold ${typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
+                                      {typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    {heldCards.length > 0 && (
+                      <div className={`space-y-2 ${(drawingCards.length > 0 || nonDrawingCards.length > 0) ? 'pt-3 border-t border-slate-800' : ''}`}>
+                        <div className="text-xs font-bold text-rose-400 flex items-center gap-2">
+                          <span className="w-2 h-2 rounded-full bg-rose-500" />
+                          <span>Hold ({heldCards.length})</span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className="text-slate-400 border-b border-slate-800">
+                                <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
+                                <th className="py-2 px-2.5">Type</th>
+                                <th className="py-2 px-2.5">Proyek</th>
+                                <th className="py-2 px-2.5">Deskripsi &amp; Keterangan Hold</th>
+                                <th className="py-2 px-2.5 text-center">Rev</th>
+                                <th className="py-2 px-2.5 text-right">Plan JO</th>
+                                <th className="py-2 px-2.5 text-right">Real JO</th>
+                                <th className="py-2 px-2.5">Plan Start</th>
+                                <th className="py-2 px-2.5">Plan Finish</th>
+                                <th className="py-2 px-2.5 text-purple-400">Score</th>
+                                <th className="py-2 px-2.5">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800 text-slate-300">
+                              {heldCards.map(c => {
+                                const isDescOnly = !!(c as any).noJobcardDesc;
+                                return (
+                                  <tr key={c.id} className="hover:bg-slate-950/50 bg-rose-950/10">
+                                    <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
+                                      {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
+                                        {isDescOnly ? '(deskripsi)' : '-'}
+                                      </span>}
+                                    </td>
+                                    <td className="py-2 px-2.5">
+                                      <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                        c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                        c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                        c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                        'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                      }`}>
+                                        {c.typeDrawing || 'Drawing'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
+                                    <td className="py-2 px-2.5 text-slate-200">
+                                      <div>{c.taskName}</div>
+                                      {c.excludeComment && (
+                                        <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
+                                          {c.excludeComment}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
+                                    <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
+                                    <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
+                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
+                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
+                                    <td className="py-2 px-2.5 font-mono">
+                                      {typeof c.holdScore === 'number' && !isNaN(c.holdScore) ? (
+                                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                          {Math.round(c.holdScore * 10) / 10}%
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-500">-</span>
+                                      )}
+                                    </td>
+                                    <td className="py-2 px-2.5 font-semibold text-rose-400">HOLD</td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
                     )}
                   </div>
