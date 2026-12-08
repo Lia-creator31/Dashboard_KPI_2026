@@ -56,6 +56,7 @@ interface TaskItem {
   score?: number | null;
   isExcluded?: boolean;
   excludeComment?: string;
+  holdScore?: number | null;
 }
 
 interface SelectOption {
@@ -362,21 +363,30 @@ function saveLocalReleaseFinish(id: string, val: string) {
 }
 
 function getLocalExclude(id: string): { excluded: boolean; comment: string } {
+function getLocalExclude(id: string): { excluded: boolean; comment: string; holdScore: number | null } {
   try {
     const map = JSON.parse(localStorage.getItem('task_excluded_map') || '{}');
     const entry = map[id];
     if (entry && typeof entry === 'object') {
       return { excluded: !!entry.excluded, comment: String(entry.comment || '') };
+      const hs = entry.holdScore !== undefined && entry.holdScore !== null && !isNaN(Number(entry.holdScore))
+        ? Number(entry.holdScore)
+        : null;
+      return { excluded: !!entry.excluded, comment: String(entry.comment || ''), holdScore: hs };
     }
     return { excluded: false, comment: '' };
   } catch { return { excluded: false, comment: '' }; }
+    return { excluded: false, comment: '', holdScore: null };
+  } catch { return { excluded: false, comment: '', holdScore: null }; }
 }
 
 function saveLocalExclude(id: string, excluded: boolean, comment: string) {
+function saveLocalExclude(id: string, excluded: boolean, comment: string, holdScore: number | null) {
   try {
     const map = JSON.parse(localStorage.getItem('task_excluded_map') || '{}');
     if (excluded) {
       map[id] = { excluded: true, comment };
+      map[id] = { excluded: true, comment, holdScore };
     } else {
       delete map[id];
     }
@@ -618,6 +628,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const [editingScoreVal, setEditingScoreVal] = useState<string>('');
   const [excludingTask, setExcludingTask] = useState<TaskItem | null>(null);
   const [excludeCommentInput, setExcludeCommentInput] = useState<string>('');
+  const [excludeScoreInput, setExcludeScoreInput] = useState<string>('');
   const [drawingControlMap, setDrawingControlMap] = useState<Record<string, DrawingControlRow[]>>({});
   const [activeDrawingSheetTitle, setActiveDrawingSheetTitle] = useState<string>('');
   const [isFetchingDrawing, setIsFetchingDrawing] = useState<boolean>(false);
@@ -663,6 +674,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
           const persistedExcludeComment = (row.exclude_comment !== undefined && row.exclude_comment !== null && String(row.exclude_comment).trim() !== '')
             ? String(row.exclude_comment).trim()
             : localExcl.comment;
+          const persistedHoldScore = (row.hold_score !== undefined && row.hold_score !== null && String(row.hold_score).trim() !== '')
+            ? Number(row.hold_score)
+            : localExcl.holdScore;
           const item: TaskItem = {
             id: row.id, biroName: row.biro_name || '', project: row.project || '', taskName: row.task_name || '',
             startDate: row.start_date || '', endDate: row.end_date || '', pic: row.pic || row.personil_name || '', jo: row.jo || '',
@@ -671,6 +685,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
             score: persistedScore,
             isExcluded: persistedExcluded,
             excludeComment: persistedExcludeComment,
+            holdScore: persistedHoldScore !== null && !isNaN(persistedHoldScore) ? persistedHoldScore : null,
           };
           grouped[biroKey].push(item);
           seenIds.add(String(row.id));
@@ -1483,23 +1498,37 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   };
 
   const applyExcludeStatus = async (taskId: string, excluded: boolean, comment: string) => {
+  const applyExcludeStatus = async (taskId: string, excluded: boolean, comment: string, holdScore: number | null) => {
     const cleanComment = excluded ? comment.trim() : '';
     const { error } = await supabase
       .from('job_cards')
       .update({ is_excluded: excluded, exclude_comment: cleanComment })
       .eq('id', taskId);
+    const cleanHoldScore = excluded ? holdScore : null;
+    const payload: any = { is_excluded: excluded, exclude_comment: cleanComment, hold_score: cleanHoldScore };
+    let { error } = await supabase.from('job_cards').update(payload).eq('id', taskId);
     if (error) {
       const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
       if (!msg.includes('is_excluded') && !msg.includes('exclude_comment')) {
         alert('Gagal menyimpan status perhitungan KPI: ' + error.message);
+      if (msg.includes('hold_score')) {
+        delete payload.hold_score;
+        const retry = await supabase.from('job_cards').update(payload).eq('id', taskId);
+        error = retry.error;
+      }
+      const msg2 = error ? `${error.message || ''} ${(error as any).details || ''}`.toLowerCase() : '';
+      if (error && !msg2.includes('is_excluded') && !msg2.includes('exclude_comment') && !msg2.includes('hold_score')) {
+        alert('Gagal menyimpan status Hold: ' + error.message);
         return false;
       }
     }
     saveLocalExclude(taskId, excluded, cleanComment);
+    saveLocalExclude(taskId, excluded, cleanComment, cleanHoldScore);
     setManualTasks(prev => {
       const next = { ...prev };
       Object.keys(next).forEach(k => {
         next[k] = next[k].map(t => t.id === taskId ? { ...t, isExcluded: excluded, excludeComment: cleanComment } : t);
+        next[k] = next[k].map(t => t.id === taskId ? { ...t, isExcluded: excluded, excludeComment: cleanComment, holdScore: cleanHoldScore } : t);
       });
       return next;
     });
@@ -1509,8 +1538,10 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const handleToggleExcludeClick = async (task: TaskItem) => {
     if (task.isExcluded) {
       await applyExcludeStatus(task.id, false, '');
+      await applyExcludeStatus(task.id, false, '', null);
     } else {
       setExcludingTask(task);
+      setExcludeScoreInput(typeof task.holdScore === 'number' && !isNaN(task.holdScore) ? String(task.holdScore) : '');
       setExcludeCommentInput(task.excludeComment || '');
     }
   };
@@ -1519,9 +1550,16 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     e.preventDefault();
     if (!excludingTask) return;
     const ok = await applyExcludeStatus(excludingTask.id, true, excludeCommentInput);
+    const numScore = Number(excludeScoreInput.trim().replace(',', '.'));
+    if (excludeScoreInput.trim() === '' || isNaN(numScore) || numScore < 0 || numScore > 130) {
+      alert('Masukkan nilai Score / Progress antara 0 sampai 130.');
+      return;
+    }
+    const ok = await applyExcludeStatus(excludingTask.id, true, excludeCommentInput, numScore);
     if (ok) {
       setExcludingTask(null);
       setExcludeCommentInput('');
+      setExcludeScoreInput('');
     }
   };
   
@@ -2612,9 +2650,15 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                               <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
                                               <td className="py-2 px-2.5 text-slate-200">
                                                 <div className={task.isExcluded ? 'line-through text-slate-400' : ''}>{task.taskName}</div>
+                                                <div className={task.isExcluded ? 'text-slate-300' : ''}>{task.taskName}</div>
                                                 {task.isExcluded && (
                                                   <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
                                                     <span className="font-semibold">Tidak dihitung KPI</span>
+                                                  <div className="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
+                                                    <span className="font-bold">HOLD</span>
+                                                    {typeof task.holdScore === 'number' && !isNaN(task.holdScore) && (
+                                                      <span className="font-mono font-bold text-amber-300">· Score: {Math.round(task.holdScore * 10) / 10}%</span>
+                                                    )}
                                                     {task.excludeComment && <span>· {task.excludeComment}</span>}
                                                   </div>
                                                 )}
@@ -2650,6 +2694,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                                       task.isExcluded
                                                         ? `Tidak dihitung KPI${task.excludeComment ? `: ${task.excludeComment}` : ''} (Klik untuk mengaktifkan kembali)`
                                                         : 'Aktif dihitung KPI (Klik untuk mengecualikan & beri komentar)'
+                                                        ? `HOLD${typeof task.holdScore === 'number' ? ` (Score: ${Math.round(task.holdScore * 10) / 10}%)` : ''}${task.excludeComment ? ` · ${task.excludeComment}` : ''} — Klik untuk lepas Hold`
+                                                        : 'Aktif (Klik untuk Hold & isi nilai Score)'
                                                     }
                                                   >
                                                     <span className={`block w-2.5 h-2.5 rounded-full ${task.isExcluded ? 'bg-rose-500' : 'bg-amber-400'}`} />
@@ -2720,9 +2766,15 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                               <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
                                               <td className="py-2 px-2.5 text-slate-200">
                                                 <div className={task.isExcluded ? 'line-through text-slate-400' : ''}>{task.taskName}</div>
+                                                <div className={task.isExcluded ? 'text-slate-300' : ''}>{task.taskName}</div>
                                                 {task.isExcluded && (
                                                   <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
                                                     <span className="font-semibold">Tidak dihitung KPI</span>
+                                                  <div className="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
+                                                    <span className="font-bold">HOLD</span>
+                                                    {typeof task.holdScore === 'number' && !isNaN(task.holdScore) && (
+                                                      <span className="font-mono font-bold text-amber-300">· Score: {Math.round(task.holdScore * 10) / 10}%</span>
+                                                    )}
                                                     {task.excludeComment && <span>· {task.excludeComment}</span>}
                                                   </div>
                                                 )}
@@ -2819,6 +2871,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                                       task.isExcluded
                                                         ? `Tidak dihitung KPI${task.excludeComment ? `: ${task.excludeComment}` : ''} (Klik untuk mengaktifkan kembali)`
                                                         : 'Aktif dihitung KPI (Klik untuk mengecualikan & beri komentar)'
+                                                        ? `HOLD${typeof task.holdScore === 'number' ? ` (Score: ${Math.round(task.holdScore * 10) / 10}%)` : ''}${task.excludeComment ? ` · ${task.excludeComment}` : ''} — Klik untuk lepas Hold`
+                                                        : 'Aktif (Klik untuk Hold & isi nilai Score)'
                                                     }
                                                   >
                                                     <span className={`block w-2.5 h-2.5 rounded-full ${task.isExcluded ? 'bg-rose-500' : 'bg-amber-400'}`} />
@@ -3419,6 +3473,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       )}
       
       {/* MODAL EXCLUDE JOBCARD & COMMENT */}
+      {/* MODAL HOLD JOBCARD & ISI SCORE */}
       {excludingTask && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-slate-900 border border-rose-500/40 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
@@ -3426,6 +3481,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
                 <h3 className="text-sm font-bold text-white">Kecualikan Jobcard dari Rumus KPI</h3>
+                <h3 className="text-sm font-bold text-white">Hold Jobcard &amp; Isi Nilai Score</h3>
               </div>
               <button onClick={() => setExcludingTask(null)} className="text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
@@ -3438,13 +3494,32 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
               </div>
               <div>
                 <label className="block text-slate-300 font-semibold mb-1.5">Alasan / Comment <span className="text-rose-400">*</span></label>
+                <label className="block text-slate-300 font-semibold mb-1.5">Nilai Score / Progress (%) <span className="text-rose-400">*</span></label>
+                <input
+                  type="number"
+                  min={0}
+                  max={130}
+                  step="0.1"
+                  value={excludeScoreInput}
+                  onChange={(e) => setExcludeScoreInput(e.target.value)}
+                  placeholder="Contoh: 80"
+                  required
+                  autoFocus
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono focus:outline-none focus:border-rose-500"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">Efisiensi JO untuk item Hold = Progress (Score) × Nilai TS.</p>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1.5">Alasan / Comment (opsional)</label>
                 <textarea
                   rows={3}
+                  rows={2}
                   value={excludeCommentInput}
                   onChange={(e) => setExcludeCommentInput(e.target.value)}
                   placeholder="Contoh: Cancel proyek, duplikat, revisi dari klien, dll."
                   required
                   autoFocus
+                  placeholder="Contoh: Menunggu revisi klien, hold sementara, dll."
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-rose-500 resize-none"
                 />
               </div>
@@ -3461,6 +3536,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                   className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg cursor-pointer transition"
                 >
                   Simpan (Tidak Dihitung)
+                  Simpan Hold &amp; Score
                 </button>
               </div>
             </form>
