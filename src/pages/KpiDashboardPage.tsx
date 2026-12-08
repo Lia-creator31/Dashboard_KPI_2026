@@ -1707,8 +1707,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
   const cardStatus = (c: JobCardRow): { text: string; cls: string } => {
     if (c.isExcluded) {
-      const hsText = typeof c.holdScore === 'number' && !isNaN(c.holdScore) ? ` (Score: ${Math.round(c.holdScore * 10) / 10}%)` : '';
-      return { text: `HOLD${hsText}`, cls: 'text-rose-400' };
+      return { text: 'HOLD', cls: 'text-rose-400' };
     }
     if ((c as any).noJobcardDesc) return { text: 'Deskripsi kegiatan (tanpa Jobcard)', cls: 'text-slate-400' };
     if (REQUIRE_JOBCARD_CODE && !c.kodeJc) return { text: 'Menunggu Planner', cls: 'text-rose-300' };
@@ -2594,13 +2593,16 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                   <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
                                   <td className="py-2 px-2.5 font-mono text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</td>
                                   <td className="py-2 px-2.5 font-mono">
-                                    {typeof c.score === 'number' && !isNaN(c.score) ? (
-                                      <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                        {Math.round(c.score * 10) / 10}%
-                                      </span>
-                                    ) : (
-                                      <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
-                                    )}
+                                    {(() => {
+                                      const dispScore = c.isExcluded && typeof c.holdScore === 'number' && !isNaN(c.holdScore) ? c.holdScore : c.score;
+                                      return typeof dispScore === 'number' && !isNaN(dispScore) ? (
+                                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                          {Math.round(dispScore * 10) / 10}%
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
+                                      );
+                                    })()}
                                   </td>
                                   <td className={`py-2 px-2.5 font-semibold ${!c.isExcluded && typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
                                     {!c.isExcluded && typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
