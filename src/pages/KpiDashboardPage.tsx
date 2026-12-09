@@ -5,7 +5,7 @@ import autoTable from 'jspdf-autotable';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
-import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish } from '../lib/projectCandidates';
+import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
 import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check } from 'lucide-react';
 import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
@@ -1021,6 +1021,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     totalTs?: number;
   } | null>(null);
 
+  // State edit langsung di tabel Data pekerjaan (Type, Release Finish, Score, Hold)
+  const [editingScoreId, setEditingScoreId] = useState<string | null>(null);
+  const [editingScoreVal, setEditingScoreVal] = useState<string>('');
+  const [editingReleaseFinishId, setEditingReleaseFinishId] = useState<string | null>(null);
+  const [editingReleaseFinishVal, setEditingReleaseFinishVal] = useState<string>('');
+  const [holdingCard, setHoldingCard] = useState<JobCardRow | null>(null);
+  const [holdScoreInput, setHoldScoreInput] = useState<string>('');
+  const [holdCommentInput, setHoldCommentInput] = useState<string>('');
+
   useEffect(() => {
     loadTimesheetFromDatabase().then(data => {
       if (data && Object.keys(data).length > 0) {
@@ -1718,6 +1727,158 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     }
     if (!c.release) return { text: 'Error (Belum Release)', cls: 'text-rose-400' };
     return { text: `Sudah release (Rev ${c.rev})`, cls: 'text-emerald-300' };
+  };
+
+  const handleChangeCardType = async (card: JobCardRow, newType: string) => {
+    const cleanT = newType || 'Drawing';
+    try {
+      const map = JSON.parse(localStorage.getItem('task_type_map') || '{}');
+      map[card.id] = cleanT;
+      localStorage.setItem('task_type_map', JSON.stringify(map));
+    } catch {}
+    if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
+      const { error } = await supabase.from('job_cards').update({ type: cleanT }).eq('id', card.id);
+      if (error) {
+        const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+        if (!msg.includes('type')) {
+          alert('Gagal menyimpan Type ke database: ' + error.message);
+          return;
+        }
+      }
+    }
+    const isNonDwg = cleanT.trim().toLowerCase() !== 'drawing';
+    let savedRf = card.releaseFinish || '';
+    if (isNonDwg && !savedRf) {
+      const rfMap = getLocalMap('task_release_finish_map');
+      if (rfMap[card.id]) savedRf = normalizeDate(rfMap[card.id]);
+    }
+    setCards(prev => prev.map(c => {
+      if (c.id !== card.id) return c;
+      const rf = isNonDwg ? savedRf : '';
+      const realFromRf = isNonDwg ? calculateRealJoFromReleaseFinish(c.startDate, rf) : null;
+      return {
+        ...c,
+        typeDrawing: cleanT,
+        releaseFinish: rf,
+        realJo: realFromRf !== null ? realFromRf : c.realJo,
+      };
+    }));
+  };
+
+  const handleQuickSaveReleaseFinish = async (card: JobCardRow, newVal: string) => {
+    const trimmed = newVal.trim();
+    if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
+      const { error } = await supabase.from('job_cards').update({ release_finish: trimmed }).eq('id', card.id);
+      if (error) {
+        const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+        if (!msg.includes('release_finish')) {
+          alert('Gagal menyimpan Release Finish: ' + error.message);
+          return;
+        }
+      }
+    }
+    try {
+      const map = JSON.parse(localStorage.getItem('task_release_finish_map') || '{}');
+      map[card.id] = trimmed;
+      localStorage.setItem('task_release_finish_map', JSON.stringify(map));
+    } catch {}
+    setCards(prev => prev.map(c => {
+      if (c.id !== card.id) return c;
+      const normRf = normalizeDate(trimmed);
+      const realFromRf = calculateRealJoFromReleaseFinish(c.startDate, normRf);
+      return {
+        ...c,
+        releaseFinish: normRf,
+        realJo: realFromRf !== null ? realFromRf : c.realJo,
+      };
+    }));
+    setEditingReleaseFinishId(null);
+    setEditingReleaseFinishVal('');
+  };
+
+  const handleQuickSaveScore = async (card: JobCardRow, rawVal: string) => {
+    const trimmed = rawVal.trim();
+    const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
+    if (numVal !== null && (isNaN(numVal) || numVal !== 100)) {
+      alert('Untuk Non-Drawing, nilai Score normal hanya boleh diisi 100. Untuk nilai 1–99, silakan gunakan tombol Hold.');
+      return;
+    }
+    if (numVal === 100 && !String(card.releaseFinish || '').trim()) {
+      alert('Wajib mengisi tanggal Release Finish terlebih dahulu sebelum mengisi Score 100.');
+      return;
+    }
+    if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
+      const { error } = await supabase.from('job_cards').update({ score: numVal }).eq('id', card.id);
+      if (error) {
+        const { error: fallbackErr } = await supabase
+          .from('job_cards')
+          .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+          .eq('id', card.id);
+        if (fallbackErr) {
+          alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+          return;
+        }
+      }
+    }
+    setCards(prev => prev.map(c => c.id === card.id ? { ...c, score: numVal } : c));
+    setEditingScoreId(null);
+    setEditingScoreVal('');
+  };
+
+  const applyHoldStatus = async (card: JobCardRow, excluded: boolean, comment: string, holdScore: number | null) => {
+    const cleanComment = excluded ? comment.trim() : '';
+    const cleanHoldScore = excluded ? holdScore : null;
+    if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
+      const payload: any = { is_excluded: excluded, exclude_comment: cleanComment, hold_score: cleanHoldScore };
+      let { error } = await supabase.from('job_cards').update(payload).eq('id', card.id);
+      if (error) {
+        const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+        if (msg.includes('hold_score')) {
+          delete payload.hold_score;
+          const retry = await supabase.from('job_cards').update(payload).eq('id', card.id);
+          error = retry.error;
+        }
+        const msg2 = error ? `${error.message || ''} ${(error as any).details || ''}`.toLowerCase() : '';
+        if (error && !msg2.includes('is_excluded') && !msg2.includes('exclude_comment') && !msg2.includes('hold_score')) {
+          alert('Gagal menyimpan status Hold: ' + error.message);
+          return false;
+        }
+      }
+    }
+    try {
+      const map = JSON.parse(localStorage.getItem('task_excluded_map') || '{}');
+      if (excluded) map[card.id] = { excluded: true, comment: cleanComment, holdScore: cleanHoldScore };
+      else delete map[card.id];
+      localStorage.setItem('task_excluded_map', JSON.stringify(map));
+    } catch {}
+    setCards(prev => prev.map(c => c.id === card.id ? { ...c, isExcluded: excluded, excludeComment: cleanComment, holdScore: cleanHoldScore } : c));
+    return true;
+  };
+
+  const handleToggleHoldClick = async (card: JobCardRow) => {
+    if (card.isExcluded) {
+      await applyHoldStatus(card, false, '', null);
+    } else {
+      setHoldingCard(card);
+      setHoldScoreInput(typeof card.holdScore === 'number' && !isNaN(card.holdScore) ? String(card.holdScore) : '');
+      setHoldCommentInput(card.excludeComment || '');
+    }
+  };
+
+  const handleConfirmHold = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!holdingCard) return;
+    const numScore = Number(holdScoreInput.trim().replace(',', '.'));
+    if (holdScoreInput.trim() === '' || isNaN(numScore) || numScore < 1 || numScore > 99) {
+      alert('Masukkan nilai Score / Progress antara 1 sampai 99.');
+      return;
+    }
+    const ok = await applyHoldStatus(holdingCard, true, holdCommentInput, numScore);
+    if (ok) {
+      setHoldingCard(null);
+      setHoldScoreInput('');
+      setHoldCommentInput('');
+    }
   };
 
   const pageTitle = activePerson ? activePerson.name
@@ -2478,6 +2639,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2 px-2.5">Plan Finish</th>
                                 <th className="py-2 px-2.5 text-cyan-300">Release</th>
                                 <th className="py-2 px-2.5">Status</th>
+                                <th className="py-2 px-2.5 text-center w-14">Aksi</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -2492,9 +2654,16 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2 px-2.5">
-                                      <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
-                                        {c.typeDrawing || 'Drawing'}
-                                      </span>
+                                      <select
+                                        value={c.typeDrawing || 'Drawing'}
+                                        onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                        className="text-[11px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30 cursor-pointer focus:outline-none"
+                                        title="Ubah Type Pekerjaan"
+                                      >
+                                        {TASK_TYPE_OPTIONS.map(opt => (
+                                          <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                        ))}
+                                      </select>
                                     </td>
                                     <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                                     <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
@@ -2507,6 +2676,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
                                     </td>
                                     <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
+                                    <td className="py-2 px-2.5 text-center">
+                                      <button
+                                        onClick={() => handleToggleHoldClick(c)}
+                                        className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30"
+                                        title="Aktif (Klik untuk Hold & isi nilai Score)"
+                                      >
+                                        <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
+                                      </button>
+                                    </td>
                                   </tr>
                                 );
                               })}
@@ -2538,6 +2716,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2 px-2.5 text-teal-400">Release Finish</th>
                                 <th className="py-2 px-2.5 text-purple-400">Score</th>
                                 <th className="py-2 px-2.5">Status</th>
+                                <th className="py-2 px-2.5 text-center w-14">Aksi</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -2552,14 +2731,21 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2 px-2.5">
-                                      <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                                        c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
-                                        c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
-                                        c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                                        'bg-slate-800 text-slate-300 border-slate-700'
-                                      }`}>
-                                        {c.typeDrawing}
-                                      </span>
+                                      <select
+                                        value={c.typeDrawing || 'Drawing'}
+                                        onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                        className={`text-[11px] px-1.5 py-0.5 rounded font-medium border cursor-pointer focus:outline-none ${
+                                          c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                          c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                          c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                          'bg-slate-800 text-slate-300 border-slate-700'
+                                        }`}
+                                        title="Ubah Type Pekerjaan"
+                                      >
+                                        {TASK_TYPE_OPTIONS.map(opt => (
+                                          <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                        ))}
+                                      </select>
                                     </td>
                                     <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                                     <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
@@ -2568,18 +2754,95 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
                                     <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
                                     <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                                    <td className="py-2 px-2.5 font-mono text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</td>
-                                    <td className="py-2 px-2.5 font-mono">
-                                      {typeof c.score === 'number' && !isNaN(c.score) ? (
-                                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                          {Math.round(c.score * 10) / 10}%
-                                        </span>
+                                    <td className="py-2 px-2.5 font-mono text-[11px]">
+                                      {editingReleaseFinishId === c.id ? (
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            type="date"
+                                            value={editingReleaseFinishVal}
+                                            onChange={(e) => setEditingReleaseFinishVal(e.target.value)}
+                                            style={{ colorScheme: 'dark' }}
+                                            className="px-1.5 py-0.5 bg-slate-900 border border-teal-500 rounded text-xs text-white"
+                                            autoFocus
+                                          />
+                                          <button onClick={() => handleQuickSaveReleaseFinish(c, editingReleaseFinishVal)} className="p-1 text-emerald-400 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Release Finish">
+                                            <Check className="w-3 h-3" />
+                                          </button>
+                                          <button onClick={() => setEditingReleaseFinishId(null)} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        </div>
                                       ) : (
-                                        <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
+                                        <div className="flex items-center gap-1.5 group">
+                                          <span className="text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</span>
+                                          <button
+                                            onClick={() => { setEditingReleaseFinishId(c.id); setEditingReleaseFinishVal(c.releaseFinish || ''); }}
+                                            className="p-0.5 rounded text-slate-400 hover:text-teal-300 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100"
+                                            title="Edit Tanggal Release Finish (1 hari = 8 jam Real JO)"
+                                          >
+                                            <Pencil className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2 px-2.5 font-mono">
+                                      {editingScoreId === c.id ? (
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            type="number"
+                                            min={100}
+                                            max={100}
+                                            step="1"
+                                            value={editingScoreVal}
+                                            onChange={(e) => setEditingScoreVal(e.target.value)}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter') handleQuickSaveScore(c, editingScoreVal);
+                                              if (e.key === 'Escape') { setEditingScoreId(null); setEditingScoreVal(''); }
+                                            }}
+                                            placeholder="100"
+                                            className="w-16 px-1.5 py-0.5 bg-slate-900 border border-purple-500 rounded text-xs text-white font-mono"
+                                            autoFocus
+                                          />
+                                          <button onClick={() => handleQuickSaveScore(c, editingScoreVal)} className="p-1 text-emerald-400 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Score">
+                                            <Check className="w-3 h-3" />
+                                          </button>
+                                          <button onClick={() => { setEditingScoreId(null); setEditingScoreVal(''); }} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <div className="flex items-center gap-1.5 group">
+                                          {typeof c.score === 'number' && !isNaN(c.score) ? (
+                                            <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                              {Math.round(c.score * 10) / 10}%
+                                            </span>
+                                          ) : (
+                                            <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
+                                          )}
+                                          <button
+                                            onClick={() => {
+                                              setEditingScoreId(c.id);
+                                              setEditingScoreVal(typeof c.score === 'number' && !isNaN(c.score) ? String(c.score) : '');
+                                            }}
+                                            className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
+                                            title="Isi Score 100 (Wajib isi Release Finish dulu; nilai 1–99 via tombol Hold)"
+                                          >
+                                            <Pencil className="w-3 h-3" />
+                                          </button>
+                                        </div>
                                       )}
                                     </td>
                                     <td className={`py-2 px-2.5 font-semibold ${typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
                                       {typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
+                                    </td>
+                                    <td className="py-2 px-2.5 text-center">
+                                      <button
+                                        onClick={() => handleToggleHoldClick(c)}
+                                        className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30"
+                                        title="Aktif (Klik untuk Hold & isi nilai Score)"
+                                      >
+                                        <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
+                                      </button>
                                     </td>
                                   </tr>
                                 );
@@ -2611,6 +2874,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2 px-2.5">Plan Finish</th>
                                 <th className="py-2 px-2.5 text-purple-400">Score</th>
                                 <th className="py-2 px-2.5">Status</th>
+                                <th className="py-2 px-2.5 text-center w-14">Aksi</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -2624,14 +2888,21 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2 px-2.5">
-                                      <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                                        c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
-                                        c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
-                                        c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                                        'bg-blue-500/10 text-blue-300 border-blue-500/30'
-                                      }`}>
-                                        {c.typeDrawing || 'Drawing'}
-                                      </span>
+                                      <select
+                                        value={c.typeDrawing || 'Drawing'}
+                                        onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                        className={`text-[11px] px-1.5 py-0.5 rounded font-medium border cursor-pointer focus:outline-none ${
+                                          c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                          c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                          c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                          'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                        }`}
+                                        title="Ubah Type Pekerjaan"
+                                      >
+                                        {TASK_TYPE_OPTIONS.map(opt => (
+                                          <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                        ))}
+                                      </select>
                                     </td>
                                     <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                                     <td className="py-2 px-2.5 text-slate-200">
@@ -2657,6 +2928,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       )}
                                     </td>
                                     <td className="py-2 px-2.5 font-semibold text-rose-400">HOLD</td>
+                                    <td className="py-2 px-2.5 text-center">
+                                      <button
+                                        onClick={() => handleToggleHoldClick(c)}
+                                        className="p-1.5 rounded border transition cursor-pointer bg-rose-500/20 border-rose-500/50 hover:bg-rose-500/30"
+                                        title={`HOLD${typeof c.holdScore === 'number' ? ` (Score: ${Math.round(c.holdScore * 10) / 10}%)` : ''}${c.excludeComment ? ` · ${c.excludeComment}` : ''} — Klik untuk lepas Hold`}
+                                      >
+                                        <span className="block w-2.5 h-2.5 rounded-full bg-rose-500" />
+                                      </button>
+                                    </td>
                                   </tr>
                                 );
                               })}
@@ -2756,6 +3036,69 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 Tutup
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Modal Hold Jobcard & Isi Score */}
+      {holdingCard && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
+                <h3 className="text-sm font-bold text-white">Hold Jobcard &amp; Isi Nilai Score</h3>
+              </div>
+              <button onClick={() => setHoldingCard(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmHold} className="p-5 space-y-3.5 text-xs">
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1">
+                <div className="text-[11px] font-mono text-amber-300 font-bold">{holdingCard.kodeJc || '(Tanpa Kode Jobcard)'} · {holdingCard.project}</div>
+                <div className="text-slate-300">{holdingCard.taskName}</div>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1.5">Nilai Score / Progress (%) <span className="text-rose-400">*</span></label>
+                <input
+                  type="number"
+                  min={1}
+                  max={99}
+                  step="0.1"
+                  value={holdScoreInput}
+                  onChange={(e) => setHoldScoreInput(e.target.value)}
+                  placeholder="1 - 99 (contoh: 80)"
+                  required
+                  autoFocus
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono focus:outline-none focus:border-rose-500"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">Efisiensi JO untuk item Hold = Progress (Score) × Nilai TS.</p>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1.5">Alasan / Comment (opsional)</label>
+                <textarea
+                  rows={2}
+                  value={holdCommentInput}
+                  onChange={(e) => setHoldCommentInput(e.target.value)}
+                  placeholder="Contoh: Menunggu revisi klien, hold sementara, dll."
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-rose-500 resize-none"
+                />
+              </div>
+              <div className="pt-2 border-t border-slate-800 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setHoldingCard(null)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-lg cursor-pointer transition"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg cursor-pointer transition"
+                >
+                  Simpan Hold &amp; Score
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
