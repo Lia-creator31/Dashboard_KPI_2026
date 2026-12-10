@@ -2300,76 +2300,76 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
             {/* Rincian Penilaian Efisiensi JO Bulanan */}
             {activePerson.monthlyEfisiensi.length > 0 && (
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="bg-slate-900/90 border border-slate-800/80 rounded-2xl p-5 space-y-3.5 shadow-sm">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div>
-                    <h2 className="text-sm font-bold text-white">Rincian Penilaian Efisiensi JO Bulanan</h2>
-                    <p className="text-xs text-slate-400">
+                    <h2 className="text-sm font-bold text-slate-100 tracking-wide">Rincian Penilaian Efisiensi JO Bulanan</h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
                       x = Plan JO - Real JO → Klasifikasi (y) × (Release = 1 / Belum Release = Error) × Ts Bulanan (Hold = Progress × Ts)
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-400">
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">x &gt; 0: 130%</span>
-                    <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-semibold">x = 0: 100%</span>
-                    <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">-56 ≤ x ≤ -1: 80%</span>
-                    <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-semibold">x ≤ -57: 69%</span>
-                    <span className="px-2 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20 font-semibold">Hold: Score × TS</span>
+                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-300">
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium">x &gt; 0: 130%</span>
+                    <span className="px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 font-medium">x = 0: 100%</span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium">-56 ≤ x ≤ -1: 80%</span>
+                    <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 font-medium">x ≤ -57: 69%</span>
+                    <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-medium">Hold: Score × TS</span>
                   </div>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full text-left text-xs kpi-work-table">
                     <thead>
-                      <tr className="text-slate-400 border-b border-slate-800">
-                        <th rowSpan={2} className="py-2 px-3 align-middle">Bulan</th>
-                        <th rowSpan={2} className="py-2 px-3 text-center align-middle">Jumlah Jobcard</th>
-                        <th rowSpan={2} className="py-2 px-3 text-right align-middle">Tidak Overtime</th>
-                        <th rowSpan={2} className="py-2 px-3 text-right align-middle">Overtime</th>
-                        <th rowSpan={2} className="py-2 px-3 text-right align-middle">Nilai Ts</th>
-                        <th colSpan={2} className="py-1.5 px-3 text-center border-l border-slate-800 text-emerald-400">Hasil Efisiensi JO</th>
-                        <th colSpan={2} className="py-1.5 px-3 text-center border-l border-slate-800 text-amber-400">Release Drawing</th>
+                      <tr className="border-b border-slate-700/80 bg-slate-950/60 text-slate-200 font-semibold">
+                        <th rowSpan={2} className="py-2.5 px-3 align-middle font-semibold">Bulan</th>
+                        <th rowSpan={2} className="py-2.5 px-3 text-center align-middle font-semibold">Jumlah Jobcard</th>
+                        <th rowSpan={2} className="py-2.5 px-3 text-right align-middle font-semibold">Tidak Overtime</th>
+                        <th rowSpan={2} className="py-2.5 px-3 text-right align-middle font-semibold">Overtime</th>
+                        <th rowSpan={2} className="py-2.5 px-3 text-right align-middle font-semibold">Nilai Ts</th>
+                        <th colSpan={2} className="py-2 px-3 text-center border-l border-slate-700/80 text-emerald-300 font-semibold bg-emerald-950/20">Hasil Efisiensi JO</th>
+                        <th colSpan={2} className="py-2 px-3 text-center border-l border-slate-700/80 text-amber-300 font-semibold bg-amber-950/20">Release Drawing</th>
                       </tr>
-                      <tr className="text-slate-400 border-b border-slate-800 text-[11px]">
-                        <th className="py-1.5 px-3 text-right border-l border-slate-800">Drawing</th>
-                        <th className="py-1.5 px-3 text-right">Non Drawing</th>
-                        <th className="py-1.5 px-3 text-right border-l border-slate-800">Drawing</th>
-                        <th className="py-1.5 px-3 text-right">Non Drawing</th>
+                      <tr className="border-b border-slate-700/80 bg-slate-950/40 text-slate-300 text-[11px] font-medium">
+                        <th className="py-2 px-3 text-right border-l border-slate-700/80">Drawing</th>
+                        <th className="py-2 px-3 text-right">Non Drawing</th>
+                        <th className="py-2 px-3 text-right border-l border-slate-700/80">Drawing</th>
+                        <th className="py-2 px-3 text-right">Non Drawing</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800 text-slate-300">
+                    <tbody className="divide-y divide-slate-800">
                       {activePerson.monthlyEfisiensi.map(row => (
-                        <tr key={row.month} className="hover:bg-slate-950/50">
-                          <td className="py-2 px-3 font-semibold text-white">{row.month}</td>
-                          <td className="py-2 px-3 text-center font-mono">{row.cardCount}</td>
-                          <td className="py-2 px-3 text-right font-mono text-sky-400">
+                        <tr key={row.month} className="hover:bg-slate-900/40 transition-colors">
+                          <td className="py-2.5 px-3 font-semibold text-white">{row.month}</td>
+                          <td className="py-2.5 px-3 text-center font-mono text-slate-200">{row.cardCount}</td>
+                          <td className="py-2.5 px-3 text-right font-mono text-sky-300 font-medium">
                             {row.regAcc !== null ? `${Math.round(row.regAcc * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono text-purple-400">
+                          <td className="py-2.5 px-3 text-right font-mono text-purple-300 font-medium">
                             {row.otAcc !== null ? `${Math.round(row.otAcc * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-semibold text-indigo-400">
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-indigo-300">
                             {row.tsScore !== null ? `${Math.round(row.tsScore * 10) / 10}%` : '— (belum ada TS)'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400 border-l border-slate-800/70">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-300 border-l border-slate-800/80 bg-emerald-950/10">
                             {row.drawingFinalScore !== null ? `${Math.round(row.drawingFinalScore * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-bold text-teal-400">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-teal-300 bg-teal-950/10">
                             {row.nonDrawingFinalScore !== null ? `${Math.round(row.nonDrawingFinalScore * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-amber-400 border-l border-slate-800/70">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-300 border-l border-slate-800/80 bg-amber-950/10">
                             {row.releaseDrawingPct !== null ? (
                               <span>
                                 {Math.round(row.releaseDrawingPct * 10) / 10}%{' '}
-                                <span className="text-xs font-medium text-slate-500">
+                                <span className="text-xs font-normal text-slate-400">
                                   ({row.releaseDrawingReleased}/{row.releaseDrawingTotal})
                                 </span>
                               </span>
                             ) : '-'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-purple-400">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-cyan-300 bg-cyan-950/10">
                             {row.nonReleaseDrawingPct !== null ? (
                               <span>
                                 {Math.round(row.nonReleaseDrawingPct * 10) / 10}%{' '}
-                                <span className="text-xs font-medium text-slate-500">
+                                <span className="text-xs font-normal text-slate-400">
                                   ({row.nonReleaseDrawingReleased}/{row.nonReleaseDrawingTotal})
                                 </span>
                               </span>
@@ -2631,39 +2631,39 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           <span>Drawing ({drawingCards.length})</span>
                         </div>
                         <div className="overflow-x-auto">
-                          <table className="w-full text-left text-xs">
+                          <table className="w-full text-left text-xs kpi-work-table">
                             <thead>
-                              <tr className="text-slate-400 border-b border-slate-800">
-                                <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
-                                <th className="py-2 px-2.5">Type</th>
-                                <th className="py-2 px-2.5">Proyek</th>
-                                <th className="py-2 px-2.5">Deskripsi</th>
-                                <th className="py-2 px-2.5 text-center">Rev</th>
-                                <th className="py-2 px-2.5 text-right">Plan JO</th>
-                                <th className="py-2 px-2.5 text-right">Real JO</th>
-                                <th className="py-2 px-2.5">Plan Start</th>
-                                <th className="py-2 px-2.5">Plan Finish</th>
-                                <th className="py-2 px-2.5 text-cyan-300">Release</th>
-                                <th className="py-2 px-2.5">Status</th>
-                                <th className="py-2 px-2.5 text-center w-14">Aksi</th>
+                              <tr className="border-b border-slate-700 bg-slate-950/40">
+                                <th className="py-2.5 px-3 font-mono font-semibold">Jobcard</th>
+                                <th className="py-2.5 px-3 font-semibold">Type</th>
+                                <th className="py-2.5 px-3 font-semibold">Proyek</th>
+                                <th className="py-2.5 px-3 font-semibold">Deskripsi</th>
+                                <th className="py-2.5 px-3 text-center font-semibold">Rev</th>
+                                <th className="py-2.5 px-3 text-right font-semibold">Plan JO</th>
+                                <th className="py-2.5 px-3 text-right font-semibold">Real JO</th>
+                                <th className="py-2.5 px-3 font-semibold">Plan Start</th>
+                                <th className="py-2.5 px-3 font-semibold">Plan Finish</th>
+                                <th className="py-2.5 px-3 font-semibold">Release</th>
+                                <th className="py-2.5 px-3 font-semibold">Status</th>
+                                <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-800 text-slate-300">
+                            <tbody className="divide-y divide-slate-800">
                               {drawingCards.map(c => {
                                 const st = cardStatus(c);
                                 const isDescOnly = !!(c as any).noJobcardDesc;
                                 return (
-                                  <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
-                                    <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
+                                  <tr key={c.id} className={`hover:bg-slate-900/40 ${isDescOnly ? 'opacity-70' : ''}`}>
+                                    <td className="py-2.5 px-3 font-mono font-bold text-amber-300">
                                       {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
                                         {isDescOnly ? '(deskripsi)' : '-'}
                                       </span>}
                                     </td>
-                                    <td className="py-2 px-2.5">
+                                    <td className="py-2.5 px-3">
                                       <select
                                         value={c.typeDrawing || 'Drawing'}
                                         onChange={(e) => handleChangeCardType(c, e.target.value)}
-                                        className="text-[11px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30 cursor-pointer focus:outline-none"
+                                        className="text-[11px] px-2 py-1 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30 cursor-pointer focus:outline-none"
                                         title="Ubah Type Pekerjaan"
                                       >
                                         {TASK_TYPE_OPTIONS.map(opt => (
@@ -2671,21 +2671,21 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                         ))}
                                       </select>
                                     </td>
-                                    <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
-                                    <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
-                                    <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
-                                    <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
-                                    <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
-                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
-                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                                    <td className="py-2 px-2.5 font-mono">
+                                    <td className="py-2.5 px-3 font-medium text-emerald-400">{c.project}</td>
+                                    <td className="py-2.5 px-3">{c.taskName}</td>
+                                    <td className="py-2.5 px-3 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
+                                    <td className="py-2.5 px-3 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
+                                    <td className="py-2.5 px-3 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
+                                    <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.startDate)}</td>
+                                    <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.endDate)}</td>
+                                    <td className="py-2.5 px-3 font-mono">
                                       <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
                                     </td>
-                                    <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
-                                    <td className="py-2 px-2.5 text-center">
+                                    <td className={`py-2.5 px-3 font-semibold ${st.cls}`}>{st.text}</td>
+                                    <td className="py-2.5 px-3 text-center">
                                       <button
                                         onClick={() => handleToggleHoldClick(c)}
-                                        className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30"
+                                        className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30 inline-flex items-center justify-center"
                                         title="Aktif (Klik untuk Hold & isi nilai Score)"
                                       >
                                         <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
@@ -2707,40 +2707,40 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           <span>Non-Drawing ({nonDrawingCards.length})</span>
                         </div>
                         <div className="overflow-x-auto">
-                          <table className="w-full text-left text-xs">
+                          <table className="w-full text-left text-xs kpi-work-table">
                             <thead>
-                              <tr className="text-slate-400 border-b border-slate-800">
-                                <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
-                                <th className="py-2 px-2.5">Type</th>
-                                <th className="py-2 px-2.5">Proyek</th>
-                                <th className="py-2 px-2.5">Deskripsi</th>
-                                <th className="py-2 px-2.5 text-center">Rev</th>
-                                <th className="py-2 px-2.5 text-right">Plan JO</th>
-                                <th className="py-2 px-2.5 text-right">Real JO</th>
-                                <th className="py-2 px-2.5">Plan Start</th>
-                                <th className="py-2 px-2.5">Plan Finish</th>
-                                <th className="py-2 px-2.5 text-teal-400">Release Finish</th>
-                                <th className="py-2 px-2.5 text-purple-400">Score</th>
-                                <th className="py-2 px-2.5">Status</th>
-                                <th className="py-2 px-2.5 text-center w-14">Aksi</th>
+                              <tr className="border-b border-slate-700 bg-slate-950/40">
+                                <th className="py-2.5 px-3 font-mono font-semibold">Jobcard</th>
+                                <th className="py-2.5 px-3 font-semibold">Type</th>
+                                <th className="py-2.5 px-3 font-semibold">Proyek</th>
+                                <th className="py-2.5 px-3 font-semibold">Deskripsi</th>
+                                <th className="py-2.5 px-3 text-center font-semibold">Rev</th>
+                                <th className="py-2.5 px-3 text-right font-semibold">Plan JO</th>
+                                <th className="py-2.5 px-3 text-right font-semibold">Real JO</th>
+                                <th className="py-2.5 px-3 font-semibold">Plan Start</th>
+                                <th className="py-2.5 px-3 font-semibold">Plan Finish</th>
+                                <th className="py-2.5 px-3 font-semibold">Release Finish</th>
+                                <th className="py-2.5 px-3 font-semibold">Score</th>
+                                <th className="py-2.5 px-3 font-semibold">Status</th>
+                                <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-800 text-slate-300">
+                            <tbody className="divide-y divide-slate-800">
                               {nonDrawingCards.map(c => {
                                 const st = cardStatus(c);
                                 const isDescOnly = !!(c as any).noJobcardDesc;
                                 return (
-                                  <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
-                                    <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
+                                  <tr key={c.id} className={`hover:bg-slate-900/40 ${isDescOnly ? 'opacity-70' : ''}`}>
+                                    <td className="py-2.5 px-3 font-mono font-bold text-amber-300">
                                       {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
                                         {isDescOnly ? '(deskripsi)' : '-'}
                                       </span>}
                                     </td>
-                                    <td className="py-2 px-2.5">
+                                    <td className="py-2.5 px-3">
                                       <select
                                         value={c.typeDrawing || 'Drawing'}
                                         onChange={(e) => handleChangeCardType(c, e.target.value)}
-                                        className={`text-[11px] px-1.5 py-0.5 rounded font-medium border cursor-pointer focus:outline-none ${
+                                        className={`text-[11px] px-2 py-1 rounded font-medium border cursor-pointer focus:outline-none ${
                                           c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
                                           c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
                                           c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
@@ -2753,14 +2753,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                         ))}
                                       </select>
                                     </td>
-                                    <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
-                                    <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
-                                    <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
-                                    <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
-                                    <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
-                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
-                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                                    <td className="py-2 px-2.5 font-mono text-[11px]">
+                                    <td className="py-2.5 px-3 font-medium text-emerald-400">{c.project}</td>
+                                    <td className="py-2.5 px-3">{c.taskName}</td>
+                                    <td className="py-2.5 px-3 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
+                                    <td className="py-2.5 px-3 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
+                                    <td className="py-2.5 px-3 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
+                                    <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.startDate)}</td>
+                                    <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.endDate)}</td>
+                                    <td className="py-2.5 px-3 font-mono text-[11px]">
                                       {editingReleaseFinishId === c.id ? (
                                         <div className="flex items-center gap-1">
                                           <input

@@ -95,6 +95,14 @@
   .light button.export-action { color: #111827 !important; }
   .light .kpi-portal-button { color: #111827 !important; }
   .light .kpi-department-card, .light .kpi-department-card * { color: #111827 !important; }
+  /* KPI individual work table styling */
+  .kpi-work-table th, .kpi-work-table td { color: #f1f5f9 !important; }
+  .light .kpi-work-table th, .light .kpi-work-table td { color: #111827 !important; }
+  .light .kpi-work-table .text-amber-300 { color: #b45309 !important; }
+  .light .kpi-work-table .text-emerald-400 { color: #047857 !important; }
+  .light .kpi-work-table .text-violet-300 { color: #6d28d9 !important; }
+  .light .kpi-work-table .text-cyan-300 { color: #0e7490 !important; }
+  .light .kpi-work-table .text-teal-300 { color: #0f766e !important; }
   .light .kpi-department-card .text-slate-400, .light .kpi-department-card .text-slate-500 { color: #111827 !important; }
   .light .kpi-title-mark { color: rgba(184, 121, 8, .16) !important; }
   .light .rendal-user-name { color: #111827 !important; border-left-color: #111827 !important; }
