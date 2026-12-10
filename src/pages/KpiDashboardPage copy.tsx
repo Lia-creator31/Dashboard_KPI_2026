@@ -2076,6 +2076,26 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               <Lock className="w-3.5 h-3.5" />
               <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
             </button>
+            <button
+              onClick={() => {
+                const next = !showAllPersonnel;
+                setShowAllPersonnel(next);
+                if (next) {
+                  setSelectedDept(null);
+                  setSelectedBiro(null);
+                  setSelectedPerson(null);
+                }
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold border cursor-pointer transition flex items-center gap-1.5 ${
+                showAllPersonnel
+                  ? 'bg-slate-700 hover:bg-slate-600 text-white border-slate-600'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
+              }`}
+              title="Tampilkan / sembunyikan peringkat KPI seluruh personel"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>{showAllPersonnel ? 'Tutup Personel' : `Lihat Semua Personel (${allPersons.length})`}</span>
+            </button>
             <button onClick={loadData} title="Muat ulang data"
               className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md border border-slate-700 cursor-pointer transition">
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -2156,7 +2176,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <ProjectBarChart key="division" className="lg:col-span-8" title="KPI per proyek — Divisi Desain" rows={divisionProjects} />
             </div>
 
-            {/* Tombol & Panel Peringkat KPI Seluruh Personel Divisi Desain */}
+            {/* Panel Peringkat KPI Seluruh Personel Divisi Desain */}
+            {showAllPersonnel && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-2.5">
@@ -2168,57 +2189,41 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  {showAllPersonnel && (
-                    <>
-                      <input
-                        type="text"
-                        value={personnelSearch}
-                        onChange={(e) => setPersonnelSearch(e.target.value)}
-                        placeholder="Cari nama, biro, departemen..."
-                        className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500 w-56"
-                      />
-                      <button
-                        onClick={() => setPersonnelSortOrder(prev => (prev === 'desc' ? 'asc' : 'desc'))}
-                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
-                        title="Balik urutan peringkat KPI"
-                      >
-                        <ArrowUpDown className="w-3.5 h-3.5" />
-                        {personnelSortOrder === 'desc' ? 'Tertinggi → Terendah' : 'Terendah → Tertinggi'}
-                      </button>
-                      <button
-                        onClick={exportPersonnelExcel}
-                        className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
-                        title="Download Peringkat KPI ke file Excel (.xlsx)"
-                      >
-                        <FileSpreadsheet className="w-3.5 h-3.5" />
-                        Export Excel
-                      </button>
-                      <button
-                        onClick={exportPersonnelPdf}
-                        className="px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
-                        title="Download Peringkat KPI ke file PDF (.pdf)"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        Export PDF
-                      </button>
-                    </>
-                  )}
+                  <input
+                    type="text"
+                    value={personnelSearch}
+                    onChange={(e) => setPersonnelSearch(e.target.value)}
+                    placeholder="Cari nama, biro, departemen..."
+                    className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500 w-56"
+                  />
                   <button
-                    onClick={() => setShowAllPersonnel(prev => !prev)}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition flex items-center gap-1.5 ${
-                      showAllPersonnel
-                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                        : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
-                    }`}
+                    onClick={() => setPersonnelSortOrder(prev => (prev === 'desc' ? 'asc' : 'desc'))}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Balik urutan peringkat KPI"
                   >
-                    <Users className="w-3.5 h-3.5" />
-                    {showAllPersonnel ? 'Sembunyikan Daftar Personel' : `Lihat Semua Personel (${allPersons.length})`}
+                    <ArrowUpDown className="w-3.5 h-3.5" />
+                    {personnelSortOrder === 'desc' ? 'Tertinggi → Terendah' : 'Terendah → Tertinggi'}
+                  </button>
+                  <button
+                    onClick={exportPersonnelExcel}
+                    className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Download Peringkat KPI ke file Excel (.xlsx)"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Export Excel
+                  </button>
+                  <button
+                    onClick={exportPersonnelPdf}
+                    className="px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Download Peringkat KPI ke file PDF (.pdf)"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Export PDF
                   </button>
                 </div>
               </div>
 
-              {showAllPersonnel && (
-                <div className="space-y-2 pt-2 border-t border-slate-800 max-h-[540px] overflow-y-auto pr-1">
+              <div className="space-y-2 pt-2 border-t border-slate-800 max-h-[540px] overflow-y-auto pr-1">
                   {sortedAllPersons.length === 0 ? (
                     <div className="text-xs text-slate-500 italic py-6 text-center">Tidak ada personel yang cocok dengan pencarian.</div>
                   ) : (
@@ -2270,8 +2275,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     })
                   )}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {deptScores.map(d => (
