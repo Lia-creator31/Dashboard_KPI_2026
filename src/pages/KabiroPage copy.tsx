@@ -1443,9 +1443,16 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const handleQuickSaveScore = async (taskId: string, rawVal: string) => {
     const trimmed = rawVal.trim();
     const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
-    if (numVal !== null && (isNaN(numVal) || numVal < 0 || numVal > 130)) {
-      alert('Masukkan nilai Score antara 0 sampai 130.');
+    if (numVal !== null && (isNaN(numVal) || numVal !== 100)) {
+      alert('Untuk Non-Drawing, nilai Score normal hanya boleh diisi 100. Untuk nilai 1–99, silakan gunakan tombol Hold.');
       return;
+    }
+    if (numVal === 100) {
+      const targetTask = allOrganicTasksList.find(t => t.id === taskId);
+      if (!targetTask || !String(targetTask.releaseFinish || '').trim()) {
+        alert('Wajib mengisi tanggal Release Finish terlebih dahulu sebelum mengisi Score 100.');
+        return;
+      }
     }
     const { error } = await supabase.from('job_cards').update({ score: numVal }).eq('id', taskId);
     if (error) {
@@ -1534,8 +1541,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     e.preventDefault();
     if (!excludingTask) return;
     const numScore = Number(excludeScoreInput.trim().replace(',', '.'));
-    if (excludeScoreInput.trim() === '' || isNaN(numScore) || numScore < 0 || numScore > 130) {
-      alert('Masukkan nilai Score / Progress antara 0 sampai 130.');
+    if (excludeScoreInput.trim() === '' || isNaN(numScore) || numScore < 1 || numScore > 99) {
+      alert('Masukkan nilai Score / Progress antara 1 sampai 99.');
       return;
     }
     const ok = await applyExcludeStatus(excludingTask.id, true, excludeCommentInput, numScore);
@@ -2820,16 +2827,16 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                                   <div className="flex items-center gap-1">
                                                     <input
                                                       type="number"
-                                                      min={0}
-                                                      max={130}
-                                                      step="0.1"
+                                                      min={100}
+                                                      max={100}
+                                                      step="1"
                                                       value={editingScoreVal}
                                                       onChange={(e) => setEditingScoreVal(e.target.value)}
                                                       onKeyDown={(e) => {
                                                         if (e.key === 'Enter') handleQuickSaveScore(task.id, editingScoreVal);
                                                         if (e.key === 'Escape') { setEditingScoreId(null); setEditingScoreVal(''); }
                                                       }}
-                                                      placeholder="0-100"
+                                                      placeholder="100"
                                                       className="w-16 px-1.5 py-0.5 bg-slate-900 border border-purple-500 rounded text-xs text-white font-mono"
                                                       autoFocus
                                                     />
@@ -2842,13 +2849,18 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                                   </div>
                                                 ) : (
                                                   <div className="flex items-center gap-1.5 group">
-                                                    {typeof task.score === 'number' && !isNaN(task.score) ? (
-                                                      <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                                        {Math.round(task.score * 10) / 10}%
-                                                      </span>
-                                                    ) : (
-                                                      <span className="text-slate-500 italic text-[11px]">Belum dinilai</span>
-                                                    )}
+                                                    {(() => {
+                                                      const dispScore = task.isExcluded && typeof task.holdScore === 'number' && !isNaN(task.holdScore)
+                                                        ? task.holdScore
+                                                        : task.score;
+                                                      return typeof dispScore === 'number' && !isNaN(dispScore) ? (
+                                                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                                          {Math.round(dispScore * 10) / 10}%
+                                                        </span>
+                                                      ) : (
+                                                        <span className="text-slate-500 italic text-[11px]">Belum dinilai</span>
+                                                      );
+                                                    })()}
                                                     <button
                                                       onClick={(e) => {
                                                         e.stopPropagation();
@@ -2856,7 +2868,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                                         setEditingScoreVal(typeof task.score === 'number' && !isNaN(task.score) ? String(task.score) : '');
                                                       }}
                                                       className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
-                                                      title="Edit Nilai Score"
+                                                      title="Isi Score 100 (Wajib isi Release Finish dulu; nilai 1–99 via tombol Hold)"
                                                     >
                                                       <Pencil className="w-3 h-3" />
                                                     </button>
@@ -3497,12 +3509,12 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                 <label className="block text-slate-300 font-semibold mb-1.5">Nilai Score / Progress (%) <span className="text-rose-400">*</span></label>
                 <input
                   type="number"
-                  min={0}
-                  max={130}
+                  min={1}
+                  max={99}
                   step="0.1"
                   value={excludeScoreInput}
                   onChange={(e) => setExcludeScoreInput(e.target.value)}
-                  placeholder="Contoh: 80"
+                  placeholder="1 - 99 (contoh: 80)"
                   required
                   autoFocus
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono focus:outline-none focus:border-rose-500"
