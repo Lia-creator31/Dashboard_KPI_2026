@@ -230,6 +230,7 @@ export function getFormDriveProjectOptions(): string[] {
       add(stripDrawingControlPrefix(s.title));
     }
   });
+  add('CORP2026');
   return out;
 }
 
@@ -838,7 +839,15 @@ export async function fetchDrawingControlRowsForProject(projectCode: string): Pr
   return deduped;
 }
 
-export const TASK_TYPE_OPTIONS = ['Drawing', 'Evatek', 'Tender', 'Modeling'] as const;
+export const TASK_TYPE_OPTIONS = [
+  'Drawing',
+  'Evatek',
+  'Tender',
+  'Modeling',
+  'Meeting',
+  'Administrasi',
+  'Analisa',
+] as const;
 export type TaskType = (typeof TASK_TYPE_OPTIONS)[number];
 
 export interface DrawingPlanInfo {
