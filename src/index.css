@@ -81,6 +81,9 @@
   .light .bg-slate-800, .light .bg-\[\#172235\] { background-color: #f3f5f8 !important; }
   .light .border-slate-800, .light .border-slate-700 { border-color: #d8dee7 !important; }
   .light .text-white { color: #172235 !important; }
+  .light .text-slate-200 { color: #172235 !important; }
+  .kpi-donut-text { fill: #e2e8f0 !important; }
+  .light .kpi-donut-text { fill: #0f172a !important; }
   .light .text-slate-300 { color: #465467 !important; }
   .light .text-slate-400, .light .text-slate-500 { color: #5f6b7a !important; }
   .light .hover\:bg-slate-900:hover, .light .hover\:bg-slate-800:hover, .light .hover\:bg-\[\#172235\]:hover { background-color: #edf1f5 !important; }

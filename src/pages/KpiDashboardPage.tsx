@@ -262,7 +262,7 @@ function avg(values: (number | null)[]): number | null {
 }
 
 function getCategory(score: number | null): { label: string; color: string } {
-  if (score === null) return { label: 'Belum lengkap', color: '#64748b' };
+  if (score === null) return { label: 'Belum Lengkap', color: '#64748b' };
   if (score >= 90) return { label: 'Excellent', color: '#34d399' };
   if (score >= 80) return { label: 'Good', color: '#4cc2ff' };
   if (score >= 70) return { label: 'Fair', color: '#fbbf24' };
@@ -720,7 +720,7 @@ function scorePerson(
   };
 }
 
-// memberNames = anggota biro dari master IM4 yang belum punya job card; tetap ditampilkan (skor "Belum lengkap")
+// memberNames = anggota biro dari master IM4 yang belum punya job card; tetap ditampilkan (skor "Belum Lengkap")
 function buildBiroScore(
   id: string,
   name: string,
@@ -819,7 +819,7 @@ function Donut({ value, size = 120, color, text, stroke = 10 }: {
           strokeDasharray={`${dash} ${c}`} transform="rotate(-90 60 60)" />
       )}
       <text x="60" y="60" textAnchor="middle" dominantBaseline="central" fontSize={size >= 150 ? 36 : size >= 100 ? 28 : 22}
-        fontWeight={900} fill="#0f172a">{label}</text>
+        fontWeight={900} fill="#0f172a" className="kpi-donut-text">{label}</text>
     </svg>
   );
 }
@@ -827,7 +827,7 @@ function Donut({ value, size = 120, color, text, stroke = 10 }: {
 function Pill({ score }: { score: number | null }) {
   const cat = getCategory(score);
   return (
-    <span className="text-xs font-bold px-3 py-0.5 rounded-full text-slate-950 whitespace-nowrap" style={{ background: cat.color }}>
+    <span className="inline-flex items-center justify-center text-[11px] font-semibold px-2.5 py-1 rounded-full text-white whitespace-nowrap shadow-xs" style={{ background: cat.color }}>
       {cat.label}
     </span>
   );
@@ -2163,21 +2163,21 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 const cat = getCategory(b.kpi);
                 return (
                   <div key={b.id} onClick={() => setSelectedBiro(b.id)}
-                    className="p-3 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2">
+                    className="p-3.5 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2.5 shadow-xs">
                     <div className="flex items-center justify-between gap-3">
-                      <span className="font-semibold text-sm text-white">{b.name}</span>
+                      <span className="font-bold text-sm text-white">{b.name}</span>
                       <div className="flex items-center gap-3">
-                        <span className="font-extrabold text-white">{fmt(b.kpi)}</span>
+                        <span className="font-extrabold text-sm text-white">{fmt(b.kpi)}</span>
                         <Pill score={b.kpi} />
-                        <ChevronRight className="w-4 h-4 text-slate-500" />
+                        <ChevronRight className="w-4 h-4 text-slate-400" />
                       </div>
                     </div>
                     <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
-                      <div className="h-2.5 rounded-full" style={{ width: `${b.kpi ?? 0}%`, background: cat.color }} />
+                      <div className="h-2.5 rounded-full shadow-xs" style={{ width: `${b.kpi ?? 0}%`, background: cat.color }} />
                     </div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-xs text-slate-400 font-medium">
                       A {fmt(b.a)}{b.a !== null && '%'} · B {fmt(b.b)}{b.b !== null && '%'} · {b.scored}/{b.persons.length} personel terhitung
-                      {b.persons.length === 0 && <span className="text-slate-600"> · belum ada anggota</span>}
+                      {b.persons.length === 0 && <span className="text-slate-500"> · belum ada anggota</span>}
                     </div>
                   </div>
                 );
@@ -2219,23 +2219,23 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 const realCardCount = p.cards.length - descOnlyCount;
                 return (
                   <div key={p.name} onClick={() => setSelectedPerson(p.name)}
-                    className="p-3 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2">
+                    className="p-3.5 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2.5 shadow-xs">
                     <div className="flex items-center justify-between gap-3">
-                      <span className="font-semibold text-sm text-white">{p.name}</span>
+                      <span className="font-bold text-sm text-white">{p.name}</span>
                       <div className="flex items-center gap-3">
-                        <span className="font-extrabold text-white">{fmt(p.kpi)}</span>
+                        <span className="font-extrabold text-sm text-white">{fmt(p.kpi)}</span>
                         <Pill score={p.kpi} />
                       </div>
                     </div>
                     <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
-                      <div className="h-2.5 rounded-full" style={{ width: `${p.kpi ?? 0}%`, background: cat.color }} />
+                      <div className="h-2.5 rounded-full shadow-xs" style={{ width: `${p.kpi ?? 0}%`, background: cat.color }} />
                     </div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-xs text-slate-400 font-medium">
                       A {fmt(p.a)}{p.a !== null && '%'} · B {fmt(p.b)}{p.b !== null && '%'}
-                      {p.cards.length === 0 && <span className="text-slate-600"> · belum ada penugasan</span>}
-                      {realCardCount === 0 && descOnlyCount > 0 && <span className="text-slate-400"> · {descOnlyCount} deskripsi kegiatan (belum ada Jobcard)</span>}
-                      {realCardCount > 0 && descOnlyCount > 0 && <span className="text-slate-400"> · +{descOnlyCount} deskripsi kegiatan</span>}
-                      {p.pendingCount > 0 && <span className="text-rose-300"> · {p.pendingCount} menunggu Planner</span>}
+                      {p.cards.length === 0 && <span className="text-slate-500"> · belum ada penugasan</span>}
+                      {realCardCount === 0 && descOnlyCount > 0 && <span className="text-slate-300"> · {descOnlyCount} deskripsi kegiatan (belum ada Jobcard)</span>}
+                      {realCardCount > 0 && descOnlyCount > 0 && <span className="text-slate-300"> · +{descOnlyCount} deskripsi kegiatan</span>}
+                      {p.pendingCount > 0 && <span className="text-rose-400 font-semibold"> · {p.pendingCount} menunggu Planner</span>}
                     </div>
                   </div>
                 );
@@ -2429,7 +2429,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                               <ChevronRight className={`w-3.5 h-3.5 text-slate-500 transition-transform ${expandedProjects[r.project] ? 'rotate-90 text-blue-400' : ''}`} />
                               {r.project}
                               <span className="text-[10px] font-normal text-slate-500">({r.total})</span>
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full text-slate-950 ml-1" style={{ background: getCategory(ps.kpi).color }}>
+                              <span className="inline-flex items-center justify-center text-[10px] font-semibold px-2 py-0.5 rounded-full text-white ml-1 shadow-xs" style={{ background: getCategory(ps.kpi).color }}>
                                 KPI {fmt(ps.kpi, 0)}
                               </span>
                             </div>
@@ -2467,12 +2467,12 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                   const st = cardStatus(c);
                                   const isDescOnly = !!(c as any).noJobcardDesc;
                                   return (
-                                    <div key={c.id} className={`p-2.5 bg-slate-950 border rounded-lg space-y-1.5 text-xs ${isDescOnly ? 'border-slate-700/50 opacity-75' : 'border-slate-800'}`}>
+                                    <div key={c.id} className={`p-3 bg-slate-950 border rounded-xl space-y-2 text-xs shadow-xs ${isDescOnly ? 'border-slate-700/50 opacity-90' : 'border-slate-800'}`}>
                                       <div className="flex items-start justify-between gap-3">
-                                        <div className="text-slate-200">{c.taskName || '-'}</div>
+                                        <div className="text-slate-100 font-medium">{c.taskName || '-'}</div>
                                         <div className="flex items-center gap-2 shrink-0">
-                                          {!isDescOnly && <span className="font-mono text-[10px] text-slate-400">Rev {c.rev}</span>}
-                                          <span className={`text-[10px] font-semibold ${st.cls}`}>{st.text}</span>
+                                          {!isDescOnly && <span className="font-mono text-[10px] text-slate-400 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">Rev {c.rev}</span>}
+                                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${st.cls}`}>{st.text}</span>
                                         </div>
                                       </div>
                                       {!isDescOnly && (
