@@ -2576,7 +2576,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               totalTs: reg.totalOfTimesheet,
                                             })}
                                             title={`${pm.month} · Tidak Overtime ${Math.round(reg.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" />
+                                            className="w-full h-full min-h-0 rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" />
                                         </div>
                                       ) : (
                                         <span className="text-[11px] text-slate-500 font-mono pb-1">-</span>
@@ -2602,7 +2602,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               tsHours: ot.totalTimesheetHours,
                                             })}
                                             title={`${pm.month} · Overtime ${Math.round(ot.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" />
+                                            className="w-full h-full min-h-0 rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" />
                                         </div>
                                       ) : (
                                         <span className="text-[11px] text-slate-500 font-mono pb-1">-</span>
