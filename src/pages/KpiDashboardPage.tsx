@@ -2539,17 +2539,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     ) : (
                       <div className="bg-slate-950 border border-slate-800/80 rounded-xl p-4">
                         <div className="relative flex">
-                          {/* Sumbu Y */}
-                          <div className="flex flex-col justify-between h-48 mt-12 pr-2 text-xs font-mono text-slate-500 text-right w-11 shrink-0">
+                          {/* Sumbu Y (12rem tinggi plot) */}
+                          <div className="flex flex-col justify-between h-48 pr-2 text-xs font-mono text-slate-500 text-right w-11 shrink-0">
                             <span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span>
                           </div>
                           <div className="relative flex-1 overflow-x-auto">
-                            {/* Garis bantu */}
-                            <div className="absolute inset-x-0 top-12 h-48 flex flex-col justify-between pointer-events-none">
+                            {/* Garis bantu horizontal (12rem tinggi plot) */}
+                            <div className="absolute inset-x-0 top-0 h-48 flex flex-col justify-between pointer-events-none">
                               {[0, 1, 2, 3, 4].map(i => <div key={i} className="border-t border-dashed border-slate-800" />)}
                             </div>
-                            {/* Area batang: ruang 3rem di atas agar label nilai (termasuk batang 0%) tidak menimpa label bulan */}
-                            <div className="relative flex items-end gap-5 h-48 mt-12 px-2 min-w-max">
+                            {/* Area batang: tinggi plot 12rem, label nilai (0%) di atas garis dasar dengan margin aman */}
+                            <div className="relative flex items-end gap-5 h-48 px-2 min-w-max">
                               {personTsMonths.map(pm => {
                                 const reg = pm.regular;
                                 const ot = pm.overtime;
@@ -2604,8 +2604,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 );
                               })}
                             </div>
-                            {/* Label bulan (sumbu X) — diberi jarak dari garis dasar agar label batang 0% tidak menimpanya */}
-                            <div className="flex gap-5 px-2 pt-4 pb-1 border-t border-slate-700 min-w-max">
+                            {/* Label bulan: jarak 2rem di bawah garis dasar (mt-8 + pt-4) agar label 0% tidak menimpanya */}
+                            <div className="flex gap-5 px-2 mt-8 pt-4 pb-2 border-t border-slate-700 min-w-max">
                               {personTsMonths.map(pm => (
                                 <div key={pm.month} className="min-w-[68px] text-center text-xs font-semibold text-slate-300 kpi-ts-month">{pm.month}</div>
                               ))}
