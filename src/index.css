@@ -103,6 +103,29 @@
   .light .kpi-work-table .text-violet-300 { color: #6d28d9 !important; }
   .light .kpi-work-table .text-cyan-300 { color: #0e7490 !important; }
   .light .kpi-work-table .text-teal-300 { color: #0f766e !important; }
+  /* Efisiensi JO: override dark utility colors in light theme */
+  .light .kpi-eff-table-card { background-color: #ffffff !important; border-color: #d8dee7 !important; }
+  .light .kpi-eff-table { background-color: #ffffff !important; }
+  .light .kpi-eff-table .kpi-eff-header { background-color: #f3f5f8 !important; color: #172235 !important; }
+  .light .kpi-eff-table thead tr:nth-child(2) { background-color: #f7f9fb !important; color: #465467 !important; }
+  .light .kpi-eff-table .kpi-eff-row { background-color: #ffffff !important; color: #172235 !important; }
+  .light .kpi-eff-table .kpi-eff-row:hover { background-color: #f3f5f8 !important; }
+  .light .kpi-eff-table .kpi-eff-month, .light .kpi-eff-table .kpi-eff-cell { color: #172235 !important; }
+  .light .kpi-eff-table .kpi-eff-score-green { color: #047857 !important; background-color: #ecfdf5 !important; }
+  .light .kpi-eff-table .kpi-eff-score-teal { color: #0f766e !important; background-color: #f0fdfa !important; }
+  .light .kpi-eff-table .kpi-eff-release-amber { color: #b45309 !important; background-color: #fffbeb !important; }
+  .light .kpi-eff-table .kpi-eff-release-cyan { color: #0e7490 !important; background-color: #ecfeff !important; }
+  .light .kpi-eff-table .kpi-eff-sub { color: #5f6b7a !important; }
+  .light .kpi-eff-table .text-sky-300 { color: #0369a1 !important; }
+  .light .kpi-eff-table .text-purple-300 { color: #7e22ce !important; }
+  .light .kpi-eff-table .text-indigo-300 { color: #4338ca !important; }
+  .light .kpi-eff-hdr-green { color: #047857 !important; background-color: #ecfdf5 !important; }
+  .light .kpi-eff-hdr-amber { color: #b45309 !important; background-color: #fffbeb !important; }
+  .light .kpi-eff-legend-green { color: #047857 !important; background-color: #ecfdf5 !important; border-color: #a7f3d0 !important; }
+  .light .kpi-eff-legend-blue { color: #1d4ed8 !important; background-color: #eff6ff !important; border-color: #bfdbfe !important; }
+  .light .kpi-eff-legend-amber { color: #b45309 !important; background-color: #fffbeb !important; border-color: #fde68a !important; }
+  .light .kpi-eff-legend-rose { color: #be123c !important; background-color: #fff1f2 !important; border-color: #fecdd3 !important; }
+  .light .kpi-eff-legend-purple { color: #7e22ce !important; background-color: #faf5ff !important; border-color: #e9d5ff !important; }
   .light .kpi-department-card .text-slate-400, .light .kpi-department-card .text-slate-500 { color: #111827 !important; }
   .light .kpi-title-mark { color: rgba(184, 121, 8, .16) !important; }
   .light .rendal-user-name { color: #111827 !important; border-left-color: #111827 !important; }
@@ -167,6 +190,12 @@
   .light .kpi-legend-label { color: #172235; }
   .light .kpi-legend-range { color: #4b5563; }
   .light .kpi-legend-range::before { color: #7b8794; }
+  /* Accomplishment timesheet: teks batang & label bulan menyesuaikan tema */
+  .kpi-ts-value-regular, .kpi-ts-value-overtime, .kpi-ts-month { color: #e8edf5; }
+  .light .kpi-ts-value-regular { color: #0369a1 !important; }
+  .light .kpi-ts-value-overtime { color: #7e22ce !important; }
+  .light .kpi-ts-month { color: #172235 !important; }
+  .light .kpi-ts-placeholder { color: #718096 !important; }
   .light input, .light select, .light textarea { color: #172235 !important; background-color: #ffffff !important; border-color: #c7d0dc !important; }
   .light input::placeholder, .light textarea::placeholder { color: #718096 !important; }
   .light .shadow-lg, .light .shadow-xl, .light .shadow-2xl { box-shadow: 0 8px 24px rgba(23, 34, 53, .08) !important; }

@@ -2300,7 +2300,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
             {/* Rincian Penilaian Efisiensi JO Bulanan */}
             {activePerson.monthlyEfisiensi.length > 0 && (
-              <div className="bg-slate-900/90 border border-slate-800/80 rounded-2xl p-5 space-y-3.5 shadow-sm">
+              <div className="bg-slate-900/90 border border-slate-800/80 rounded-2xl p-5 space-y-3.5 shadow-sm kpi-eff-table-card">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div>
                     <h2 className="text-sm font-bold text-slate-100 tracking-wide">Rincian Penilaian Efisiensi JO Bulanan</h2>
@@ -2309,24 +2309,24 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     </p>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-300">
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium">x &gt; 0: 130%</span>
-                    <span className="px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 font-medium">x = 0: 100%</span>
-                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium">-56 ≤ x ≤ -1: 80%</span>
-                    <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 font-medium">x ≤ -57: 69%</span>
-                    <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-medium">Hold: Score × TS</span>
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium kpi-eff-legend kpi-eff-legend-green">x &gt; 0: 130%</span>
+                    <span className="px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 font-medium kpi-eff-legend kpi-eff-legend-blue">x = 0: 100%</span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium kpi-eff-legend kpi-eff-legend-amber">-56 ≤ x ≤ -1: 80%</span>
+                    <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 font-medium kpi-eff-legend kpi-eff-legend-rose">x ≤ -57: 69%</span>
+                    <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-medium kpi-eff-legend kpi-eff-legend-purple">Hold: Score × TS</span>
                   </div>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs kpi-work-table">
+                  <table className="w-full text-left text-xs kpi-eff-table">
                     <thead>
-                      <tr className="border-b border-slate-700/80 bg-slate-950/60 text-slate-200 font-semibold">
+                      <tr className="border-b border-slate-700/80 bg-slate-950/60 text-slate-200 font-semibold kpi-eff-header">
                         <th rowSpan={2} className="py-2.5 px-3 align-middle font-semibold">Bulan</th>
                         <th rowSpan={2} className="py-2.5 px-3 text-center align-middle font-semibold">Jumlah Jobcard</th>
                         <th rowSpan={2} className="py-2.5 px-3 text-right align-middle font-semibold">Tidak Overtime</th>
                         <th rowSpan={2} className="py-2.5 px-3 text-right align-middle font-semibold">Overtime</th>
                         <th rowSpan={2} className="py-2.5 px-3 text-right align-middle font-semibold">Nilai Ts</th>
-                        <th colSpan={2} className="py-2 px-3 text-center border-l border-slate-700/80 text-emerald-300 font-semibold bg-emerald-950/20">Hasil Efisiensi JO</th>
-                        <th colSpan={2} className="py-2 px-3 text-center border-l border-slate-700/80 text-amber-300 font-semibold bg-amber-950/20">Release Drawing</th>
+                        <th colSpan={2} className="py-2 px-3 text-center border-l border-slate-700/80 text-emerald-300 font-semibold bg-emerald-950/20 kpi-eff-hdr-green">Hasil Efisiensi JO</th>
+                        <th colSpan={2} className="py-2 px-3 text-center border-l border-slate-700/80 text-amber-300 font-semibold bg-amber-950/20 kpi-eff-hdr-amber">Release Drawing</th>
                       </tr>
                       <tr className="border-b border-slate-700/80 bg-slate-950/40 text-slate-300 text-[11px] font-medium">
                         <th className="py-2 px-3 text-right border-l border-slate-700/80">Drawing</th>
@@ -2337,39 +2337,39 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     </thead>
                     <tbody className="divide-y divide-slate-800">
                       {activePerson.monthlyEfisiensi.map(row => (
-                        <tr key={row.month} className="hover:bg-slate-900/40 transition-colors">
-                          <td className="py-2.5 px-3 font-semibold text-white">{row.month}</td>
-                          <td className="py-2.5 px-3 text-center font-mono text-slate-200">{row.cardCount}</td>
-                          <td className="py-2.5 px-3 text-right font-mono text-sky-300 font-medium">
+                        <tr key={row.month} className="hover:bg-slate-900/40 transition-colors kpi-eff-row">
+                          <td className="py-2.5 px-3 font-semibold text-white kpi-eff-month">{row.month}</td>
+                          <td className="py-2.5 px-3 text-center font-mono text-slate-200 kpi-eff-cell">{row.cardCount}</td>
+                          <td className="py-2.5 px-3 text-right font-mono text-sky-300 font-medium kpi-eff-cell">
                             {row.regAcc !== null ? `${Math.round(row.regAcc * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono text-purple-300 font-medium">
+                          <td className="py-2.5 px-3 text-right font-mono text-purple-300 font-medium kpi-eff-cell">
                             {row.otAcc !== null ? `${Math.round(row.otAcc * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-indigo-300">
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-indigo-300 kpi-eff-cell">
                             {row.tsScore !== null ? `${Math.round(row.tsScore * 10) / 10}%` : '— (belum ada TS)'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-300 border-l border-slate-800/80 bg-emerald-950/10">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-300 border-l border-slate-800/80 bg-emerald-950/10 kpi-eff-score-green">
                             {row.drawingFinalScore !== null ? `${Math.round(row.drawingFinalScore * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold text-teal-300 bg-teal-950/10">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-teal-300 bg-teal-950/10 kpi-eff-score-teal">
                             {row.nonDrawingFinalScore !== null ? `${Math.round(row.nonDrawingFinalScore * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-300 border-l border-slate-800/80 bg-amber-950/10">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-300 border-l border-slate-800/80 bg-amber-950/10 kpi-eff-release-amber">
                             {row.releaseDrawingPct !== null ? (
                               <span>
                                 {Math.round(row.releaseDrawingPct * 10) / 10}%{' '}
-                                <span className="text-xs font-normal text-slate-400">
+                                <span className="text-xs font-normal text-slate-400 kpi-eff-sub">
                                   ({row.releaseDrawingReleased}/{row.releaseDrawingTotal})
                                 </span>
                               </span>
                             ) : '-'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold text-cyan-300 bg-cyan-950/10">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-cyan-300 bg-cyan-950/10 kpi-eff-release-cyan">
                             {row.nonReleaseDrawingPct !== null ? (
                               <span>
                                 {Math.round(row.nonReleaseDrawingPct * 10) / 10}%{' '}
-                                <span className="text-xs font-normal text-slate-400">
+                                <span className="text-xs font-normal text-slate-400 kpi-eff-sub">
                                   ({row.nonReleaseDrawingReleased}/{row.nonReleaseDrawingTotal})
                                 </span>
                               </span>
@@ -2540,15 +2540,16 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       <div className="bg-slate-950 border border-slate-800/80 rounded-xl p-4">
                         <div className="relative flex">
                           {/* Sumbu Y */}
-                          <div className="flex flex-col justify-between h-48 mt-6 pr-2 text-xs font-mono text-slate-500 text-right w-11 shrink-0">
+                          <div className="flex flex-col justify-between h-48 mt-12 pr-2 text-xs font-mono text-slate-500 text-right w-11 shrink-0">
                             <span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span>
                           </div>
-                          <div className="relative flex-1 overflow-x-auto pt-6">
+                          <div className="relative flex-1 overflow-x-auto">
                             {/* Garis bantu */}
-                            <div className="absolute inset-x-0 top-6 h-48 flex flex-col justify-between pointer-events-none">
+                            <div className="absolute inset-x-0 top-12 h-48 flex flex-col justify-between pointer-events-none">
                               {[0, 1, 2, 3, 4].map(i => <div key={i} className="border-t border-dashed border-slate-800" />)}
                             </div>
-                            <div className="relative flex items-end gap-5 h-48 px-2 min-w-max">
+                            {/* Area batang: ruang 3rem di atas agar label nilai (termasuk batang 0%) tidak menimpa label bulan */}
+                            <div className="relative flex items-end gap-5 h-48 mt-12 px-2 min-w-max">
                               {personTsMonths.map(pm => {
                                 const reg = pm.regular;
                                 const ot = pm.overtime;
@@ -2558,7 +2559,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     {/* Bar Tidak Overtime */}
                                     <div className="flex flex-col items-center justify-end h-full w-7">
                                       {reg ? (
-                                        <div className="relative w-full" style={{ height: barH(reg.accomplishment) }}><span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-sky-300">{Math.round(reg.accomplishment * 10) / 10}%</span>
+                                        <div className="relative w-full" style={{ height: barH(reg.accomplishment) }}>
+                                          <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-sky-300 kpi-ts-value-regular">{Math.round(reg.accomplishment * 10) / 10}%</span>
                                           <button
                                             type="button"
                                             onClick={() => setTimesheetDetailModal({
@@ -2570,15 +2572,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               totalTs: reg.totalOfTimesheet,
                                             })}
                                             title={`${pm.month} · Tidak Overtime ${Math.round(reg.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" /></div>
+                                            className="w-full h-full rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" />
+                                        </div>
                                       ) : (
-                                        <span className="text-[11px] text-slate-500 font-mono">-</span>
+                                        <span className="text-[11px] text-slate-500 font-mono pb-1">-</span>
                                       )}
                                     </div>
                                     {/* Bar Overtime */}
                                     <div className="flex flex-col items-center justify-end h-full w-7">
                                       {ot ? (
-                                        <div className="relative w-full" style={{ height: barH(ot.accomplishment) }}><span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-purple-300">{Math.round(ot.accomplishment * 10) / 10}%</span>
+                                        <div className="relative w-full" style={{ height: barH(ot.accomplishment) }}>
+                                          <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-purple-300 kpi-ts-value-overtime">{Math.round(ot.accomplishment * 10) / 10}%</span>
                                           <button
                                             type="button"
                                             onClick={() => setTimesheetDetailModal({
@@ -2590,19 +2594,20 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               tsHours: ot.totalTimesheetHours,
                                             })}
                                             title={`${pm.month} · Overtime ${Math.round(ot.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" /></div>
+                                            className="w-full h-full rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" />
+                                        </div>
                                       ) : (
-                                        <span className="text-[11px] text-slate-500 font-mono">-</span>
+                                        <span className="text-[11px] text-slate-500 font-mono pb-1">-</span>
                                       )}
                                     </div>
                                   </div>
                                 );
                               })}
                             </div>
-                            {/* Label bulan (sumbu X) */}
-                            <div className="flex gap-5 px-2 pt-2 border-t border-slate-700 min-w-max">
+                            {/* Label bulan (sumbu X) — diberi jarak dari garis dasar agar label batang 0% tidak menimpanya */}
+                            <div className="flex gap-5 px-2 pt-4 pb-1 border-t border-slate-700 min-w-max">
                               {personTsMonths.map(pm => (
-                                <div key={pm.month} className="min-w-[68px] text-center text-xs font-semibold text-slate-300">{pm.month}</div>
+                                <div key={pm.month} className="min-w-[68px] text-center text-xs font-semibold text-slate-300 kpi-ts-month">{pm.month}</div>
                               ))}
                             </div>
                           </div>
