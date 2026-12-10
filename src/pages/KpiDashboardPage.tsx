@@ -2548,7 +2548,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                             <div className="absolute inset-x-0 top-0 h-48 flex flex-col justify-between pointer-events-none">
                               {[0, 1, 2, 3, 4].map(i => <div key={i} className="border-t border-dashed border-slate-800" />)}
                             </div>
-                            {/* Area batang: tinggi plot 12rem, label nilai (0%) di atas garis dasar dengan margin aman */}
+                            {/* Area batang: tinggi plot 12rem. Label nilai (0%) di atas garis dasar dengan margin aman */}
                             <div className="relative flex items-end gap-5 h-48 px-2 min-w-max">
                               {personTsMonths.map(pm => {
                                 const reg = pm.regular;
@@ -2560,7 +2560,11 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     <div className="flex flex-col items-center justify-end h-full w-7">
                                       {reg ? (
                                         <div className="relative w-full" style={{ height: barH(reg.accomplishment) }}>
-                                          <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-sky-300 kpi-ts-value-regular">{Math.round(reg.accomplishment * 10) / 10}%</span>
+                                          {reg.accomplishment > 0 ? (
+                                            <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-sky-300 kpi-ts-value-regular">{Math.round(reg.accomplishment * 10) / 10}%</span>
+                                          ) : (
+                                            <span className="absolute -bottom-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-mono font-bold text-sky-400 kpi-ts-value-regular">0%</span>
+                                          )}
                                           <button
                                             type="button"
                                             onClick={() => setTimesheetDetailModal({
@@ -2582,7 +2586,11 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     <div className="flex flex-col items-center justify-end h-full w-7">
                                       {ot ? (
                                         <div className="relative w-full" style={{ height: barH(ot.accomplishment) }}>
-                                          <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-purple-300 kpi-ts-value-overtime">{Math.round(ot.accomplishment * 10) / 10}%</span>
+                                          {ot.accomplishment > 0 ? (
+                                            <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-purple-300 kpi-ts-value-overtime">{Math.round(ot.accomplishment * 10) / 10}%</span>
+                                          ) : (
+                                            <span className="absolute -bottom-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-mono font-bold text-purple-400 kpi-ts-value-overtime">0%</span>
+                                          )}
                                           <button
                                             type="button"
                                             onClick={() => setTimesheetDetailModal({
@@ -2604,8 +2612,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 );
                               })}
                             </div>
-                            {/* Label bulan: jarak 2rem di bawah garis dasar (mt-8 + pt-4) agar label 0% tidak menimpanya */}
-                            <div className="flex gap-5 px-2 mt-8 pt-4 pb-2 border-t border-slate-700 min-w-max">
+                            {/* Label bulan (sumbu X) — Diletakkan langsung di bawah baseline (hanya padding kecil) */}
+                            <div className="flex gap-5 px-2 pt-2 border-t border-slate-700 min-w-max">
                               {personTsMonths.map(pm => (
                                 <div key={pm.month} className="min-w-[68px] text-center text-xs font-semibold text-slate-300 kpi-ts-month">{pm.month}</div>
                               ))}
