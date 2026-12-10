@@ -1888,8 +1888,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen font-sans">
-      <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 bg-[#0b111e]/95 backdrop-blur border-b border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="p-1.5 bg-blue-600/15 border border-blue-500/30 rounded-md text-blue-400"><Building2 className="w-4 h-4" /></div>
             <span className="font-bold text-sm text-white tracking-tight">DIVISI DESAIN</span>
@@ -1900,7 +1900,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <span className="text-xs text-slate-400 hidden sm:inline mr-1">{user.nama}</span>
             {onBack && (
               <button onClick={onBack}
-                className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition flex items-center gap-1">
+                className="kpi-portal-button px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition flex items-center gap-1">
                 <ArrowLeft className="w-3.5 h-3.5" /> Ke Portal
               </button>
             )}
@@ -1917,7 +1917,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
       <main className="max-w-6xl mx-auto px-4 py-8 space-y-6">
         {/* Judul + filter */}
-        <div className="flex items-start justify-between flex-wrap gap-3">
+        <div className="relative border-b border-slate-800 pb-7 flex items-end justify-between flex-wrap gap-5">
+          <div className="kpi-title-mark absolute right-0 top-[-1.5rem] text-[8rem] leading-none font-black text-amber-400/20 select-none pointer-events-none">KPI</div>
+        <div className="relative z-10 flex items-start justify-between flex-wrap gap-3">
           <div>
             {/* Breadcrumb */}
             <div className="text-[11px] text-slate-500 flex items-center gap-1 flex-wrap mb-1">
@@ -1950,16 +1952,20 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               {periodOptions.map(p => <option key={p} value={p}>{periodLabel(p)} (Plan Finish)</option>)}
             </select>
             {legend.map(l => (
-              <span key={l.label} className="text-xs font-bold px-3 py-1 rounded-full text-slate-950" style={{ background: l.color }}>
-                {l.label} {l.range}
+              <span key={l.label} className="kpi-legend-item" style={{ '--legend-color': l.color } as React.CSSProperties}>
+                <span className="kpi-legend-mark" aria-hidden="true" />
+                <span className="kpi-legend-label">{l.label}</span>
+                <span className="kpi-legend-range">{l.range}</span>
               </span>
             ))}
           </div>
         </div>
 
+        </div>
+
         {selectedDept && (
           <button onClick={goBack}
-            className="px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 flex items-center gap-1 cursor-pointer">
+            className="kembali-button px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 flex items-center gap-1 cursor-pointer">
             <ArrowLeft className="w-3.5 h-3.5" /> Kembali
           </button>
         )}

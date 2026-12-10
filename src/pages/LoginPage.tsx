@@ -178,20 +178,30 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
-      <header className="w-full px-6 h-14 border-b border-slate-800 bg-slate-900 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-md bg-blue-600/15 border border-blue-500/30 text-blue-400 flex items-center justify-center">
+    <div className="min-h-screen bg-[#0b111e] text-slate-100 flex flex-col font-sans">
+      <header className="w-full px-5 sm:px-8 h-16 border-b border-slate-800/90 bg-[#0b111e] flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 bg-amber-400 text-[#0b111e] flex items-center justify-center">
             <Compass className="w-4 h-4" />
           </div>
-          <span className="font-bold text-sm text-white tracking-tight">DIVISI DESAIN</span>
+          <span className="font-semibold text-sm text-white tracking-tight">DIVISI DESAIN</span>
         </div>
-        <span className="font-mono text-xs text-slate-500">2026</span>
+        <span className="font-mono text-[11px] tracking-widest text-slate-500">Team Improvement Desain</span>
       </header>
 
-      <div className="flex-1 flex items-center justify-center p-4">
-        <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5 shadow-xl">
-          <h1 className="text-base font-bold text-white">Masuk Sistem</h1>
+      <div className="flex-1 grid lg:grid-cols-[1fr_480px] items-stretch">
+        <section className="hidden lg:flex border-r border-slate-800 p-12 xl:p-20 flex-col justify-between relative overflow-hidden">
+          <span className="text-[11px] uppercase tracking-[0.2em] text-amber-400 font-mono">Login page</span>
+          <div className="relative z-10">
+            <div className="text-[clamp(5rem,10vw,10rem)] leading-[.82] tracking-[-0.08em] font-semibold text-white">Divisi Desain<br /><span className="text-amber-400">TUNTAS</span></div>
+          </div>
+          <div className="flex justify-between items-end text-xs text-slate-500"><span>© 2026 Divisi Desain | Internal Management System. All Rights Reserved.</span><span className="font-mono"> </span></div>
+          <div className="absolute right-[-8rem] bottom-[-10rem] text-[34rem] leading-none font-black text-slate-900/70 select-none">D</div>
+        </section>
+
+        <div className="flex items-center justify-center p-5 sm:p-8">
+        <div className="w-full max-w-sm bg-[#111927] border border-slate-800 p-6 sm:p-8 space-y-7 shadow-2xl">
+          <div className="border-b border-slate-800 pb-5"><p className="text-[10px] uppercase tracking-[0.18em] text-amber-400 font-mono mb-3">Secure access</p><h1 className="text-2xl font-semibold tracking-tight text-white">Masuk Sistem</h1><p className="text-xs text-slate-500 mt-2">Gunakan kredensial terdaftar untuk melanjutkan.</p></div>
 
           {error && (
             <div className="p-3 bg-rose-500/10 border border-rose-500/25 rounded-lg text-rose-300 text-xs">
@@ -226,6 +236,7 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
               {!isLoading && <ArrowRight className="w-3.5 h-3.5" />}
             </button>
           </form>
+        </div>
         </div>
       </div>
     </div>

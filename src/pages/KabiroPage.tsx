@@ -1738,7 +1738,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen font-sans">
       {/* Header */}
-      <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
+      <header className="kabiro-header sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
         <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 cursor-pointer" onClick={() => { setAccessMode('landing'); setSelectedDept(null); setSelectedFormBiro(null); setSubconSelectedBiro(null); setSubconSelectedDept(null); }}>
             <div className="p-1.5 bg-blue-600/15 border border-blue-500/30 rounded-md text-blue-400">
@@ -1801,7 +1801,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                   setSelectedDept(null);
                   setSelectedFormBiro(null);
                 }}
-                className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
+                className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between kabiro-portal-card"
               >
                 <div className="h-1.5 w-full bg-gradient-to-r from-blue-500 via-indigo-500 to-sky-400" />
                 <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
@@ -1843,7 +1843,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                   setSubconSelectedDept(null);
                   setSubconSelectedBiro(null);
                 }}
-                className="bg-slate-900 border border-slate-800 hover:border-amber-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
+                className="bg-slate-900 border border-slate-800 hover:border-amber-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between kabiro-portal-card"
               >
                 <div className="h-1.5 w-full bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-400" />
                 <div className="p-6 flex-1 flex flex-col justify-between space-y-6">

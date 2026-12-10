@@ -2,20 +2,21 @@ import React, { useState, useEffect, useCallback, useMemo, useRef, ChangeEvent }
 import { departmentsData, Department } from '../data';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
+import { parseUploadedTimesheetFolder } from '../lib/timesheetAccomplishment';
 import { UserSession } from '../App';
 import KpiDashboardPage from './KpiDashboardPage';
 import RekapAbsensiDivisiPage, { DivisiGroup } from './RekapAbsensiDivisiPage';
-import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, TASK_TYPE_OPTIONS, calculatePlanFinish, calculateRealJoFromReleaseFinish } from '../lib/projectCandidates';
+import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, TASK_TYPE_OPTIONS, calculatePlanFinish, calculateRealJoFromReleaseFinish, findDrawingPlanInfo } from '../lib/projectCandidates';
 import { syncRealisasiToJobCards } from '../lib/realisasiSync';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
   Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles,
-  FileSpreadsheet, Users, Search, TrendingUp, Download, Upload
+  FileSpreadsheet, Users, Search, TrendingUp, Download, Upload, FolderUp
 } from 'lucide-react';
 
 const excelGlobUrls = import.meta.glob('./*.xlsx', {
   query: '?url',
-  import: 'default', 
+  import: 'default',
   eager: true
 }) as Record<string, string>;
 
@@ -1895,6 +1896,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const [isFetchingDrawing, setIsFetchingDrawing] = useState<boolean>(false);
   const [hourPlannerMap, setHourPlannerMap] = useState<HourPlannerMap>({});
   const [isImportingHour, setIsImportingHour] = useState(false);
+  const [isImportingTimesheet, setIsImportingTimesheet] = useState(false);
   const [isImportingUnified, setIsImportingUnified] = useState(false);
   const [sisaCuti, setSisaCuti] = useState<SisaCutiData | null>(null);
   const [isSubmittingTask, setIsSubmittingTask] = useState<boolean>(false);
@@ -2178,6 +2180,29 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       input.value = '';
     };
     reader.readAsBinaryString(file);
+  };
+
+  const handleImportTimesheetFolder = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setIsImportingTimesheet(true);
+    try {
+      const res = await parseUploadedTimesheetFolder(files);
+      if (res.addedMonths.length === 0) {
+        alert('Tidak ditemukan file timesheet Excel/CSV yang valid di dalam folder bulan. Pastikan struktur subfolder bertuliskan nama bulan (mis. Agustus, September, dsb).');
+      } else {
+        alert(
+          `Berhasil membaca ${res.processedFiles} file Timesheet dari ${res.addedMonths.length} folder bulan: ${res.addedMonths.join(', ')}.\n\n` +
+          `Data dan file berhasil tersimpan di Database (Supabase Storage) & tersinkronisasi ke Dashboard KPI Individual!`
+        );
+      }
+    } catch (err: any) {
+      console.error('Error importing timesheet folder:', err);
+      alert('Gagal membaca folder timesheet: ' + (err?.message || err));
+    } finally {
+      setIsImportingTimesheet(false);
+      e.target.value = '';
+    }
   };
 
   const handleImportHourPlanner = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -3740,7 +3765,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
 
     if (!rekapSearchText.trim()) return list;
     const q = rekapSearchText.toLowerCase();
-    return list.filter(t => 
+    return list.filter(t =>
       (t.pic && t.pic.toLowerCase().includes(q)) ||
       (t.biroName && t.biroName.toLowerCase().includes(q)) ||
       (t.project && t.project.toLowerCase().includes(q)) ||
@@ -3979,8 +4004,89 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     return pendingTasksByBiro.reduce((total, [, list]) => total + list.length, 0);
   }, [pendingTasksByBiro]);
 
+
+  // --- Transferred helpers from Main UI ---
+const getTaskDriveProject = useCallback((task: TaskItem): string => {
+    const effProj = resolveDrawingProject(task.project || '', task.taskName || '');
+    if (effProj && isKnownDriveProject(effProj)) return effProj;
+    return '';
+  }, []);
+
+
+const drivePlanFetchingRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (accessMode !== 'organik' || formPageMode !== 'members') return;
+    const needed = new Set<string>();
+    let needAll = false;
+    currentActiveBiroTasks.forEach(t => {
+      const lacksPlan = !t.endDate || !t.jo || String(t.jo).trim() === '-' || !t.startDate;
+      if (!lacksPlan) return;
+      const effProj = getTaskDriveProject(t);
+      if (effProj) needed.add(effProj);
+      else if (splitTaskToDrawingParts(t.taskName || '').drawingNumber) needAll = true;
+    });
+    if (needAll) ALL_DRIVE_PROJECT_KEYS.forEach(k => needed.add(k));
+    const todo = Array.from(needed).filter(p => {
+      const key = cleanText(p);
+      return key && !drawingControlMap[key] && !drivePlanFetchingRef.current.has(key);
+    });
+    if (todo.length === 0) return;
+    todo.forEach(p => drivePlanFetchingRef.current.add(cleanText(p)));
+    todo.forEach(async (p) => {
+      try {
+        const rows = await fetchDrawingRowsFor(p);
+        setDrawingControlMap(prev => (prev[cleanText(p)] ? prev : { ...prev, [cleanText(p)]: rows }));
+      } catch {
+        setDrawingControlMap(prev => (prev[cleanText(p)] ? prev : { ...prev, [cleanText(p)]: [] }));
+      }
+    });
+  }, [accessMode, formPageMode, currentActiveBiroTasks, drawingControlMap, getTaskDriveProject]);
+
+  const getDrivePlanForTask = useCallback((task: TaskItem) => {
+    const parts = splitTaskToDrawingParts(task.taskName || '');
+    const effProj = getTaskDriveProject(task);
+    const rev = String(task.rev || '0');
+    if (effProj) {
+      const rows = drawingControlMap[cleanText(effProj)] || drawingControlMap[cleanText(task.project || '')] || [];
+      return findDrawingPlanInfo(rows, parts.drawingNumber, parts.drawingName, rev);
+    }
+    // Proyek CORP / tanpa kode proyek di deskripsi: cari nomor gambar di seluruh proyek Drive yang sudah dimuat
+    if (parts.drawingNumber) {
+      for (const k of ALL_DRIVE_PROJECT_KEYS) {
+        const rows = drawingControlMap[cleanText(k)];
+        if (!rows || rows.length === 0) continue;
+        const info = findDrawingPlanInfo(rows, parts.drawingNumber, '', rev);
+        if (info.row) return info;
+      }
+    }
+    return { planStart: '', planFinish: '', jo: '' } as ReturnType<typeof findDrawingPlanInfo>;
+  }, [drawingControlMap, getTaskDriveProject]);
+
+
+
+  
+  
+  
+
+  const isDrawingNumberExisting = useMemo(() => {
+    if (!formData.drawingNumber || !formData.drawingNumber.trim()) return false;
+    const cNo = cleanText(formData.drawingNumber);
+    const cleanProj = cleanText(formData.kodeProyek || '');
+    const rows = drawingControlMap[cleanProj] || [];
+    return rows.some(r => cleanText(r.noDwg) === cNo);
+  }, [formData.drawingNumber, formData.kodeProyek, drawingControlMap]);
+
+const isEditDrawingNumberExisting = useMemo(() => {
+    if (!editFormData.drawingNumber || !editFormData.drawingNumber.trim()) return false;
+    const cNo = cleanText(editFormData.drawingNumber);
+    const cleanProj = cleanText(editFormData.project || '');
+    const rows = drawingControlMap[cleanProj] || [];
+    return rows.some(r => cleanText(r.noDwg) === cNo);
+  }, [editFormData.drawingNumber, editFormData.project, drawingControlMap]);
+
+
   if (showKpi) {
-    return <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />;
+    return <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => setShowKpi(false)} />;
   }
   if (showRekapDivisi) {
     return (
@@ -3997,37 +4103,36 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
 
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen font-sans">
-      <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 cursor-pointer" onClick={() => { setAccessMode('landing'); setSelectedDept(null); setSelectedFormBiro(null); setSubconSelectedBiro(null); setSubconSelectedDept(null); }}>
-            <div className="p-1.5 bg-blue-600/15 border border-blue-500/30 rounded-md text-blue-400">
-              <Building2 className="w-4 h-4" />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-sm text-white tracking-tight">DIVISI DESAIN</span>
-              <span className="text-slate-700">|</span>
-              <span className="text-xs font-medium text-slate-300">Rendal</span>
-              {accessMode !== 'landing' && (
-                <span className="text-[11px] px-2 py-0.5 rounded font-medium bg-slate-800 text-slate-300 border border-slate-700">
-                  {accessMode === 'organik' ? 'Pegawai Organik' : 'Mitra / Subkon'}
-                </span>
-              )}
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {autoSyncMsg && (
-              <span className="px-2.5 py-1 text-[11px] bg-emerald-500/10 text-emerald-300 rounded-md border border-emerald-500/25 flex items-center gap-1">
-                <Check className="w-3 h-3" /> {autoSyncMsg}
+      <header className="sticky top-0 z-30 bg-[#0b111e]/95 backdrop-blur border-b border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-[72px] flex items-center justify-between gap-4">
+          <button type="button" aria-label="Kembali ke halaman utama" className="flex items-center gap-3 text-left cursor-pointer group" onClick={() => { setAccessMode('landing'); setSelectedDept(null); setSelectedFormBiro(null); setSubconSelectedBiro(null); setSubconSelectedDept(null); }}>
+            <span className="w-9 h-9 bg-amber-400 text-[#0b111e] flex items-center justify-center shrink-0 group-hover:bg-amber-300 transition">
+              <Building2 className="w-[18px] h-[18px]" aria-hidden="true" />
+            </span>
+            <span className="flex flex-col leading-none gap-1.5">
+              <span className="font-semibold text-[13px] tracking-[0.08em] text-white">DIVISI DESAIN</span>
+              <span className="text-[10px] uppercase tracking-[0.16em] text-slate-500">Rendal <span className="text-slate-700">/</span> 2026</span>
+            </span>
+            {accessMode !== 'landing' && (
+              <span className="hidden sm:inline-flex ml-2 pl-3 border-l border-slate-700 text-[11px] text-slate-400">
+                {accessMode === 'organik' ? 'Pegawai Organik' : 'Mitra / Subkon'}
               </span>
             )}
-            <span className="hidden md:inline text-xs text-slate-400 mr-1">{user.nama}</span>
+          </button>
+          <div className="flex items-center gap-2 sm:gap-3">
+            {autoSyncMsg && (
+              <span className="hidden sm:flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-emerald-300 font-mono">
+                <Check className="w-3 h-3" aria-hidden="true" /> {autoSyncMsg}
+              </span>
+            )}
+            <span className="rendal-user-name hidden md:block text-xs text-slate-400 border-l border-slate-700 pl-3">{user.nama}</span>
             {accessMode !== 'landing' && (
-              <button onClick={() => { setAccessMode('landing'); setSelectedDept(null); setSelectedFormBiro(null); setSubconSelectedBiro(null); setSubconSelectedDept(null); }}
-                className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition">
+              <button type="button" onClick={() => { setAccessMode('landing'); setSelectedDept(null); setSelectedFormBiro(null); setSubconSelectedBiro(null); setSubconSelectedDept(null); }}
+                className="rendal-portal-button hidden sm:block px-3 h-9 text-[11px] uppercase tracking-wider text-slate-300 border border-slate-700 cursor-pointer transition">
                 Ganti Portal
               </button>
             )}
-            <button onClick={onLogout} className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-rose-600/20 text-slate-300 hover:text-rose-300 rounded-md border border-slate-700 hover:border-rose-500/30 cursor-pointer transition">
+            <button type="button" onClick={onLogout} className="rendal-logout-button px-3.5 h-9 text-[11px] uppercase tracking-wider text-slate-300 hover:text-rose-300 border border-slate-700 hover:border-rose-500/50 cursor-pointer transition">
               Keluar
             </button>
           </div>
@@ -4035,124 +4140,83 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       </header>
       <main className="w-full px-6 py-6">
         {accessMode === 'landing' && (
-          <div className="max-w-3xl mx-auto py-8 sm:py-14 space-y-8">
-            <div className="text-center space-y-2.5">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-semibold">
-                <Building2 className="w-3.5 h-3.5" />
-                <span>Portal Divisi Desain · Rendal</span>
-              </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Pilih Portal Penugasan
-              </h1>
-              <p className="text-sm text-slate-400 max-w-md mx-auto">
-                Selamat datang, <span className="font-semibold text-slate-200">{user.nama}</span>. Pilih kategori personel untuk mengelola penugasan &amp; KPI.
-              </p>
-            </div>
+          <div className="max-w-[1500px] mx-auto pt-3 pb-10">
+                      <section className="relative min-h-[380px] lg:min-h-[470px] border-b border-slate-800 flex flex-col justify-between overflow-hidden">
+                                              <div className="rendal-hero-mark absolute right-[2%] top-[2%] text-[12rem] sm:text-[18rem] lg:text-[24rem] font-black leading-none select-none pointer-events-none">D</div>
+                        <div className="relative z-10 flex items-start justify-between gap-4">
+                          <p className="text-[11px] uppercase tracking-[0.2em] text-amber-400 font-mono">Dashboard</p>
+                          <p className="hidden sm:block text-xs text-slate-500 text-right">Operator<br /><span className="text-slate-300">{user.nama}</span></p>
+                        </div>
+                        <div className="relative z-10 max-w-5xl py-14 lg:py-20">
+                          <h1 className="text-[clamp(3.4rem,10vw,9.5rem)] leading-[.84] tracking-[-0.075em] font-semibold text-white">Desain<br /><span className="text-amber-400">Tuntas</span></h1>
+                          <div className="mt-8 flex flex-col sm:flex-row sm:items-end gap-5 sm:gap-12">
+                            <p className="text-sm sm:text-base leading-relaxed text-slate-400 max-w-sm">Satu platform untuk mengelola pekerjaan, memantau kehadiran, merencanakan aktivitas, dan mengevaluasi kinerja secara efisien.</p>
+                          </div>
+                        </div>
+                      </section>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-              <div
-                onClick={() => setAccessMode('organik')}
-                className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
-              >
-                <div className="h-1.5 w-full bg-gradient-to-r from-blue-500 via-indigo-500 to-sky-400" />
-                <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
-                  <div className="space-y-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="w-14 h-14 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center group-hover:scale-105 transition-transform">
-                        <Briefcase className="w-7 h-7" />
-                      </div>
-                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                        PKWTT &amp; PKWT
-                      </span>
-                    </div>
-                    <div className="space-y-1.5">
-                      <h3 className="text-lg font-extrabold text-white group-hover:text-blue-400 transition-colors">
-                        Pegawai Organik
-                      </h3>
-                      <p className="text-xs text-slate-400 leading-relaxed">
-                        Kelola penugasan jobcard, update jobcard Excel, rekap absensi &amp; cuti, serta dashboard KPI pegawai organik.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="pt-4 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-blue-400">
-                    <span>Masuk Portal Organik</span>
-                    <span className="w-7 h-7 rounded-full bg-blue-500/10 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition">
-                      <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
-                    </span>
-                  </div>
-                </div>
-              </div>
 
-              <div
-                onClick={() => setAccessMode('subkon')}
-                className="bg-slate-900 border border-slate-800 hover:border-amber-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
-              >
-                <div className="h-1.5 w-full bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-400" />
-                <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
-                  <div className="space-y-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center group-hover:scale-105 transition-transform">
-                        <HardHat className="w-7 h-7" />
-                      </div>
-                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                        Outsourcing
-                      </span>
+
+                      <section className="pt-14 lg:pt-0.5">
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-0 border-y border-slate-800">
+                          <button type="button" onClick={() => setAccessMode('organik')} className="text-left group p-6 sm:p-8 lg:p-10 hover:bg-amber-500/5 transition min-h-[235px] flex flex-col justify-between">
+                            <div className="flex justify-between items-start"><span className="text-5xl font-semibold tracking-[-0.08em] text-slate-700 group-hover:text-amber-400 transition">01</span><ChevronRight className="w-6 h-6 text-slate-600 group-hover:text-amber-400 group-hover:translate-x-1 transition" /></div>
+                            <div><h3 className="text-2xl font-semibold text-white">Pegawai organik</h3><p className="text-sm text-slate-400 mt-2 max-w-sm">Biro, anggota, form penugasan, KPI individual, dan rekap absensi.</p></div>
+                          </button>
+                          <button type="button" onClick={() => setAccessMode('subkon')} className="text-left group p-6 sm:p-8 lg:p-10 hover:bg-amber-500/5 transition min-h-[235px] flex flex-col justify-between">
+                            <div className="flex justify-between items-start"><span className="text-5xl font-semibold tracking-[-0.08em] text-slate-700 group-hover:text-amber-400 transition">02</span><ChevronRight className="w-6 h-6 text-slate-600 group-hover:text-amber-400 group-hover:translate-x-1 transition" /></div>
+                            <div><h3 className="text-2xl font-semibold text-white">Mitra / subkon</h3><p className="text-sm text-slate-400 mt-2 max-w-sm">Personel outsourcing, timesheet, work order, dan release pekerjaan.</p></div>
+                          </button>
+                        </div>
+                      </section>
                     </div>
-                    <div className="space-y-1.5">
-                      <h3 className="text-lg font-extrabold text-white group-hover:text-amber-400 transition-colors">
-                        Mitra / Subkon
-                      </h3>
-                      <p className="text-xs text-slate-400 leading-relaxed">
-                        Kelola Work Order (WO), penugasan drafter mitra, monitoring timesheet, dan persetujuan release pekerjaan.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="pt-4 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-amber-400">
-                    <span>Masuk Portal Subkon</span>
-                    <span className="w-7 h-7 rounded-full bg-amber-500/10 flex items-center justify-center group-hover:bg-amber-600 group-hover:text-white transition">
-                      <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
         )}
 
         {accessMode === 'subkon' && !subconSelectedDept && !subconSelectedBiro && (
-          <div className="space-y-5">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3 flex-wrap gap-2">
+          <div className="space-y-8">
+            <div className="border-b border-slate-800 pb-6 flex items-end justify-between flex-wrap gap-5">
               <div>
-                <h2 className="text-lg font-bold text-white">Pilih Departemen</h2>
-                <span className="text-xs text-slate-400">Total {dynamicOutsourcingList.length} Personel Outsourcing</span>
+                <p className="text-[10px] uppercase tracking-[0.2em] text-amber-400 font-mono mb-3">02 / Outsourcing workspace</p>
+                <h2 className="text-3xl sm:text-5xl tracking-[-0.05em] font-semibold text-white">Pilih Departemen</h2>
+                <span className="inline-block mt-3 text-xs text-slate-400 font-mono">Total {dynamicOutsourcingList.length} Personel Outsourcing</span>
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <label className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg border border-slate-700 flex items-center gap-1 cursor-pointer">
-                  <Users className="w-3.5 h-3.5 text-amber-400" />
+              <div className="flex items-stretch gap-2 flex-wrap w-full md:w-auto" aria-label="Kontrol data outsourcing">
+                <label className="group min-h-11 px-3.5 border border-slate-700 bg-[#111927] hover:bg-[#172235] hover:border-amber-400/70 text-slate-300 hover:text-white text-[11px] uppercase tracking-wide flex items-center gap-2 cursor-pointer transition focus-within:ring-2 focus-within:ring-amber-400/50 focus-within:ring-offset-2 focus-within:ring-offset-[#0b111e]">
+                  <span className="w-7 h-7 flex items-center justify-center bg-amber-400/10 text-amber-300 group-hover:bg-amber-400 group-hover:text-[#0b111e] transition">
+                    <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
                   <span>Update Personel IM4</span>
-                  <input type="file" accept=".xlsx, .xls" onChange={handleUpdateIm4Excel} className="hidden" />
+                  <input type="file" accept=".xlsx, .xls" onChange={handleUpdateIm4Excel} className="sr-only" />
                 </label>
-                <label className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg border border-slate-700 flex items-center gap-1 cursor-pointer">
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-cyan-400" />
+                <label className="group min-h-11 px-3.5 border border-slate-700 bg-[#111927] hover:bg-[#172235] hover:border-cyan-400/70 text-slate-300 hover:text-white text-[11px] uppercase tracking-wide flex items-center gap-2 cursor-pointer transition focus-within:ring-2 focus-within:ring-cyan-400/50 focus-within:ring-offset-2 focus-within:ring-offset-[#0b111e]">
+                  <span className="w-7 h-7 flex items-center justify-center bg-cyan-400/10 text-cyan-300 group-hover:bg-cyan-400 group-hover:text-[#0b111e] transition">
+                    <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
                   <span>Update Jobcard Desain</span>
-                  <input type="file" accept=".xlsx, .xls" onChange={handleUpdateJobcardExcel} className="hidden" />
+                  <input type="file" accept=".xlsx, .xls" onChange={handleUpdateJobcardExcel} className="sr-only" />
                 </label>
-                <input type="text" placeholder="Cari..." value={subconSearch} onChange={(e) => setSubconSearch(e.target.value)}
-                  className="px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white focus:outline-none w-44" />
+                <label className="relative flex-1 md:flex-none min-w-[210px] min-h-11">
+                  <span className="sr-only">Cari departemen</span>
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 pointer-events-none" aria-hidden="true" />
+                  <input type="text" placeholder="Cari..." value={subconSearch} onChange={(e) => setSubconSearch(e.target.value)}
+                    className="w-full h-11 pl-10 pr-3 bg-[#0b111e] border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20 focus:outline-none transition" />
+                </label>
               </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-px bg-slate-800 border-y border-slate-800">
               {filteredSubconDepartments.map((dept) => {
                 const count = getSubconCountForDept(dept.name);
                 return (
-                  <div key={dept.id} onClick={() => setSubconSelectedDept(dept)}
-                    className="bg-slate-900 border border-slate-800 hover:border-amber-500/60 rounded-xl p-4 cursor-pointer transition flex items-center justify-between">
-                    <div>
-                      <h4 className="font-semibold text-white text-sm">{dept.name}</h4>
-                      <span className="text-xs text-slate-400">{dept.biros.length} Biro</span>
+                  <button type="button" key={dept.id} onClick={() => setSubconSelectedDept(dept)}
+                    className="group bg-[#111927] hover:bg-[#172235] border-0 hover:text-white p-6 min-h-[148px] cursor-pointer transition flex flex-col items-start justify-between text-left">
+                    <div className="flex items-start justify-between w-full gap-3">
+                      <h4 className="font-semibold text-white text-sm group-hover:text-white transition">{dept.name}</h4>
+                      <ChevronRight className="w-4 h-4 shrink-0 text-slate-600 group-hover:text-amber-400 group-hover:translate-x-0.5 transition" aria-hidden="true" />
                     </div>
-                    <span className="px-2 py-0.5 bg-amber-500/10 text-amber-400 border border-amber-500/20 rounded font-bold text-xs">{count}</span>
-                  </div>
+                    <span className="font-mono text-3xl font-semibold text-amber-400">{dept.biros.length}</span>
+                    <span className="text-xs text-slate-400">Biro</span>
+                  </button>
                 );
               })}
             </div>
@@ -4160,30 +4224,30 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         )}
 
         {accessMode === 'subkon' && subconSelectedDept && !subconSelectedBiro && (
-          <div className="space-y-4">
-            <button onClick={() => setSubconSelectedDept(null)} className="px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 flex items-center gap-1 cursor-pointer">
+          <div className="space-y-8">
+            <button type="button" onClick={() => setSubconSelectedDept(null)} className="h-10 px-3 text-[11px] uppercase tracking-wider text-slate-300 hover:text-white border border-slate-700 hover:border-slate-500 flex items-center gap-1 cursor-pointer">
               <ArrowLeft className="w-3.5 h-3.5" /> Kembali
             </button>
-            <div className="border-b border-slate-800 pb-2">
-              <h2 className="text-base font-bold text-white">{subconSelectedDept.name}</h2>
-              <span className="text-xs text-slate-400">Pilih biro penugasan</span>
+            <div className="border-b border-slate-800 pb-6">
+              <p className="text-[10px] uppercase tracking-[0.2em] text-amber-400 font-mono mb-3">03 / Assignment bureau</p>
+              <h2 className="text-3xl sm:text-4xl tracking-[-0.05em] font-semibold text-white">{subconSelectedDept.name}</h2>
+              <span className="inline-block mt-3 text-xs text-slate-400">Pilih biro penugasan</span>
             </div>
-            <div className="space-y-2">
+            <div className="space-y-px bg-slate-800 border-y border-slate-800">
               {subconSelectedDept.biros.map((biro) => {
                 const countInBiro = getSubconMembersForBiro(biro.name).length;
                 return (
-                  <div key={biro.id} className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-semibold text-white text-sm">{biro.name}</span>
-                      <span className="text-xs text-amber-400 font-mono">({countInBiro} Org)</span>
+                  <div key={biro.id} className="bg-[#111927] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold text-white text-sm">{biro.name}</span>
                     </div>
                     <div className="flex items-center gap-1.5 self-end sm:self-auto">
                       <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('members'); }}
-                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-xs rounded border border-slate-700 cursor-pointer">Anggota</button>
-                      <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('form'); }}
-                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded cursor-pointer">Form</button>
-                      <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('release'); }}
-                        className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded cursor-pointer">Work Order</button>
+                        className="bureau-action-button px-3.5 py-2 bg-[#171923] hover:bg-[#252735] text-white font-semibold text-xs rounded-full cursor-pointer transition">Anggota</button>
+                                                                      <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('form'); }}
+                                                                        className="bureau-action-button px-3.5 py-2 bg-[#171923] hover:bg-[#252735] text-white font-semibold text-xs rounded-full cursor-pointer transition">Form</button>
+                                                                      <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('release'); }}
+                                                                        className="bureau-action-button px-3.5 py-2 bg-[#171923] hover:bg-[#252735] text-white font-semibold text-xs rounded-full cursor-pointer transition">Work Order</button>
                     </div>
                   </div>
                 );
@@ -4193,25 +4257,29 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         )}
 
         {accessMode === 'subkon' && subconSelectedBiro && (
-          <div className="space-y-4">
-            <button onClick={() => setSubconSelectedBiro(null)} className="px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 flex items-center gap-1 cursor-pointer">
+          <div className="space-y-8">
+            <button type="button" onClick={() => setSubconSelectedBiro(null)} className="h-10 px-3 text-[11px] uppercase tracking-wider text-slate-300 hover:text-white border border-slate-700 hover:border-slate-500 flex items-center gap-1 cursor-pointer">
               <ArrowLeft className="w-3.5 h-3.5" /> Kembali
             </button>
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="border-b border-slate-800 pb-6 flex flex-col lg:flex-row lg:items-end justify-between gap-5">
               <div>
-                <h3 className="font-bold text-white text-base">{subconSelectedBiro}</h3>
-                <span className="text-xs text-slate-400 font-mono">{activeSubconMembers.length} Personel Outsourcing • Kode Biro: <b className="text-amber-400">{getBiroPrefix(subconSelectedBiro)}</b></span>
+                <p className="text-[10px] uppercase tracking-[0.2em] text-amber-400 font-mono mb-3">04 / Work order desk</p>
+                <h3 className="text-3xl sm:text-4xl tracking-[-0.05em] font-semibold text-white">{subconSelectedBiro}</h3>
+                <span className="inline-block mt-3 text-xs text-slate-400 font-mono">{activeSubconMembers.length} Personel Outsourcing <span className="text-slate-600">•</span> Kode Biro: <b className="text-amber-400">{getBiroPrefix(subconSelectedBiro)}</b></span>
               </div>
-              <div className="bg-slate-950 p-1 rounded-lg border border-slate-800 flex gap-1 text-xs font-semibold">
-                <button onClick={() => setSubconPageMode('members')}
-                  className={`px-3 py-1 rounded transition cursor-pointer ${subconPageMode === 'members' ? 'bg-amber-600 text-white font-bold shadow' : 'text-slate-400 hover:text-white hover:bg-slate-900'}`}>Anggota</button>
-                <button onClick={() => setSubconPageMode('form')}
-                  className={`px-3 py-1 rounded transition cursor-pointer ${subconPageMode === 'form' ? 'bg-emerald-600 text-white font-bold shadow' : 'text-slate-400 hover:text-white hover:bg-slate-900'}`}>Form</button>
-                <button onClick={() => setSubconPageMode('release')}
-                  className={`px-3 py-1 rounded transition cursor-pointer flex items-center gap-1 ${subconPageMode === 'release' ? 'bg-purple-600 text-white font-bold shadow' : 'text-purple-300 hover:text-white hover:bg-slate-900'}`}>
-                  <FileCheck className="w-3 h-3 text-amber-300" /> Work Order ({subconWorkOrders.length})
+              <nav aria-label="Navigasi biro" className="w-full lg:w-auto border-b border-slate-700 flex items-stretch gap-1 text-[11px] uppercase tracking-wider font-semibold">
+                <button type="button" onClick={() => setSubconPageMode('members')}
+                  aria-current={subconPageMode === 'members' ? 'page' : undefined}
+                  className={`min-h-11 px-3.5 border-b-2 transition cursor-pointer ${subconPageMode === 'members' ? 'border-amber-400 text-amber-300 bg-amber-400/5' : 'border-transparent text-slate-500 hover:text-white hover:border-slate-500'}`}>Anggota</button>
+                <button type="button" onClick={() => setSubconPageMode('form')}
+                  aria-current={subconPageMode === 'form' ? 'page' : undefined}
+                  className={`min-h-11 px-3.5 border-b-2 transition cursor-pointer ${subconPageMode === 'form' ? 'border-emerald-400 text-emerald-300 bg-emerald-400/5' : 'border-transparent text-slate-500 hover:text-white hover:border-slate-500'}`}>Form</button>
+                <button type="button" onClick={() => setSubconPageMode('release')}
+                  aria-current={subconPageMode === 'release' ? 'page' : undefined}
+                  className={`min-h-11 px-3.5 border-b-2 transition cursor-pointer flex items-center gap-1.5 ${subconPageMode === 'release' ? 'border-purple-400 text-purple-300 bg-purple-400/5' : 'border-transparent text-slate-500 hover:text-white hover:border-slate-500'}`}>
+                  <FileCheck className="w-3 h-3" aria-hidden="true" /> Work Order ({subconWorkOrders.length})
                 </button>
-              </div>
+              </nav>
             </div>
             {subconPageMode === 'members' && (
               <div className="space-y-2.5">
@@ -4292,72 +4360,98 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             {subconPageMode === 'form' && (
               <div className="space-y-4">
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
-                  <form onSubmit={handleSubmitForm} className="space-y-4 text-xs">
-                    {/* 1. Informasi Personel & Proyek */}
-                    <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
-                      <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
-                        <Users className="w-3.5 h-3.5 text-blue-400" />
-                        <span>1. Informasi Drafter (Outsourcing) &amp; Proyek</span>
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <div className="md:col-span-2">
-                          <label className="block text-slate-400 mb-1">Nama Drafter / Personel (Outsourcing) <span className="text-rose-400">*</span></label>
-                          <SearchableSelect
-                            options={activeSubconMembers.map((p, idx) => ({
+                  <form onSubmit={handleSubmitForm} className="space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                      <div className="md:col-span-2">
+                        <label className="block text-slate-400 mb-1">Nama Drafter / Personel (Outsourcing)</label>
+                        <SearchableSelect
+                          options={activeSubconMembers.map((p, idx) => {
+                            const autoJo = generateAutoSubconJo(subconSelectedBiro || '', p.nama, activeSubconMembers, currentActiveBiroTasks);
+                            return {
                               value: p.nama,
-                              label: `${String(idx + 1).padStart(2, '0')}. ${p.nama} (${p.jabatan})`,
-                            }))}
-                            value={formData.nama}
-                            onChange={(val) => setFormData(prev => ({ ...prev, nama: val }))}
-                            placeholder="Ketik atau pilih nama personel outsourcing..."
-                            required
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-400 mb-1">Kode Proyek <span className="text-rose-400">*</span></label>
-                          <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
-                            placeholder="Pilih atau ketik nama proyek..." required />
-                        </div>
-                        <div>
-                          <label className="block text-slate-400 mb-1">Type Pekerjaan <span className="text-rose-400">*</span></label>
-                          <select
-                            value={formData.type || 'Drawing'}
-                            onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
-                            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
-                          >
-                            {TASK_TYPE_OPTIONS.map(opt => (
-                              <option key={opt} value={opt}>{opt}</option>
-                            ))}
-                          </select>
-                        </div>
+                              label: `${String(idx + 1).padStart(2, '0')}. ${p.nama} (${p.jabatan}) — JO: ${autoJo}`,
+                            };
+                          })}
+                          value={formData.nama}
+                          onChange={(val) => {
+                            const autoJo = generateAutoSubconJo(subconSelectedBiro || '', val, activeSubconMembers, currentActiveBiroTasks);
+                            setFormData(prev => ({ ...prev, nama: val, jo: autoJo }));
+                          }}
+                          placeholder="Ketik nama personel outsourcing..."
+                          required
+                        />
                       </div>
-                    </div>
-
-                    {/* 2. Detail Gambar, Deskripsi & Plan JO */}
-                    <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
-                      <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
-                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>2. Detail Gambar, Deskripsi &amp; Plan JO</span>
+                      <div>
+                        <label className="block text-slate-400 mb-1">Type</label>
+                        <select
+                          value={formData.type || 'Drawing'}
+                          onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                        >
+                          {TASK_TYPE_OPTIONS.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
                       </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <div className="md:col-span-2">
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="text-slate-400">Drawing Number</label>
-                            {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
-                          </div>
-                          <SearchableSelect
-                            options={formDrawingOpts.numberOptions}
-                            value={formData.drawingNumber}
-                            onChange={handleDrawingNumberChange}
-                            allowCustom
-                            customAddLabel="+ Tambah Drawing Number"
-                            onAddCustom={(val) => setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, val))}
-                            placeholder="Ketik / pilih no dwg (misal: E25291.01100)..."
-                          />
+                      <div>
+                        <label className="block text-slate-400 mb-1">Kode Proyek</label>
+                        <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
+                          placeholder="Ketik kode proyek..." required />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Nomor JO (Otomatis)</label>
+                          {subconSelectedBiro && formData.nama && (() => {
+                            const { deptOrder, biroOrder } = getDeptAndBiroOrder(subconSelectedBiro);
+                            const pIdx = activeSubconMembers.findIndex(p => cleanText(p.nama) === cleanText(formData.nama));
+                            const pNum = String((pIdx >= 0 ? pIdx : 0) + 1).padStart(2, '0');
+                            const curJo = formData.jo || generateAutoSubconJo(subconSelectedBiro, formData.nama, activeSubconMembers, currentActiveBiroTasks);
+                            const joSeq = curJo.slice(-2) || '01';
+                            return (
+                              <span className="text-[10px] font-mono text-amber-400">
+                                Dept {deptOrder} • Biro {biroOrder} • Urutan #{pNum} • JO #{joSeq}
+                              </span>
+                            );
+                          })()}
                         </div>
-
-                        <div className="md:col-span-2">
-                          <label className="block text-slate-400 mb-1">Drawing Name</label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={formData.jo || (formData.nama && subconSelectedBiro ? generateAutoSubconJo(subconSelectedBiro, formData.nama, activeSubconMembers, currentActiveBiroTasks) : '')}
+                          placeholder="Otomatis terisi saat pilih nama personel..."
+                          required
+                          className="w-full px-3 py-2 bg-slate-950/80 border border-amber-500/40 rounded-lg text-amber-300 font-mono font-bold cursor-not-allowed"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Drawing Number</label>
+                          {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
+                        </div>
+                        <SearchableSelect
+                          options={formDrawingOpts.numberOptions}
+                          value={formData.drawingNumber}
+                          onChange={handleDrawingNumberChange}
+                          allowCustom
+                          customAddLabel="+ Tambah Drawing Number"
+                          onAddCustom={(val) => setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, val))}
+                          placeholder="Ketik / pilih nomor gambar (misal: E25291.01100)..."
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Drawing Name</label>
+                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                        </div>
+                        {isDrawingNumberExisting ? (
+                          <input
+                            type="text"
+                            readOnly
+                            value={formData.drawingName}
+                            title="Otomatis terkunci dari data Drawing Control"
+                            className="w-full px-3 py-2 bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 cursor-not-allowed font-medium"
+                          />
+                        ) : (
                           <SearchableSelect
                             options={formDrawingOpts.nameOptions}
                             value={formData.drawingName}
@@ -4365,88 +4459,36 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                             allowCustom
                             customAddLabel="+ Tambah Drawing Name"
                             onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
-                            placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
+                            placeholder="Ketik / pilih nama gambar..."
                             required={!formData.drawingNumber}
                           />
-                        </div>
-
-                        <div className="md:col-span-2">
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
-                            <span className="text-[10px] text-cyan-400 font-mono">Bisa diedit</span>
-                          </div>
-                          <input
-                            type="text"
-                            value={formData.taskName}
-                            onChange={(e) => setFormData(prev => ({ ...prev, taskName: e.target.value }))}
-                            placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
-                            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-slate-400 mb-1">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
-                          <input type="text" inputMode="decimal" value={formData.jo}
-                            onChange={(e) => {
-                              const newJo = e.target.value.replace(/[^0-9.]/g, '');
-                              const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                              setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
-                            }}
-                            placeholder="Contoh: 24" required
-                            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
-                        </div>
-
-                        <div>
-                          <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
-                          <input type="text" value={formData.rev}
-                            onChange={(e) => {
-                              const newRev = e.target.value;
-                              const cleanProj = cleanText(formData.kodeProyek || '');
-                              const rows = drawingControlMap[cleanProj] || [];
-                              let autoRel = '';
-                              const exactMatch = rows.find(r => {
-                                const cFull = cleanText(r.fullDeskripsi); const cName = cleanText(r.drawingName);
-                                const isRevMatch = String(r.rev || '0').trim() === String(newRev).trim();
-                                const isNameMatch = cFull === cleanText(formData.taskName) || (cName && cleanText(formData.taskName).includes(cName));
-                                return isNameMatch && isRevMatch;
-                              });
-                              if (exactMatch && exactMatch.finishDate) autoRel = parseToStandardDate(exactMatch.finishDate);
-                              else autoRel = '';
-                              setFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
-                            }}
-                            placeholder="0" className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
-                        </div>
+                        )}
                       </div>
-                    </div>
-
-                    {/* 3. Jadwal Pelaksanaan */}
-                    <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
-                      <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
-                        <Clock className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>3. Jadwal Pelaksanaan</span>
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-slate-400 mb-1">Plan Start <span className="text-rose-400">*</span></label>
-                          <input type="date" value={formData.startDate} onChange={(e) => {
+                      <div>
+                        <label className="block text-slate-400 mb-1">Tanggal Mulai</label>
+                        <input
+                          type="date"
+                          value={formData.startDate}
+                          onChange={(e) => {
                             const newStart = e.target.value;
                             const calcFinish = calculatePlanFinish(newStart, formData.jo);
                             setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
                           }}
-                            required style={{ colorScheme: 'dark' }}
-                            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                          required
+                          style={{ colorScheme: 'dark' }}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Tanggal Selesai</label>
+                          {formData.jo && formData.startDate && (
+                            <span className="text-[10px] text-cyan-400 font-mono">Otomatis (1 hari = 8 jam) · Bisa diedit</span>
+                          )}
                         </div>
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
-                            {formData.jo && formData.startDate && (
-                              <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
-                            )}
-                          </div>
-                          <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
-                            required style={{ colorScheme: 'dark' }}
-                            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
-                        </div>
+                        <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
+                          required style={{ colorScheme: 'dark' }}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
                       </div>
                     </div>
                     {isSubmittingTask && (
@@ -4588,29 +4630,20 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                 <h2 className="text-lg font-bold text-white">Departemen Divisi Desain</h2>
                 <span className="text-xs text-slate-400">Penugasan &amp; Monitoring Pegawai Organik (PKWTT &amp; PKWT)</span>
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="organik-toolbar flex items-center gap-2 flex-wrap">
                 <button
                   onClick={() => setShowKpi(true)}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                  className="organik-toolbar-action organik-toolbar-kpi min-h-11 px-3.5 border border-slate-700 bg-[#111927] hover:bg-[#172235] hover:border-cyan-400/70 text-slate-300 hover:text-white text-[11px] uppercase tracking-wide flex items-center gap-2 cursor-pointer transition"
                   title="Buka Dashboard KPI Individual"
                 >
                   <TrendingUp className="w-3.5 h-3.5" /> Dashboard KPI
                 </button>
                 <button
                   onClick={() => setShowRekapDivisi(true)}
-                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                  className="organik-toolbar-action organik-toolbar-attendance min-h-11 px-3.5 border border-slate-700 bg-[#111927] hover:bg-[#172235] hover:border-slate-500 text-slate-300 hover:text-white text-[11px] uppercase tracking-wide flex items-center gap-2 cursor-pointer transition"
                   title="Buka Rekap Absensi & Cuti Divisi Desain"
                 >
                   <Clock className="w-3.5 h-3.5 text-sky-400" /> Rekap Absensi Divisi
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowRekapInputKabiro(true)}
-                  className="px-3 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition shadow-sm"
-                  title="Lihat rekap inputan form Kabiro, Export Excel, dan Import Jobcard"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Update Jobcard</span>
                 </button>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
@@ -4621,7 +4654,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             </div>
 
             {/* Toolbar Data Master & Sinkronisasi Excel */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between flex-wrap gap-2">
+            <div className="master-data-toolbar bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between flex-wrap gap-2">
               <span className="text-xs font-semibold text-slate-300">Data Master</span>
               <div className="flex items-center gap-2 flex-wrap">
                 <label className="px-2.5 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 text-xs rounded-md border border-slate-700 flex items-center gap-1.5 cursor-pointer transition">
@@ -4646,6 +4679,21 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   <input type="file" accept=".xlsx, .xls" onChange={handleImportHourPlanner} disabled={isImportingHour} className="hidden" />
                 </label>
                 <label
+                  className="px-2.5 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 text-xs rounded-md border border-slate-700 flex items-center gap-1.5 cursor-pointer transition"
+                  title="Input Folder Timesheet Bulanan (berisi subfolder bulan seperti Januari, Agustus, dll. beserta file Excel/CSV di dalamnya)"
+                >
+                  <FolderUp className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{isImportingTimesheet ? 'Membaca Folder...' : 'Folder Timesheet'}</span>
+                  <input
+                    type="file"
+                    {...({ webkitdirectory: '', directory: '' } as any)}
+                    multiple
+                    onChange={handleImportTimesheetFolder}
+                    disabled={isImportingTimesheet}
+                    className="hidden"
+                  />
+                </label>
+                <label
                   className="px-3 py-1.5 bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-300 border border-emerald-500/30 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
                   title="Impor 1 file gabungan (TARIKAN_TIMESHEET.xlsx: Hour Planner + Realisasi JO + Jobcard + Deskripsi). Otomatis menghapus data lama & mengganti dengan data baru."
                 >
@@ -4656,16 +4704,17 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-px bg-slate-800 border-y border-slate-800">
               {filteredDepartments.map((dept) => (
-                <div key={dept.id} onClick={() => setSelectedDept(dept)}
-                  className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-xl p-4 cursor-pointer transition flex items-center justify-between group">
-                  <div>
-                    <h4 className="font-semibold text-white text-sm group-hover:text-blue-400 transition">{dept.name}</h4>
-                    <span className="text-xs text-slate-400">{dept.biros.length} Biro</span>
+                <button type="button" key={dept.id} onClick={() => setSelectedDept(dept)}
+                  className="group bg-[#111927] hover:bg-[#172235] p-6 min-h-[148px] cursor-pointer transition flex flex-col items-start justify-between text-left">
+                  <div className="flex items-start justify-between w-full gap-3">
+                    <h4 className="font-semibold text-white text-sm group-hover:text-white transition">{dept.name}</h4>
+                    <ChevronRight className="w-4 h-4 shrink-0 text-slate-600 group-hover:text-amber-400 group-hover:translate-x-0.5 transition" aria-hidden="true" />
                   </div>
-                  <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-blue-400 group-hover:translate-x-0.5 transition" />
-                </div>
+                  <span className="font-mono text-3xl font-semibold text-amber-400">{dept.biros.length}</span>
+                  <span className="text-xs text-slate-400">Biro</span>
+                </button>
               ))}
             </div>
           </div>
@@ -4678,8 +4727,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
               <ArrowLeft className="w-3.5 h-3.5" /> Kembali
             </button>
             <div className="border-b border-slate-800 pb-2">
-              <h2 className="text-base font-bold text-white">{selectedDept.name}</h2>
-              <span className="text-xs text-slate-400">Daftar Biro Penugasan Pegawai Organik</span>
+              <h2 className="text-3xl sm:text-4xl tracking-[-0.05em] font-semibold text-white">{selectedDept.name}</h2>
+              <span className="inline-block mt-3 text-xs text-slate-400">Daftar Biro Penugasan Pegawai Organik</span>
             </div>
 
             {/* 1. Panel Tidak Masuk Minggu Ini (Time Off + Rencana dari Google Sheet) */}
@@ -4709,7 +4758,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                           setSelectedFormBiro({ biroName: `Kepala ${selectedDept.name}`, deptName: selectedDept.name });
                           setFormPageMode('absensi');
                         }}
-                        className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded cursor-pointer flex items-center gap-1"
+                        className="bureau-action-button px-3.5 py-2 bg-[#f0f0f0] text-[#171717] font-semibold text-xs rounded-full cursor-pointer flex items-center gap-1"
                       >
                         <Clock className="w-3 h-3" /> Rekap Absensi
                       </button>
@@ -4727,11 +4776,11 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   <span className="font-semibold text-white text-sm">{biro.name}</span>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <button onClick={() => { setSelectedFormBiro({ biroName: biro.name, deptName: selectedDept.name }); setFormPageMode('members'); }}
-                      className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded cursor-pointer">Anggota</button>
-                    <button onClick={() => { setSelectedFormBiro({ biroName: biro.name, deptName: selectedDept.name }); setFormPageMode('form'); }}
-                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded cursor-pointer">Form</button>
-                    <button onClick={() => { setSelectedFormBiro({ biroName: biro.name, deptName: selectedDept.name }); setFormPageMode('absensi'); setAbsensiMonth(null); }}
-                      className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded cursor-pointer">Rekap Absensi</button>
+                      className="bureau-action-button px-3.5 py-2 bg-[#f0f0f0] text-[#171717] font-semibold text-xs rounded-full cursor-pointer">Anggota</button>
+                                          <button onClick={() => { setSelectedFormBiro({ biroName: biro.name, deptName: selectedDept.name }); setFormPageMode('form'); }}
+                                            className="bureau-action-button px-3.5 py-2 bg-[#f0f0f0] text-[#171717] font-semibold text-xs rounded-full cursor-pointer">Form</button>
+                                          <button onClick={() => { setSelectedFormBiro({ biroName: biro.name, deptName: selectedDept.name }); setFormPageMode('absensi'); setAbsensiMonth(null); }}
+                                            className="bureau-action-button px-3.5 py-2 bg-[#f0f0f0] text-[#171717] font-semibold text-xs rounded-full cursor-pointer">Rekap Absensi</button>
                   </div>
                 </div>
               ))}
@@ -4756,32 +4805,32 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                 </div>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                <div className="flex gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
+                <nav className="organik-detail-tabs w-full lg:w-auto border-b border-slate-700 flex items-stretch gap-1 text-[11px] uppercase tracking-wider font-semibold" aria-label="Navigasi biro">
                   {/* Sembunyikan tab Anggota & Form khusus untuk Kadep */}
                   {!selectedFormBiro.biroName.startsWith('Kepala ') && (
                     <>
                       <button onClick={() => setFormPageMode('members')}
-                        className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'members' ? 'bg-blue-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
+                        className={`min-h-11 px-3.5 border-b-2 transition cursor-pointer ${formPageMode === 'members' ? 'border-amber-400 text-amber-300 bg-amber-400/5' : 'border-transparent text-slate-500 hover:text-white hover:border-slate-500'}`}>
                         Anggota ({currentBiroMembers.length})
                       </button>
                       <button onClick={() => setFormPageMode('form')}
-                        className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'form' ? 'bg-emerald-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
+                        className={`min-h-11 px-3.5 border-b-2 transition cursor-pointer ${formPageMode === 'form' ? 'border-emerald-400 text-emerald-300 bg-emerald-400/5' : 'border-transparent text-slate-500 hover:text-white hover:border-slate-500'}`}>
                         Form
                       </button>
                     </>
                   )}
                   <button onClick={() => setFormPageMode('absensi')}
-                    className={`px-3 py-1 rounded transition cursor-pointer ${formPageMode === 'absensi' ? 'bg-purple-600 text-white font-semibold' : 'text-slate-400 hover:text-white'}`}>
+                    className={`min-h-11 px-3.5 border-b-2 transition cursor-pointer ${formPageMode === 'absensi' ? 'border-amber-400 text-amber-300 bg-amber-400/5' : 'border-transparent text-slate-500 hover:text-white hover:border-slate-500'}`}>
                     Rekap Absensi
                   </button>
-                </div>
+                </nav>
               </div>
             </div>
 
             {formPageMode === 'members' && (
               <div className="space-y-2.5">
                 {currentBiroMembers.length > 0 ? currentBiroMembers.map((person) => {
-                  const personTasks = allOrganicTasksList.filter(t => cleanText(t.pic) === cleanText(person.nama) || sameNameFuzzy(t.pic, person.nama));
+                  const personTasks = currentActiveBiroTasks.filter(t => cleanText(t.pic) === cleanText(person.nama));
                   const isExpanded = !!expandedCards[person.nama];
                   return (
                     <div key={`${person.nama}-${person.nip}`} className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
@@ -4820,314 +4869,112 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                               </div>
                             );
                           })()}
-                          {personTasks.length > 0 ? (() => {
-                            const drawingTasks = personTasks.filter(t => (t.type || 'Drawing').trim().toLowerCase() === 'drawing');
-                            const nonDrawingTasks = personTasks.filter(t => (t.type || 'Drawing').trim().toLowerCase() !== 'drawing');
-                            const hasHeldDrawing = drawingTasks.some(t => t.isExcluded);
-                            return (
-                              <div className="space-y-4">
-                                {drawingTasks.length > 0 && (
-                                  <div className="overflow-x-auto">
-                                    <table className="w-full text-left text-xs">
-                                      <thead><tr className="text-slate-400 border-b border-slate-800">
-                                        <th className="py-2 px-2.5 w-8">#</th>
-                                        <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
-                                        <th className="py-2 px-2.5">Type</th>
-                                        <th className="py-2 px-2.5">Proyek</th>
-                                        <th className="py-2 px-2.5">Deskripsi</th>
-                                        <th className="py-2 px-2.5 text-center font-mono">Rev</th>
-                                        <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Start</th>
-                                        <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
-                                        <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
-                                        <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
-                                        <th className="py-2 px-2.5 font-mono text-cyan-300">Release</th>
-                                        {hasHeldDrawing && <th className="py-2 px-2.5 font-mono text-purple-400">Score</th>}
-                                        <th className="py-2 px-2.5 text-center w-20">Aksi</th>
-                                      </tr></thead>
-                                      <tbody className="divide-y divide-slate-800 text-slate-300">
-                                        {drawingTasks.map((task, tIdx) => {
-                                          const jcKey = cleanText(task.kodeJc || '');
-                                          const calculatedRealHours = getRealHoursForTask(task.pic, task.kodeJc);
-                                          const rawJo = task.jo ? String(task.jo).replace(/^#+/, '').trim() : '';
-                                          const displayPlanJo = (rawJo && rawJo !== '-')
-                                            ? rawJo
-                                            : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-');
-                                          return (
-                                            <tr key={task.id} className={`hover:bg-slate-900/40 ${task.isExcluded ? 'opacity-60 bg-rose-950/10' : ''}`}>
-                                              <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
-                                              <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
-                                              <td className="py-2 px-2.5">
-                                                <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
-                                                  {task.type || 'Drawing'}
-                                                </span>
-                                              </td>
-                                              <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
-                                              <td className="py-2 px-2.5 text-slate-200">
-                                                <div className={task.isExcluded ? 'text-slate-300' : ''}>{task.taskName}</div>
-                                                {task.isExcluded && (
-                                                  <div className="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
-                                                    <span className="font-bold">HOLD</span>
-                                                    {typeof task.holdScore === 'number' && !isNaN(task.holdScore) && (
-                                                      <span className="font-mono font-bold text-amber-300">· Score: {Math.round(task.holdScore * 10) / 10}%</span>
-                                                    )}
-                                                    {task.excludeComment && <span>· {task.excludeComment}</span>}
-                                                  </div>
-                                                )}
-                                              </td>
-                                              <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
-                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate || (jcKey && hourPlannerMap[jcKey]?.start))}</td>
-                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
-                                              <td className="py-2 px-2.5 font-mono text-violet-300">{displayPlanJo}</td>
-                                              <td className="py-2 px-2.5 font-mono font-bold">
-                                                {calculatedRealHours !== undefined ? (
-                                                  <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100}</span>
-                                                ) : task.kodeJc ? <span className="text-slate-500 font-normal">0</span> : <span className="text-slate-600 font-normal">-</span>}
-                                              </td>
-                                              <td className="py-2 px-2.5 font-mono text-[11px]">
-                                                <div className="flex items-center gap-1.5 group">
-                                                  <span className="text-cyan-300 font-semibold">{formatDisplayDate(task.release)}</span>
-                                                  <button onClick={(e) => { e.stopPropagation(); handleSyncReleaseFromDrive(task); }}
-                                                    className="p-0.5 rounded text-slate-400 hover:text-amber-400 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100" title="Tarik Otomatis dari Link Google Drive">
-                                                    <Sparkles className="w-3 h-3" />
-                                                  </button>
-                                                </div>
-                                              </td>
-                                              {hasHeldDrawing && (
-                                                <td className="py-2 px-2.5 font-mono text-[11px]">
-                                                  {task.isExcluded && typeof task.holdScore === 'number' && !isNaN(task.holdScore) ? (
-                                                    <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                                      {Math.round(task.holdScore * 10) / 10}%
-                                                    </span>
-                                                  ) : (
-                                                    <span className="text-slate-600">-</span>
-                                                  )}
-                                                </td>
-                                              )}
-                                              <td className="py-2 px-2.5 text-center">
-                                                <div className="flex items-center justify-center gap-1.5">
-                                                  <button
-                                                    onClick={(e) => { e.stopPropagation(); handleToggleExcludeClick(task); }}
-                                                    className={`p-1.5 rounded border transition cursor-pointer ${
-                                                      task.isExcluded
-                                                        ? 'bg-rose-500/20 border-rose-500/50 hover:bg-rose-500/30'
-                                                        : 'bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30'
-                                                    }`}
-                                                    title={
-                                                      task.isExcluded
-                                                        ? `HOLD${typeof task.holdScore === 'number' ? ` (Score: ${Math.round(task.holdScore * 10) / 10}%)` : ''}${task.excludeComment ? ` · ${task.excludeComment}` : ''} — Klik untuk lepas Hold`
-                                                        : 'Aktif (Klik untuk Hold & isi nilai Score)'
-                                                    }
-                                                  >
-                                                    <span className={`block w-2.5 h-2.5 rounded-full ${task.isExcluded ? 'bg-rose-500' : 'bg-amber-400'}`} />
-                                                  </button>
-                                                  <button
-                                                    onClick={(e) => { e.stopPropagation(); handleOpenEdit(task); }}
-                                                    className="p-1 rounded bg-slate-800 hover:bg-blue-500/20 text-slate-400 hover:text-blue-400 transition cursor-pointer"
-                                                    title="Edit Tugas"
-                                                  >
-                                                    <Pencil className="w-3.5 h-3.5" />
-                                                  </button>
-                                                  <button
-                                                    onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
-                                                    className="p-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer"
-                                                    title="Hapus Tugas"
-                                                  >
-                                                    <Trash2 className="w-3.5 h-3.5" />
-                                                  </button>
-                                                </div>
-                                              </td>
-                                            </tr>
-                                          );
-                                        })}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                )}
-
-                                {nonDrawingTasks.length > 0 && (
-                                  <div className={`overflow-x-auto ${drawingTasks.length > 0 ? 'pt-3 border-t border-slate-800' : ''}`}>
-                                    <table className="w-full text-left text-xs">
-                                      <thead><tr className="text-slate-400 border-b border-slate-800">
-                                        <th className="py-2 px-2.5 w-8">#</th>
-                                        <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
-                                        <th className="py-2 px-2.5">Type</th>
-                                        <th className="py-2 px-2.5">Proyek</th>
-                                        <th className="py-2 px-2.5">Deskripsi</th>
-                                        <th className="py-2 px-2.5 text-center font-mono">Rev</th>
-                                        <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Start</th>
-                                        <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
-                                        <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
-                                        <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
-                                        <th className="py-2 px-2.5 font-mono text-teal-400">Release Finish</th>
-                                        <th className="py-2 px-2.5 font-mono text-purple-400">Score</th>
-                                        <th className="py-2 px-2.5 text-center w-20">Aksi</th>
-                                      </tr></thead>
-                                      <tbody className="divide-y divide-slate-800 text-slate-300">
-                                        {nonDrawingTasks.map((task, tIdx) => {
-                                          const jcKey = cleanText(task.kodeJc || '');
-                                          const effectiveStart = task.startDate || (jcKey && hourPlannerMap[jcKey]?.start) || '';
-                                          const realJoFromFinish = calculateRealJoFromReleaseFinish(effectiveStart, task.releaseFinish || '');
-                                          const calculatedRealHours = realJoFromFinish !== null
-                                            ? realJoFromFinish
-                                            : getRealHoursForTask(task.pic, task.kodeJc);
-                                          const rawJo = task.jo ? String(task.jo).replace(/^#+/, '').trim() : '';
-                                          const displayPlanJo = (rawJo && rawJo !== '-')
-                                            ? rawJo
-                                            : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-');
-                                          return (
-                                            <tr key={task.id} className={`hover:bg-slate-900/40 ${task.isExcluded ? 'opacity-60 bg-rose-950/10' : ''}`}>
-                                              <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
-                                              <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
-                                              <td className="py-2 px-2.5">
-                                                <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                                                  task.type === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
-                                                  task.type === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
-                                                  task.type === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                                                  'bg-slate-800 text-slate-300 border-slate-700'
-                                                }`}>
-                                                  {task.type}
-                                                </span>
-                                              </td>
-                                              <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
-                                              <td className="py-2 px-2.5 text-slate-200">
-                                                <div className={task.isExcluded ? 'text-slate-300' : ''}>{task.taskName}</div>
-                                                {task.isExcluded && (
-                                                  <div className="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
-                                                    <span className="font-bold">HOLD</span>
-                                                    {typeof task.holdScore === 'number' && !isNaN(task.holdScore) && (
-                                                      <span className="font-mono font-bold text-amber-300">· Score: {Math.round(task.holdScore * 10) / 10}%</span>
-                                                    )}
-                                                    {task.excludeComment && <span>· {task.excludeComment}</span>}
-                                                  </div>
-                                                )}
-                                              </td>
-                                              <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
-                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(effectiveStart)}</td>
-                                              <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
-                                              <td className="py-2 px-2.5 font-mono text-violet-300">{displayPlanJo}</td>
-                                              <td className="py-2 px-2.5 font-mono font-bold">
-                                                {calculatedRealHours !== undefined ? (
-                                                  <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100}</span>
-                                                ) : task.kodeJc ? <span className="text-slate-500 font-normal">0</span> : <span className="text-slate-600 font-normal">-</span>}
-                                              </td>
-                                              <td className="py-2 px-2.5 font-mono text-[11px]">
-                                                {editingReleaseFinishId === task.id ? (
-                                                  <div className="flex items-center gap-1">
-                                                    <input type="date" value={editingReleaseFinishVal} onChange={(e) => setEditingReleaseFinishVal(e.target.value)}
-                                                      style={{ colorScheme: 'dark' }} className="px-1.5 py-0.5 bg-slate-900 border border-teal-500 rounded text-xs text-white" autoFocus />
-                                                    <button onClick={() => handleQuickSaveReleaseFinish(task.id, editingReleaseFinishVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Release Finish">
-                                                      <Check className="w-3 h-3" />
-                                                    </button>
-                                                    <button onClick={() => setEditingReleaseFinishId(null)} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
-                                                      <X className="w-3 h-3" />
-                                                    </button>
-                                                  </div>
-                                                ) : (
-                                                  <div className="flex items-center gap-1.5 group">
-                                                    <span className="text-teal-300 font-semibold">{formatDisplayDate(task.releaseFinish)}</span>
-                                                    <button onClick={(e) => { e.stopPropagation(); setEditingReleaseFinishId(task.id); setEditingReleaseFinishVal(parseToStandardDate(task.releaseFinish) || ''); }}
-                                                      className="p-0.5 rounded text-slate-400 hover:text-teal-300 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100" title="Edit Tanggal Release Finish (1 hari = 8 jam Real JO)">
-                                                      <Pencil className="w-3 h-3" />
-                                                    </button>
-                                                  </div>
-                                                )}
-                                              </td>
-                                              <td className="py-2 px-2.5 font-mono text-[11px]">
-                                                {editingScoreId === task.id ? (
-                                                  <div className="flex items-center gap-1">
-                                                    <input
-                                                      type="number"
-                                                      min={100}
-                                                      max={100}
-                                                      step="1"
-                                                      value={editingScoreVal}
-                                                      onChange={(e) => setEditingScoreVal(e.target.value)}
-                                                      onKeyDown={(e) => {
-                                                        if (e.key === 'Enter') handleQuickSaveScore(task.id, editingScoreVal);
-                                                        if (e.key === 'Escape') { setEditingScoreId(null); setEditingScoreVal(''); }
-                                                      }}
-                                                      placeholder="100"
-                                                      className="w-16 px-1.5 py-0.5 bg-slate-900 border border-purple-500 rounded text-xs text-white font-mono"
-                                                      autoFocus
-                                                    />
-                                                    <button onClick={() => handleQuickSaveScore(task.id, editingScoreVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Score">
-                                                      <Check className="w-3 h-3" />
-                                                    </button>
-                                                    <button onClick={() => { setEditingScoreId(null); setEditingScoreVal(''); }} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
-                                                      <X className="w-3 h-3" />
-                                                    </button>
-                                                  </div>
-                                                ) : (
-                                                  <div className="flex items-center gap-1.5 group">
-                                                    {(() => {
-                                                      const dispScore = task.isExcluded && typeof task.holdScore === 'number' && !isNaN(task.holdScore)
-                                                        ? task.holdScore
-                                                        : task.score;
-                                                      return typeof dispScore === 'number' && !isNaN(dispScore) ? (
-                                                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                                          {Math.round(dispScore * 10) / 10}%
-                                                        </span>
-                                                      ) : (
-                                                        <span className="text-slate-500 italic text-[11px]">Belum dinilai</span>
-                                                      );
-                                                    })()}
-                                                    <button
-                                                      onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        setEditingScoreId(task.id);
-                                                        setEditingScoreVal(typeof task.score === 'number' && !isNaN(task.score) ? String(task.score) : '');
-                                                      }}
-                                                      className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
-                                                      title="Isi Score 100 (Wajib isi Release Finish dulu; nilai 1–99 via tombol Hold)"
-                                                    >
-                                                      <Pencil className="w-3 h-3" />
-                                                    </button>
-                                                  </div>
-                                                )}
-                                              </td>
-                                              <td className="py-2 px-2.5 text-center">
-                                                <div className="flex items-center justify-center gap-1.5">
-                                                  <button
-                                                    onClick={(e) => { e.stopPropagation(); handleToggleExcludeClick(task); }}
-                                                    className={`p-1.5 rounded border transition cursor-pointer ${
-                                                      task.isExcluded
-                                                        ? 'bg-rose-500/20 border-rose-500/50 hover:bg-rose-500/30'
-                                                        : 'bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30'
-                                                    }`}
-                                                    title={
-                                                      task.isExcluded
-                                                        ? `HOLD${typeof task.holdScore === 'number' ? ` (Score: ${Math.round(task.holdScore * 10) / 10}%)` : ''}${task.excludeComment ? ` · ${task.excludeComment}` : ''} — Klik untuk lepas Hold`
-                                                        : 'Aktif (Klik untuk Hold & isi nilai Score)'
-                                                    }
-                                                  >
-                                                    <span className={`block w-2.5 h-2.5 rounded-full ${task.isExcluded ? 'bg-rose-500' : 'bg-amber-400'}`} />
-                                                  </button>
-                                                  <button
-                                                    onClick={(e) => { e.stopPropagation(); handleOpenEdit(task); }}
-                                                    className="p-1 rounded bg-slate-800 hover:bg-blue-500/20 text-slate-400 hover:text-blue-400 transition cursor-pointer"
-                                                    title="Edit Tugas"
-                                                  >
-                                                    <Pencil className="w-3.5 h-3.5" />
-                                                  </button>
-                                                  <button
-                                                    onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
-                                                    className="p-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer"
-                                                    title="Hapus Tugas"
-                                                  >
-                                                    <Trash2 className="w-3.5 h-3.5" />
-                                                  </button>
-                                                </div>
-                                              </td>
-                                            </tr>
-                                          );
-                                        })}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })() : <div className="text-xs text-slate-500 py-3 text-center italic">Belum ada tugas. Buka tab <b>Form</b> di atas untuk menambahkan penugasan.</div>}
+                          {personTasks.length > 0 ? (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left text-xs">
+                                <thead><tr className="text-slate-400 border-b border-slate-800">
+                                  <th className="py-2 px-2.5 w-8">#</th>
+                                  <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
+                                  <th className="py-2 px-2.5">Type</th>
+                                  <th className="py-2 px-2.5">Proyek</th>
+                                  <th className="py-2 px-2.5">Deskripsi</th>
+                                  <th className="py-2 px-2.5 text-center font-mono">Rev</th>
+                                  <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Start</th>
+                                  <th className="py-2 px-2.5 font-mono text-cyan-400">Plan Finish</th>
+                                  <th className="py-2 px-2.5 font-mono text-violet-300">Plan JO</th>
+                                  <th className="py-2 px-2.5 font-mono text-emerald-400">Real JO</th>
+                                  <th className="py-2 px-2.5 font-mono text-cyan-300">Release</th>
+                                  <th className="py-2 px-2.5 text-center w-20">Aksi</th>
+                                </tr></thead>
+                                <tbody className="divide-y divide-slate-800 text-slate-300">
+                                  {personTasks.map((task, tIdx) => {
+                                    const jcKey = cleanText(task.kodeJc || '');
+                                    const calculatedRealHours = getRealHoursForTask(task.pic, task.kodeJc);
+                                    const rawJo = task.jo ? String(task.jo).replace(/^#+/, '').trim() : '';
+                                    const drivePlan = getDrivePlanForTask(task);
+                                    const displayPlanJo = (rawJo && rawJo !== '-')
+                                      ? rawJo
+                                      : (drivePlan.jo
+                                        ? drivePlan.jo
+                                        : (jcKey && hourPlannerMap[jcKey] ? String(hourPlannerMap[jcKey].hour) : '-'));
+                                    return (
+                                      <tr key={task.id} className="hover:bg-slate-900/40">
+                                        <td className="py-2 px-2.5 text-slate-500 font-mono">{tIdx + 1}</td>
+                                        <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{task.kodeJc || <span className="text-rose-400 font-normal">Menunggu Planner</span>}</td>
+                                        <td className="py-2 px-2.5">
+                                          <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                            task.type === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                            task.type === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                            task.type === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                            'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                          }`}>
+                                            {task.type || 'Drawing'}
+                                          </span>
+                                        </td>
+                                        <td className="py-2 px-2.5 text-emerald-400">{task.project}</td>
+                                        <td className="py-2 px-2.5 text-slate-200">{task.taskName}</td>
+                                        <td className="py-2 px-2.5 text-center font-mono text-slate-300">{task.rev || '0'}</td>
+                                        <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.startDate || drivePlan.planStart || (jcKey && hourPlannerMap[jcKey]?.start))}</td>
+                                        <td className="py-2 px-2.5 font-mono text-[11px] text-slate-300">{formatDisplayDate(task.endDate || drivePlan.planFinish || (jcKey && hourPlannerMap[jcKey]?.end))}</td>
+                                        <td className="py-2 px-2.5 font-mono text-violet-300">{displayPlanJo}</td>
+                                        <td className="py-2 px-2.5 font-mono font-bold">
+                                          {calculatedRealHours !== undefined ? (
+                                            <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">{Math.round(calculatedRealHours * 100) / 100} Jam</span>
+                                          ) : task.kodeJc ? <span className="text-slate-500 font-normal">0 Jam</span> : <span className="text-slate-600 font-normal">-</span>}
+                                        </td>
+                                        <td className="py-2 px-2.5 font-mono text-[11px]">
+                                          {editingReleaseId === task.id ? (
+                                            <div className="flex items-center gap-1">
+                                              <input type="date" value={editingReleaseVal} onChange={(e) => setEditingReleaseVal(e.target.value)}
+                                                style={{ colorScheme: 'dark' }} className="px-1.5 py-0.5 bg-slate-900 border border-blue-500 rounded text-xs text-white" autoFocus />
+                                              <button onClick={() => handleQuickSaveRelease(task.id, editingReleaseVal)} className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan">
+                                                <Check className="w-3 h-3" />
+                                              </button>
+                                              <button onClick={() => setEditingReleaseId(null)} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
+                                                <X className="w-3 h-3" />
+                                              </button>
+                                            </div>
+                                          ) : (
+                                            <div className="flex items-center gap-1.5 group">
+                                              <span className="text-cyan-300 font-semibold">{formatDisplayDate(task.release)}</span>
+                                              <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition">
+                                                <button onClick={(e) => { e.stopPropagation(); setEditingReleaseId(task.id); setEditingReleaseVal(parseToStandardDate(task.release) || ''); }}
+                                                  className="p-0.5 rounded text-slate-400 hover:text-cyan-300 hover:bg-slate-800 transition cursor-pointer" title="Edit Langsung Tanggal Release">
+                                                  <Pencil className="w-3 h-3" />
+                                                </button>
+                                                <button onClick={(e) => { e.stopPropagation(); handleSyncReleaseFromDrive(task); }}
+                                                  className="p-0.5 rounded text-slate-400 hover:text-amber-400 hover:bg-slate-800 transition cursor-pointer" title="Tarik Otomatis dari Link Google Drive">
+                                                  <Sparkles className="w-3 h-3" />
+                                                </button>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td className="py-2 px-2.5 text-center">
+                                          <div className="flex items-center justify-center gap-1.5">
+                                            <button
+                                              onClick={(e) => { e.stopPropagation(); handleOpenEdit(task); }}
+                                              className="p-1 rounded bg-slate-800 hover:bg-blue-500/20 text-slate-400 hover:text-blue-400 transition cursor-pointer"
+                                              title="Edit Tugas"
+                                            >
+                                              <Pencil className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
+                                              className="p-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer"
+                                              title="Hapus Tugas"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : <div className="text-xs text-slate-500 py-3 text-center italic">Belum ada tugas. Buka tab <b>Form</b> di atas untuk menambahkan penugasan.</div>}
                         </div>
                       )}
                     </div>
@@ -5139,74 +4986,78 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             {formPageMode === 'form' && (
               <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
                 <form onSubmit={handleSubmitForm} className="space-y-4 text-xs">
-                  {/* 1. Informasi Personel & Proyek */}
-                  <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
-                    <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
-                      <Users className="w-3.5 h-3.5 text-blue-400" />
-                      <span>1. Informasi Personel &amp; Proyek</span>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="md:col-span-2">
+                      <label className="block text-slate-400 mb-1">Nama Personel (Organik)</label>
+                      <SearchableSelect options={currentBiroMembers.map(p => ({ value: p.nama, label: `${p.nama} (${p.status})` }))}
+                        value={formData.nama} onChange={(val) => setFormData(prev => ({ ...prev, nama: val }))}
+                        placeholder="Ketik nama personel organik..." required />
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div className="md:col-span-2">
-                        <label className="block text-slate-400 mb-1">Nama Personel (Organik) <span className="text-rose-400">*</span></label>
-                        <SearchableSelect
-                          options={currentBiroMembers.map(p => ({ value: p.nama, label: `${p.nama} (${p.status})` }))}
-                          value={formData.nama}
-                          onChange={(val) => setFormData(prev => ({ ...prev, nama: val }))}
-                          allowCustom
-                          customAddLabel="+ Tambah Personel Organik"
-                          onAddCustom={(val) => {
-                            const trimmed = val.trim();
-                            if (trimmed) setFormData(prev => ({ ...prev, nama: trimmed }));
-                          }}
-                          placeholder="Ketik atau pilih nama personel organik..."
-                          required
+                    <div>
+                      <label className="block text-slate-400 mb-1">Type</label>
+                      <select
+                        value={formData.type || 'Drawing'}
+                        onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                      >
+                        {TASK_TYPE_OPTIONS.map(opt => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">Kode Proyek</label>
+                      <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
+                        placeholder="Ketik kode proyek (contoh: M000313)..." required />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Plan JO</label>
+                        {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                      </div>
+                      <input type="text" inputMode="decimal" value={formData.jo}
+                        onChange={(e) => {
+                          const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                          const calcFinish = calculatePlanFinish(formData.startDate, newJo);
+                          setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                        }}
+                        placeholder="Contoh: 300426" required
+                        readOnly={isDrawingNumberExisting}
+                        className={`w-full px-3 py-2 rounded-lg font-mono ${
+                          isDrawingNumberExisting
+                            ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                            : 'bg-slate-950 border border-slate-700 text-white'
+                        }`} />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Drawing Number</label>
+                        {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
+                      </div>
+                      <SearchableSelect
+                        options={formDrawingOpts.numberOptions}
+                        value={formData.drawingNumber}
+                        onChange={handleDrawingNumberChange}
+                        allowCustom
+                        customAddLabel="+ Tambah Drawing Number"
+                        onAddCustom={(val) => setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, val))}
+                        placeholder="Ketik / pilih no dwg (misal: E25291.01100)..."
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Drawing Name</label>
+                        {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                      </div>
+                      {isDrawingNumberExisting ? (
+                        <input
+                          type="text"
+                          readOnly
+                          value={formData.drawingName}
+                          title="Otomatis terkunci dari data Drawing Control"
+                          className="w-full px-3 py-2 bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 cursor-not-allowed font-medium"
                         />
-                      </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">Kode Proyek <span className="text-rose-400">*</span></label>
-                        <SearchableSelect options={projectOptions} value={formData.kodeProyek} onChange={(val) => handleProjectChange(val)}
-                          placeholder="Pilih atau ketik nama proyek..." required />
-                      </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">Type Pekerjaan <span className="text-rose-400">*</span></label>
-                        <select
-                          value={formData.type || 'Drawing'}
-                          onChange={(e) => setFormData(prev => ({ ...prev, type: e.target.value }))}
-                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
-                        >
-                          {TASK_TYPE_OPTIONS.map(opt => (
-                            <option key={opt} value={opt}>{opt}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 2. Detail Gambar, Deskripsi & Plan JO (Berurutan) */}
-                  <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
-                    <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
-                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>2. Detail Gambar, Deskripsi &amp; Plan JO</span>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div className="md:col-span-2">
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400">Drawing Number</label>
-                          {isFetchingDrawing && <span className="text-[10px] text-amber-400 animate-pulse font-mono">Mengambil dari Drive...</span>}
-                        </div>
-                        <SearchableSelect
-                          options={formDrawingOpts.numberOptions}
-                          value={formData.drawingNumber}
-                          onChange={handleDrawingNumberChange}
-                          allowCustom
-                          customAddLabel="+ Tambah Drawing Number"
-                          onAddCustom={(val) => setCustomDrawingNumbers(addCustomListByKey(CUSTOM_DWG_NO_KEY, val))}
-                          placeholder="Ketik / pilih no dwg (misal: E25291.01100)..."
-                        />
-                      </div>
-
-                      <div className="md:col-span-2">
-                        <label className="block text-slate-400 mb-1">Drawing Name</label>
+                      ) : (
                         <SearchableSelect
                           options={formDrawingOpts.nameOptions}
                           value={formData.drawingName}
@@ -5217,105 +5068,76 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                           placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
                           required={!formData.drawingNumber}
                         />
-                      </div>
-
-                      <div className="md:col-span-2">
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
-                          <span className="text-[10px] text-cyan-400 font-mono">Bisa diedit</span>
-                        </div>
-                        <input
-                          type="text"
-                          value={formData.taskName}
-                          onChange={(e) => setFormData(prev => ({ ...prev, taskName: e.target.value }))}
-                          placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
-                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-slate-400 mb-1">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
-                        <input type="text" inputMode="decimal" value={formData.jo}
-                          onChange={(e) => {
-                            const newJo = e.target.value.replace(/[^0-9.]/g, '');
-                            const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                            setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
-                          }}
-                          placeholder="Contoh: 24" required
-                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
-                      </div>
-
-                      <div>
-                        <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
-                        <input type="text" value={formData.rev}
-                          onChange={(e) => {
-                            const newRev = e.target.value;
-                            const cleanProj = cleanText(formData.kodeProyek || '');
-                            const rows = drawingControlMap[cleanProj] || [];
-                            let autoRel = '';
-                            const exactMatch = rows.find(r => {
-                              const cFull = cleanText(r.fullDeskripsi); const cName = cleanText(r.drawingName);
-                              const isRevMatch = String(r.rev || '0').trim() === String(newRev).trim();
-                              const isNameMatch = cFull === cleanText(formData.taskName) || (cName && cleanText(formData.taskName).includes(cName));
-                              return isNameMatch && isRevMatch;
-                            });
-                            if (exactMatch && exactMatch.finishDate) autoRel = parseToStandardDate(exactMatch.finishDate);
-                            else autoRel = '';
-                            setFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
-                          }}
-                          placeholder="0" className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
-                      </div>
-
-                      <div className="hidden">
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400">Release (Tanggal-Bulan-Tahun)</label>
-                          <div className="flex items-center gap-1.5">
-                            {formData.release && <span className="text-[10px] text-cyan-300 font-mono font-semibold">{formatDisplayDate(formData.release)}</span>}
-                            <button type="button" onClick={() => handleDeskripsiChange(formData.taskName)}
-                              className="px-1.5 py-0.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded text-[10px] flex items-center gap-1 cursor-pointer" title="Tarik ulang dari Link Drive">
-                              <Sparkles className="w-2.5 h-2.5" /> Dari Drive
-                            </button>
-                          </div>
-                        </div>
-                        <input type="date" value={formData.release} onChange={(e) => setFormData(prev => ({ ...prev, release: e.target.value }))}
-                          style={{ colorScheme: 'dark' }} className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
-                      </div>
+                      )}
                     </div>
-                  </div>
-
-                  {/* 3. Jadwal Pelaksanaan */}
-                  <div className="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
-                    <div className="text-[11px] font-bold text-white flex items-center gap-1.5 border-b border-slate-800/80 pb-2">
-                      <Clock className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>3. Jadwal Pelaksanaan</span>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Rev (Revisi)</label>
+                        {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari kolom rev</span>}
+                      </div>
+                      <input type="text" value={formData.rev}
+                        onChange={(e) => {
+                          const newRev = e.target.value;
+                          const cleanProj = cleanText(formData.kodeProyek || '');
+                          const rows = drawingControlMap[cleanProj] || [];
+                          let autoRel = '';
+                          const exactMatch = rows.find(r => {
+                            const cFull = cleanText(r.fullDeskripsi); const cName = cleanText(r.drawingName);
+                            const isRevMatch = String(r.rev || '0').trim() === String(newRev).trim();
+                            const isNameMatch = cFull === cleanText(formData.taskName) || (cName && cleanText(formData.taskName).includes(cName));
+                            return isNameMatch && isRevMatch;
+                          });
+                          if (exactMatch && exactMatch.finishDate) autoRel = parseToStandardDate(exactMatch.finishDate);
+                          else autoRel = '';
+                          setFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
+                        }}
+                        readOnly={isDrawingNumberExisting}
+                        placeholder="0"
+                        className={`w-full px-3 py-2 rounded-lg font-mono ${
+                          isDrawingNumberExisting
+                            ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                            : 'bg-slate-950 border border-slate-700 text-white'
+                        }`} />
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-slate-400 mb-1">Plan Start <span className="text-rose-400">*</span></label>
-                        <input type="date" value={formData.startDate} onChange={(e) => {
+                    <div className="hidden">
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Release (Tanggal-Bulan-Tahun)</label>
+                        <div className="flex items-center gap-1.5">
+                          {formData.release && <span className="text-[10px] text-cyan-300 font-mono font-semibold">{formatDisplayDate(formData.release)}</span>}
+                          <button type="button" onClick={() => handleDeskripsiChange(formData.taskName)}
+                            className="px-1.5 py-0.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded text-[10px] flex items-center gap-1 cursor-pointer" title="Tarik ulang dari Link Drive">
+                            <Sparkles className="w-2.5 h-2.5" /> Dari Drive
+                          </button>
+                        </div>
+                      </div>
+                      <input type="date" value={formData.release} onChange={(e) => setFormData(prev => ({ ...prev, release: e.target.value }))}
+                        style={{ colorScheme: 'dark' }} className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">Plan Start</label>
+                      <input type="date" value={formData.startDate}
+                        onChange={(e) => {
                           const newStart = e.target.value;
                           const calcFinish = calculatePlanFinish(newStart, formData.jo);
                           setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
                         }}
-                          required style={{ colorScheme: 'dark' }}
-                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                        required style={{ colorScheme: 'dark' }}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Plan Finish</label>
+                        {formData.jo && formData.startDate && (
+                          <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
+                        )}
                       </div>
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
-                          {formData.jo && formData.startDate && (
-                            <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
-                          )}
-                        </div>
-                        <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
-                          required style={{ colorScheme: 'dark' }}
-                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
-                      </div>
+                      <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
+                        required style={{ colorScheme: 'dark' }}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
                     </div>
                   </div>
-
                   <div className="flex justify-end pt-2">
-                    <button type="submit" className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg cursor-pointer transition shadow-md">
+                    <button type="submit" className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg cursor-pointer">
                       Simpan Tugas
                     </button>
                   </div>
@@ -5349,7 +5171,19 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
               </button>
             </div>
             <form onSubmit={handleSaveEdit} className="p-4 space-y-3.5 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Type</label>
+                  <select
+                    value={editFormData.type || 'Drawing'}
+                    onChange={(e) => setEditFormData(prev => ({ ...prev, type: e.target.value }))}
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
+                  >
+                    {TASK_TYPE_OPTIONS.map(opt => (
+                      <option key={opt} value={opt}>{opt}</option>
+                    ))}
+                  </select>
+                </div>
                 <div>
                   <label className="block text-slate-400 mb-1">Kode Proyek</label>
                   <SearchableSelect
@@ -5363,24 +5197,15 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                     required
                   />
                 </div>
-                <div>
-                  <label className="block text-slate-400 mb-1">Type Drawing</label>
-                  <select
-                    value={editFormData.type || 'Drawing'}
-                    onChange={(e) => setEditFormData(prev => ({ ...prev, type: e.target.value }))}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer"
-                  >
-                    {TASK_TYPE_OPTIONS.map(opt => (
-                      <option key={opt} value={opt}>{opt}</option>
-                    ))}
-                  </select>
-                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">
-                    {accessMode === 'organik' ? 'Plan JO' : 'Nomor JO'}
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-400">
+                      {accessMode === 'organik' ? 'Plan JO' : 'Nomor JO'}
+                    </label>
+                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                  </div>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -5390,9 +5215,14 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       const calcFinish = calculatePlanFinish(editFormData.startDate, newJo);
                       setEditFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
                     }}
+                    readOnly={isEditDrawingNumberExisting}
                     required={accessMode !== 'organik'}
                     placeholder={accessMode === 'organik' ? 'Otomatis dari Hour Planner / ketik manual' : ''}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
+                    className={`w-full px-3 py-2 rounded-lg font-mono ${
+                      isEditDrawingNumberExisting
+                        ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                        : 'bg-slate-950 border border-slate-700 text-white'
+                    }`}
                   />
                 </div>
                 <div>
@@ -5430,27 +5260,37 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       let newRev = editFormData.rev;
                       const cNo = cleanText(val);
                       if (cNo && rows.length > 0) {
-                        const currentEditRev = String(editFormData.rev || '0').trim();
-                        const matchRev = rows.find(r => cleanText(r.noDwg) === cNo && String(r.rev || '0').trim() === currentEditRev);
-                        const matchAny = matchRev || rows.find(r => cleanText(r.noDwg) === cNo);
-                        if (matchAny) {
-                          if (matchAny.drawingName) nextName = matchAny.drawingName;
-                          if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
-                          if (matchAny.rev) newRev = matchAny.rev;
+                        const matchingRows = rows.filter(r => cleanText(r.noDwg) === cNo);
+                        if (matchingRows.length > 0) {
+                          const currentEditRev = String(editFormData.rev || '0').trim();
+                          const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
+                          const matchAny = matchRev || matchingRows[matchingRows.length - 1];
+                          if (matchAny) {
+                            if (matchAny.drawingName) nextName = matchAny.drawingName;
+                            if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
+                            if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
+                          }
                         }
                       }
                       const combined = combineDrawingParts(val, nextName);
-                      const matchedRow = rows.find(r => cleanText(r.noDwg) === cNo);
+                      const plan = findDrawingPlanInfo(rows, val, nextName, newRev);
+                      const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
+                      const effectiveStart = plan.planStart || editFormData.startDate;
+                      let autoEnd = plan.planFinish || editFormData.endDate;
+                      if (effectiveStart && resolvedJo) {
+                        const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
+                        if (calcFinish) autoEnd = calcFinish;
+                      }
                       setEditFormData(prev => ({
                         ...prev,
                         drawingNumber: val,
                         drawingName: nextName,
                         taskName: combined,
                         release: newRelease,
-                        rev: newRev,
-                        startDate: matchedRow?.planStart || prev.startDate,
-                        endDate: matchedRow?.planFinish || prev.endDate,
-                        jo: (accessMode === 'organik' && matchedRow?.jo) ? matchedRow.jo : prev.jo,
+                        rev: plan.rev || newRev,
+                        startDate: effectiveStart,
+                        endDate: autoEnd,
+                        jo: resolvedJo,
                       }));
                     }}
                     allowCustom
@@ -5460,66 +5300,79 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Drawing Name</label>
-                  <SearchableSelect
-                    options={editDrawingOpts.nameOptions}
-                    value={editFormData.drawingName}
-                    onChange={(val) => {
-                      const cleanProj = cleanText(editFormData.project || '');
-                      const rows = drawingControlMap[cleanProj] || [];
-                      let nextNo = editFormData.drawingNumber;
-                      let newRelease = editFormData.release;
-                      let newRev = editFormData.rev;
-                      const cName = cleanText(val);
-                      if (cName && rows.length > 0) {
-                        const currentEditRev = String(editFormData.rev || '0').trim();
-                        const matchRev = rows.find(r => cleanText(r.drawingName) === cName && String(r.rev || '0').trim() === currentEditRev);
-                        const matchAny = matchRev || rows.find(r => cleanText(r.drawingName) === cName);
-                        if (matchAny) {
-                          if (matchAny.noDwg) nextNo = matchAny.noDwg;
-                          if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
-                          if (matchAny.rev) newRev = matchAny.rev;
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-400">Drawing Name</label>
+                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                  </div>
+                  {isEditDrawingNumberExisting ? (
+                    <input
+                      type="text"
+                      readOnly
+                      value={editFormData.drawingName}
+                      title="Otomatis terkunci dari data Drawing Control"
+                      className="w-full px-3 py-2 bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 cursor-not-allowed font-medium"
+                    />
+                  ) : (
+                    <SearchableSelect
+                      options={editDrawingOpts.nameOptions}
+                      value={editFormData.drawingName}
+                      onChange={(val) => {
+                        const cleanProj = cleanText(editFormData.project || '');
+                        const rows = drawingControlMap[cleanProj] || [];
+                        let nextNo = editFormData.drawingNumber;
+                        let newRelease = editFormData.release;
+                        let newRev = editFormData.rev;
+                        const cName = cleanText(val);
+                        if (cName && rows.length > 0) {
+                          const matchingRows = rows.filter(r => cleanText(r.drawingName) === cName);
+                          if (matchingRows.length > 0) {
+                            const currentEditRev = String(editFormData.rev || '0').trim();
+                            const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
+                            const matchAny = matchRev || matchingRows[matchingRows.length - 1];
+                            if (matchAny) {
+                              if (matchAny.noDwg) nextNo = matchAny.noDwg;
+                              if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
+                              if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
+                            }
+                          }
                         }
-                      }
-                      const combined = combineDrawingParts(nextNo, val);
-                      const matchedRow = rows.find(r => cleanText(r.drawingName) === cName);
-                      setEditFormData(prev => ({
-                        ...prev,
-                        drawingNumber: nextNo,
-                        drawingName: val,
-                        taskName: combined,
-                        release: newRelease,
-                        rev: newRev,
-                        startDate: matchedRow?.planStart || prev.startDate,
-                        endDate: matchedRow?.planFinish || prev.endDate,
-                        jo: (accessMode === 'organik' && matchedRow?.jo) ? matchedRow.jo : prev.jo,
-                      }));
-                    }}
-                    allowCustom
-                    customAddLabel="+ Tambah Drawing Name"
-                    onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
-                    placeholder="Ketik nama gambar..."
-                    required={!editFormData.drawingNumber}
-                  />
+                        const combined = combineDrawingParts(nextNo, val);
+                        const plan = findDrawingPlanInfo(rows, nextNo, val, newRev);
+                        const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
+                        const effectiveStart = plan.planStart || editFormData.startDate;
+                        let autoEnd = plan.planFinish || editFormData.endDate;
+                        if (effectiveStart && resolvedJo) {
+                          const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
+                          if (calcFinish) autoEnd = calcFinish;
+                        }
+                        setEditFormData(prev => ({
+                          ...prev,
+                          drawingNumber: nextNo,
+                          drawingName: val,
+                          taskName: combined,
+                          release: newRelease,
+                          rev: plan.rev || newRev,
+                          startDate: effectiveStart,
+                          endDate: autoEnd,
+                          jo: resolvedJo,
+                        }));
+                      }}
+                      allowCustom
+                      customAddLabel="+ Tambah Drawing Name"
+                      onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
+                      placeholder="Ketik nama gambar..."
+                      required={!editFormData.drawingNumber}
+                    />
+                  )}
                 </div>
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-slate-400">Deskripsi Tugas <span className="text-[10px] text-slate-500 font-normal">(Opsional)</span></label>
-                  <span className="text-[10px] text-cyan-400 font-mono">Otomatis dari Drawing · Bisa diedit</span>
-                </div>
-                <input
-                  type="text"
-                  value={editFormData.taskName}
-                  onChange={(e) => setEditFormData(prev => ({ ...prev, taskName: e.target.value }))}
-                  placeholder="Ketik deskripsi tugas / pekerjaan (opsional)..."
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-medium text-xs focus:outline-none focus:border-blue-500"
-                />
               </div>
               {accessMode === 'organik' && (
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-400">Rev (Revisi)</label>
+                      {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                    </div>
                     <input
                       type="text"
                       value={editFormData.rev}
@@ -5544,8 +5397,13 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         }
                         setEditFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
                       }}
+                      readOnly={isEditDrawingNumberExisting}
                       placeholder="0"
-                      className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
+                      className={`w-full px-3 py-2 rounded-lg font-mono ${
+                        isEditDrawingNumberExisting
+                          ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                          : 'bg-slate-950 border border-slate-700 text-white'
+                      }`}
                     />
                   </div>
                   <div className="hidden">
@@ -5579,9 +5437,14 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">
-                    {accessMode === 'organik' ? 'Plan Finish' : 'Tanggal Selesai'}
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-400">
+                      {accessMode === 'organik' ? 'Plan Finish' : 'Tanggal Selesai'}
+                    </label>
+                    {editFormData.jo && editFormData.startDate && (
+                      <span className="text-[10px] text-cyan-400 font-mono">Otomatis · Bisa diedit</span>
+                    )}
+                  </div>
                   <input
                     type="date"
                     value={editFormData.endDate}
@@ -5592,25 +5455,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                   />
                 </div>
               </div>
-              {accessMode === 'organik' && (editFormData.type || 'Drawing').trim().toLowerCase() !== 'drawing' && (
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-400">Release Finish <span className="text-[10px] text-teal-400">(1 hari kerja = 8 jam Real JO)</span></label>
-                    {editFormData.startDate && editFormData.releaseFinish && (
-                      <span className="text-[10px] text-emerald-400 font-mono font-bold">
-                        Real JO: {calculateRealJoFromReleaseFinish(editFormData.startDate, editFormData.releaseFinish)}
-                      </span>
-                    )}
-                  </div>
-                  <input
-                    type="date"
-                    value={editFormData.releaseFinish}
-                    onChange={(e) => setEditFormData(prev => ({ ...prev, releaseFinish: e.target.value }))}
-                    style={{ colorScheme: 'dark' }}
-                    className="w-full px-3 py-2 bg-slate-950 border border-teal-700/60 rounded-lg text-white focus:outline-none cursor-pointer"
-                  />
-                </div>
-              )}
               <div className="pt-3 border-t border-slate-800 flex justify-end gap-2">
                 <button
                   type="button"
@@ -5631,303 +5475,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         </div>
       )}
 
-      {showRekapInputKabiro && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
-            {/* Modal Header */}
-            <div className="p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center">
-                  <FileSpreadsheet className="w-4 h-4 text-indigo-400" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-sm text-white flex items-center gap-2">
-                    Update Jobcard (Organik)
-                    <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-                      {filteredRekapTasks.length} Tugas
-                    </span>
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    {rekapTab === 'export'
-                      ? 'Daftar tugas yang belum memiliki Jobcard — Export ke Excel lalu isi kolom Jobcard'
-                      : 'Daftar tugas yang sudah terisi Jobcard — Import file Excel agar Jobcard terisi otomatis dan tetap tampil di sini'}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                {rekapTab === 'export' ? (
-                  <button
-                    type="button"
-                    onClick={() => handleExportFormExcel(rekapFilterBiro === 'all' ? null : rekapFilterBiro)}
-                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-sm cursor-pointer"
-                    title="Export data form yang belum ada Jobcard ke file Excel"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Export Excel Form</span>
-                  </button>
-                ) : (
-                  <label
-                    className={`px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-sm cursor-pointer ${isImportingJobcard ? 'opacity-60 pointer-events-none' : ''}`}
-                    title="Import file Excel yang sudah diisi kolom Jobcard agar terisi otomatis"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{isImportingJobcard ? 'Mengimpor...' : 'Import Excel Jobcard'}</span>
-                    <input
-                      type="file"
-                      accept=".xlsx, .xls"
-                      onChange={handleImportJobcardExcel}
-                      disabled={isImportingJobcard}
-                      className="hidden"
-                    />
-                  </label>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowRekapInputKabiro(false)}
-                  className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Sub-halaman Tab Export & Import (dalam 1 fitur Update Jobcard) */}
-            <div className="px-4 pt-2.5 bg-slate-950 border-b border-slate-800 flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => { setRekapTab('export'); setRekapFilterBiro('all'); }}
-                className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
-                  rekapTab === 'export'
-                    ? 'border-emerald-500 text-emerald-400 bg-slate-900'
-                    : 'border-transparent text-slate-400 hover:text-white'
-                }`}
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export (Belum Ada Jobcard)</span>
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-400">
-                  {pendingJobcardCount}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setRekapTab('import'); setRekapFilterBiro('all'); }}
-                className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition flex items-center gap-1.5 cursor-pointer ${
-                  rekapTab === 'import'
-                    ? 'border-blue-500 text-blue-400 bg-slate-900'
-                    : 'border-transparent text-slate-400 hover:text-white'
-                }`}
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Import (Jobcard Terisi)</span>
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400">
-                  {filledJobcardCount}
-                </span>
-              </button>
-            </div>
-
-            {/* Filter and Search Bar */}
-            <div className="p-3 bg-slate-950/60 border-b border-slate-800 flex items-center justify-between flex-wrap gap-2.5 shrink-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 text-xs text-slate-400">
-                  <span>Filter Biro:</span>
-                  <select
-                    value={rekapFilterBiro}
-                    onChange={(e) => setRekapFilterBiro(e.target.value)}
-                    className="px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-indigo-500 cursor-pointer max-w-[280px]"
-                  >
-                    <option value="all">Semua Biro Pengisi Form ({formBiroNames.length})</option>
-                    {formBiroNames.map(b => (
-                      <option key={b} value={b}>{b}</option>
-                    ))}
-                  </select>
-                </div>
-                {rekapFilterBiro !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setRekapFilterBiro('all')}
-                    className="text-[11px] text-indigo-400 hover:underline cursor-pointer"
-                  >
-                    Reset Filter
-                  </button>
-                )}
-              </div>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
-                <input
-                  type="text"
-                  placeholder="Cari personel, proyek, drawing..."
-                  value={rekapSearchText}
-                  onChange={(e) => setRekapSearchText(e.target.value)}
-                  className="pl-8 pr-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-indigo-500 w-64"
-                />
-              </div>
-            </div>
-
-            {/* Table Area */}
-            <div className="flex-1 overflow-auto p-4">
-              {filteredRekapTasks.length === 0 ? (
-                <div className="py-16 text-center text-slate-500 text-xs">
-                  {rekapTab === 'export'
-                    ? `Tidak ada data inputan form yang belum memiliki Jobcard${rekapFilterBiro !== 'all' ? ` untuk biro "${rekapFilterBiro}"` : ''}.`
-                    : `Belum ada data hasil Import Excel Jobcard${rekapFilterBiro !== 'all' ? ` untuk biro "${rekapFilterBiro}"` : ''}. Klik tombol "Import Excel Jobcard" di kanan atas untuk mengimpor.`}
-                </div>
-              ) : (
-                <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="bg-slate-900/80 text-slate-400 border-b border-slate-800">
-                        <th className="py-2.5 px-3 w-10 text-center">#</th>
-                        <th className="py-2.5 px-3">Biro</th>
-                        <th className="py-2.5 px-3">Nama Personel</th>
-                        <th className="py-2.5 px-3">Type</th>
-                        <th className="py-2.5 px-3">Proyek</th>
-                        <th className="py-2.5 px-3">No. Drawing / Name</th>
-                        <th className="py-2.5 px-3">Deskripsi</th>
-                        <th className="py-2.5 px-2 text-center">Rev</th>
-                        <th className="py-2.5 px-3">Jadwal (Plan)</th>
-                        <th className="py-2.5 px-2 text-center">Plan JO</th>
-                        <th className="py-2.5 px-3 text-center">Jobcard</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/80 text-slate-300">
-                      {filteredRekapTasks.map((t, idx) => {
-                        const parts = splitTaskToDrawingParts(t.taskName || '');
-                        const isRecentlyImported = rekapTab === 'import' && recentlyImportedIds.includes(t.id);
-                        return (
-                          <tr key={t.id || idx} className={`hover:bg-slate-900/50 transition ${isRecentlyImported ? 'bg-emerald-500/10' : ''}`}>
-                            <td className="py-2.5 px-3 text-slate-500 text-center font-mono">{idx + 1}</td>
-                            <td className="py-2.5 px-3 font-medium text-slate-200 whitespace-nowrap">{t.biroName || '-'}</td>
-                            <td className="py-2.5 px-3 font-semibold text-white whitespace-nowrap">{t.pic || '-'}</td>
-                            <td className="py-2.5 px-3 whitespace-nowrap">
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
-                                {t.type || 'Drawing'}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 font-mono text-emerald-400 font-semibold whitespace-nowrap">{t.project || '-'}</td>
-                            <td className="py-2.5 px-3 max-w-[200px]">
-                              <div className="font-mono text-indigo-300 text-[11px] truncate">{parts.drawingNumber || '-'}</div>
-                              <div className="text-slate-300 text-[11px] truncate">{parts.drawingName || t.taskName || '-'}</div>
-                            </td>
-                            <td className="py-2.5 px-3 max-w-[220px]">
-                              <div className="text-slate-300 text-[11px] truncate" title={t.deskripsi || t.taskName || '-'}>
-                                {t.deskripsi || t.taskName || '-'}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-2 text-center font-mono text-slate-400">{t.rev ?? '0'}</td>
-                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                              {formatDisplayDate(t.startDate)} s/d {formatDisplayDate(t.endDate)}
-                            </td>
-                            <td className="py-2.5 px-2 text-center font-mono text-amber-300">{t.jo || '-'}</td>
-                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                              {t.kodeJc ? (
-                                <div className="inline-flex items-center gap-1">
-                                  <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono text-[11px] font-semibold">
-                                    {t.kodeJc}
-                                  </span>
-                                  {isRecentlyImported && (
-                                    <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 border border-blue-500/30 text-[10px] font-bold">
-                                      Baru
-                                    </span>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px]">
-                                  Kosong di Excel
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between shrink-0 text-xs text-slate-400">
-              <div>
-                Menampilkan <b className="text-white">{filteredRekapTasks.length}</b> tugas pegawai organik
-                {rekapFilterBiro !== 'all' ? ` pada biro "${rekapFilterBiro}"` : ' dari seluruh biro'}.
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowRekapInputKabiro(false)}
-                  className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg font-medium transition cursor-pointer"
-                >
-                  Tutup
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL HOLD JOBCARD & ISI SCORE */}
-      {excludingTask && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
-              <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                <h3 className="text-sm font-bold text-white">Hold Jobcard &amp; Isi Nilai Score</h3>
-              </div>
-              <button onClick={() => setExcludingTask(null)} className="text-slate-400 hover:text-white cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleConfirmExclude} className="p-5 space-y-3.5 text-xs">
-              <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1">
-                <div className="text-[11px] font-mono text-amber-300 font-bold">{excludingTask.kodeJc || '(Tanpa Kode Jobcard)'} · {excludingTask.project}</div>
-                <div className="text-slate-300">{excludingTask.taskName}</div>
-              </div>
-              <div>
-                <label className="block text-slate-300 font-semibold mb-1.5">Nilai Score / Progress (%) <span className="text-rose-400">*</span></label>
-                <input
-                  type="number"
-                  min={1}
-                  max={99}
-                  step="0.1"
-                  value={excludeScoreInput}
-                  onChange={(e) => setExcludeScoreInput(e.target.value)}
-                  placeholder="1 - 99 (contoh: 80)"
-                  required
-                  autoFocus
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono focus:outline-none focus:border-rose-500"
-                />
-                <p className="text-[11px] text-slate-400 mt-1">Efisiensi JO untuk item Hold = Progress (Score) × Nilai TS.</p>
-              </div>
-              <div>
-                <label className="block text-slate-300 font-semibold mb-1.5">Alasan / Comment (opsional)</label>
-                <textarea
-                  rows={2}
-                  value={excludeCommentInput}
-                  onChange={(e) => setExcludeCommentInput(e.target.value)}
-                  placeholder="Contoh: Menunggu revisi klien, hold sementara, dll."
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-rose-500 resize-none"
-                />
-              </div>
-              <div className="pt-2 border-t border-slate-800 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setExcludingTask(null)}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-lg cursor-pointer transition"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg cursor-pointer transition"
-                >
-                  Simpan Hold &amp; Score
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
