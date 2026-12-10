@@ -100,6 +100,26 @@ interface PersonScore {
   nonReleaseDrawingReleased: number;
   nonReleaseDrawingTotal: number;
   monthlyEfisiensi: MonthlyEfisiensiDetail[];
+  efisiensiDrawingPct: number | null;
+  efisiensiDrawingCount: number;
+  efisiensiNonDrawingPct: number | null;
+  efisiensiNonDrawingCount: number;
+  efisiensiCardDetails: {
+    id: string;
+    kodeJc: string;
+    type: string;
+    isDrawing: boolean;
+    project: string;
+    taskName: string;
+    month: string;
+    plannedJo: number;
+    realJo: number;
+    releaseDate: string;
+    isHeld: boolean;
+    baseScore: number | null;
+    tsScore: number | null;
+    finalScore: number | null;
+  }[];
 }
 
 interface BiroScore {
@@ -604,6 +624,20 @@ function scorePerson(
   const byMonthDrawing = new Map<string, number[]>();
   const byMonthNonDrawing = new Map<string, number[]>();
   const byMonthCards = new Map<string, JobCardRow[]>();
+  const rawCardDetails: {
+    id: string;
+    kodeJc: string;
+    type: string;
+    isDrawing: boolean;
+    project: string;
+    taskName: string;
+    month: string;
+    plannedJo: number;
+    realJo: number;
+    releaseDate: string;
+    isHeld: boolean;
+    baseScore: number | null;
+  }[] = [];
   valid.forEach(c => {
     if ((c as any).noJobcardDesc) return;
     if (A_ONLY_REV0 && Number(c.rev) !== 0) return;
@@ -615,6 +649,20 @@ function scorePerson(
       byMonthCards.get(mName)!.push(c);
     }
     const score = calcEfisiensiJoScore(c.plannedJo, c.realJo, effectiveReleaseDate, c.isExcluded, c.holdScore);
+    rawCardDetails.push({
+      id: c.id,
+      kodeJc: c.kodeJc,
+      type: c.typeDrawing || 'Drawing',
+      isDrawing: isDwg,
+      project: c.project,
+      taskName: c.taskName,
+      month: mName || '-',
+      plannedJo: c.plannedJo,
+      realJo: c.realJo,
+      releaseDate: effectiveReleaseDate,
+      isHeld: !!c.isExcluded,
+      baseScore: score,
+    });
     if (score === null || !mName) return;
     if (!byMonth.has(mName)) byMonth.set(mName, []);
     byMonth.get(mName)!.push(score);
@@ -656,7 +704,7 @@ function scorePerson(
       ? (tsScore !== null ? (nonDwgPlanScore / 100) * (tsScore / 100) * 100 : nonDwgPlanScore)
       : null;
 
-    const mCards = byMonthCards.get(month) || [];
+    const mCards = (byMonthCards.get(month) || []).filter(c => !c.isExcluded);
     const dwgCards = mCards.filter(isDrawingType);
     const nonDwgCards = mCards.filter(c => !isDrawingType(c));
     const dwgRel = dwgCards.filter(c => c.release !== '').length;
@@ -689,10 +737,23 @@ function scorePerson(
       )
     : null;
 
-  // B = Release Drawing = rata-rata dari Drawing dan Non Drawing:
+  const efisiensiDrawingPct = avg(monthlyEfisiensi.map(d => d.drawingFinalScore));
+  const efisiensiNonDrawingPct = avg(monthlyEfisiensi.map(d => d.nonDrawingFinalScore));
+  const efisiensiCardDetails = rawCardDetails.map(d => {
+    const tsInfo = d.month !== '-' ? tsByMonth.get(d.month) : undefined;
+    const tsScore = tsInfo?.ts ?? null;
+    const finalScore = d.baseScore !== null
+      ? (tsScore !== null ? (d.baseScore / 100) * (tsScore / 100) * 100 : d.baseScore)
+      : null;
+    return { ...d, tsScore, finalScore };
+  });
+  const efisiensiDrawingCount = efisiensiCardDetails.filter(d => d.isDrawing).length;
+  const efisiensiNonDrawingCount = efisiensiCardDetails.filter(d => !d.isDrawing).length;
+
+  // B = Release Drawing = rata-rata dari Drawing dan Non Drawing (item Hold tidak ikut dihitung):
   // - Drawing       -> (jumlah Drawing sudah release / total Drawing) x 100%
   // - Non Drawing   -> (jumlah Non Drawing sudah release finish / total Non Drawing) x 100%
-  const targets = valid.filter(c => !(c as any).noJobcardDesc);
+  const targets = valid.filter(c => !(c as any).noJobcardDesc && !c.isExcluded);
   const onTime = targets.filter(c => isDrawingType(c) ? c.release !== '' : isNonDrawingReleased(c));
   const drawingTargets = targets.filter(isDrawingType);
   const drawingReleased = drawingTargets.filter(c => c.release !== '').length;
@@ -719,6 +780,11 @@ function scorePerson(
     nonReleaseDrawingReleased: nonDrawingReleased,
     nonReleaseDrawingTotal: nonDrawingTargets.length,
     monthlyEfisiensi,
+    efisiensiDrawingPct,
+    efisiensiDrawingCount,
+    efisiensiNonDrawingPct,
+    efisiensiNonDrawingCount,
+    efisiensiCardDetails,
   };
 }
 
@@ -1031,6 +1097,11 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   const [holdingCard, setHoldingCard] = useState<JobCardRow | null>(null);
   const [holdScoreInput, setHoldScoreInput] = useState<string>('');
   const [holdCommentInput, setHoldCommentInput] = useState<string>('');
+  const [efisiensiDetailModal, setEfisiensiDetailModal] = useState<{
+    kind: 'drawing' | 'non-drawing';
+    personName: string;
+    items: PersonScore['efisiensiCardDetails'];
+  } | null>(null);
   const [finalLock, setFinalLock] = useState<{ isFinal: boolean; lockedBy?: string; lockedAt?: string }>(() => {
     try {
       const saved = localStorage.getItem(FINAL_LOCK_STORAGE_KEY);
@@ -2005,6 +2076,26 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               <Lock className="w-3.5 h-3.5" />
               <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
             </button>
+            <button
+              onClick={() => {
+                const next = !showAllPersonnel;
+                setShowAllPersonnel(next);
+                if (next) {
+                  setSelectedDept(null);
+                  setSelectedBiro(null);
+                  setSelectedPerson(null);
+                }
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold border cursor-pointer transition flex items-center gap-1.5 ${
+                showAllPersonnel
+                  ? 'bg-slate-700 hover:bg-slate-600 text-white border-slate-600'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
+              }`}
+              title="Tampilkan / sembunyikan peringkat KPI seluruh personel"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>{showAllPersonnel ? 'Tutup Personel' : `Lihat Semua Personel (${allPersons.length})`}</span>
+            </button>
             <button onClick={loadData} title="Muat ulang data"
               className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md border border-slate-700 cursor-pointer transition">
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -2085,7 +2176,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <ProjectBarChart key="division" className="lg:col-span-8" title="KPI per proyek — Divisi Desain" rows={divisionProjects} />
             </div>
 
-            {/* Tombol & Panel Peringkat KPI Seluruh Personel Divisi Desain */}
+            {/* Panel Peringkat KPI Seluruh Personel Divisi Desain */}
+            {showAllPersonnel && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-2.5">
@@ -2097,57 +2189,41 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  {showAllPersonnel && (
-                    <>
-                      <input
-                        type="text"
-                        value={personnelSearch}
-                        onChange={(e) => setPersonnelSearch(e.target.value)}
-                        placeholder="Cari nama, biro, departemen..."
-                        className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500 w-56"
-                      />
-                      <button
-                        onClick={() => setPersonnelSortOrder(prev => (prev === 'desc' ? 'asc' : 'desc'))}
-                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
-                        title="Balik urutan peringkat KPI"
-                      >
-                        <ArrowUpDown className="w-3.5 h-3.5" />
-                        {personnelSortOrder === 'desc' ? 'Tertinggi → Terendah' : 'Terendah → Tertinggi'}
-                      </button>
-                      <button
-                        onClick={exportPersonnelExcel}
-                        className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
-                        title="Download Peringkat KPI ke file Excel (.xlsx)"
-                      >
-                        <FileSpreadsheet className="w-3.5 h-3.5" />
-                        Export Excel
-                      </button>
-                      <button
-                        onClick={exportPersonnelPdf}
-                        className="px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
-                        title="Download Peringkat KPI ke file PDF (.pdf)"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        Export PDF
-                      </button>
-                    </>
-                  )}
+                  <input
+                    type="text"
+                    value={personnelSearch}
+                    onChange={(e) => setPersonnelSearch(e.target.value)}
+                    placeholder="Cari nama, biro, departemen..."
+                    className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500 w-56"
+                  />
                   <button
-                    onClick={() => setShowAllPersonnel(prev => !prev)}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition flex items-center gap-1.5 ${
-                      showAllPersonnel
-                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                        : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
-                    }`}
+                    onClick={() => setPersonnelSortOrder(prev => (prev === 'desc' ? 'asc' : 'desc'))}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Balik urutan peringkat KPI"
                   >
-                    <Users className="w-3.5 h-3.5" />
-                    {showAllPersonnel ? 'Sembunyikan Daftar Personel' : `Lihat Semua Personel (${allPersons.length})`}
+                    <ArrowUpDown className="w-3.5 h-3.5" />
+                    {personnelSortOrder === 'desc' ? 'Tertinggi → Terendah' : 'Terendah → Tertinggi'}
+                  </button>
+                  <button
+                    onClick={exportPersonnelExcel}
+                    className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Download Peringkat KPI ke file Excel (.xlsx)"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Export Excel
+                  </button>
+                  <button
+                    onClick={exportPersonnelPdf}
+                    className="px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Download Peringkat KPI ke file PDF (.pdf)"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Export PDF
                   </button>
                 </div>
               </div>
 
-              {showAllPersonnel && (
-                <div className="space-y-2 pt-2 border-t border-slate-800 max-h-[540px] overflow-y-auto pr-1">
+              <div className="space-y-2 pt-2 border-t border-slate-800 max-h-[540px] overflow-y-auto pr-1">
                   {sortedAllPersons.length === 0 ? (
                     <div className="text-xs text-slate-500 italic py-6 text-center">Tidak ada personel yang cocok dengan pencarian.</div>
                   ) : (
@@ -2199,8 +2275,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     })
                   )}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {deptScores.map(d => (
@@ -2348,9 +2424,49 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="text-xs font-bold text-white">A · Efisiensi JO</div>
                 <div className="text-[11px] text-slate-400">
                   {activePerson.a === null
-                    ? 'Belum ada jobcard dengan Plan Finish & Release Date'
-                    : 'Klasifikasi Plan Finish vs Release × Ts Bulanan'}
+                    ? 'Belum ada jobcard dengan Plan JO & Release Date'
+                    : 'Klik Drawing / Non Drawing untuk detail tiap jobcard'}
                 </div>
+                {(activePerson.efisiensiDrawingCount > 0 || activePerson.efisiensiNonDrawingCount > 0) && (
+                  <div className="w-full pt-2.5 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setEfisiensiDetailModal({
+                        kind: 'drawing',
+                        personName: activePerson.name,
+                        items: activePerson.efisiensiCardDetails.filter(d => d.isDrawing),
+                      })}
+                      className="bg-slate-950 border border-slate-800 hover:border-emerald-500/60 hover:bg-emerald-500/5 rounded-xl px-3 py-2.5 transition cursor-pointer text-center"
+                      title="Klik untuk melihat detail nilai Efisiensi JO tiap jobcard Drawing"
+                    >
+                      <div className="text-slate-400 text-xs font-semibold">Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-emerald-400 mt-0.5">
+                        {activePerson.efisiensiDrawingPct !== null ? `${Math.round(activePerson.efisiensiDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
+                        {activePerson.efisiensiDrawingCount} item · Detail
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEfisiensiDetailModal({
+                        kind: 'non-drawing',
+                        personName: activePerson.name,
+                        items: activePerson.efisiensiCardDetails.filter(d => !d.isDrawing),
+                      })}
+                      className="bg-slate-950 border border-slate-800 hover:border-teal-500/60 hover:bg-teal-500/5 rounded-xl px-3 py-2.5 transition cursor-pointer text-center"
+                      title="Klik untuk melihat detail nilai Efisiensi JO tiap jobcard Non Drawing"
+                    >
+                      <div className="text-slate-400 text-xs font-semibold">Non Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-teal-400 mt-0.5">
+                        {activePerson.efisiensiNonDrawingPct !== null ? `${Math.round(activePerson.efisiensiNonDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
+                        {activePerson.efisiensiNonDrawingCount} item · Detail
+                      </div>
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
                 <Donut value={activePerson.b} size={130} color="#fbbf24" text={activePerson.b === null ? '—' : `${Math.round(activePerson.b)}%`} />
@@ -3178,6 +3294,94 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           </div>
         </div>
       )}
+      {/* Modal Detail Efisiensi JO Tiap Jobcard (Drawing / Non Drawing) */}
+      {efisiensiDetailModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEfisiensiDetailModal(null)}
+        >
+          <div
+            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Detail Nilai Efisiensi JO — {efisiensiDetailModal.kind === 'drawing' ? 'Drawing' : 'Non Drawing'}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  {efisiensiDetailModal.personName} · {efisiensiDetailModal.items.length} Jobcard
+                </p>
+              </div>
+              <button onClick={() => setEfisiensiDetailModal(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-auto flex-1">
+              {efisiensiDetailModal.items.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500 italic">
+                  Tidak ada jobcard {efisiensiDetailModal.kind === 'drawing' ? 'Drawing' : 'Non Drawing'}.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-slate-800">
+                      <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
+                      <th className="py-2 px-2.5">Type</th>
+                      <th className="py-2 px-2.5">Proyek</th>
+                      <th className="py-2 px-2.5">Deskripsi</th>
+                      <th className="py-2 px-2.5">Bulan</th>
+                      <th className="py-2 px-2.5 text-right">Plan JO</th>
+                      <th className="py-2 px-2.5 text-right">Real JO</th>
+                      <th className="py-2 px-2.5 text-right">x (Plan-Real)</th>
+                      <th className="py-2 px-2.5 text-right">Nilai y / Hold</th>
+                      <th className="py-2 px-2.5 text-right">TS</th>
+                      <th className="py-2 px-2.5 text-right text-emerald-400">Hasil</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 text-slate-300">
+                    {efisiensiDetailModal.items.map(item => {
+                      const diffX = item.plannedJo - item.realJo;
+                      return (
+                        <tr key={item.id} className="hover:bg-slate-950/50">
+                          <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{item.kodeJc || '-'}</td>
+                          <td className="py-2 px-2.5 text-[11px]">{item.type}</td>
+                          <td className="py-2 px-2.5 text-emerald-400 font-mono">{item.project}</td>
+                          <td className="py-2 px-2.5 text-slate-200 max-w-[220px] truncate" title={item.taskName}>{item.taskName}</td>
+                          <td className="py-2 px-2.5 text-slate-400">{item.month}</td>
+                          <td className="py-2 px-2.5 text-right font-mono text-violet-300">{item.plannedJo || '-'}</td>
+                          <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{item.realJo ? Math.round(item.realJo * 100) / 100 : 0}</td>
+                          <td className="py-2 px-2.5 text-right font-mono">
+                            {item.isHeld ? <span className="text-rose-400 text-[10px] font-bold">HOLD</span> : (item.plannedJo > 0 ? Math.round(diffX * 100) / 100 : '-')}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono text-cyan-300">
+                            {item.baseScore !== null ? `${Math.round(item.baseScore * 10) / 10}%` : <span className="text-rose-400">Error</span>}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono text-indigo-300">
+                            {item.tsScore !== null ? `${Math.round(item.tsScore * 10) / 10}%` : '-'}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono font-bold text-emerald-400">
+                            {item.finalScore !== null ? `${Math.round(item.finalScore * 10) / 10}%` : <span className="text-rose-400 font-normal">Error</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex justify-end">
+              <button
+                onClick={() => setEfisiensiDetailModal(null)}
+                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal Hold Jobcard & Isi Score */}
       {holdingCard && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-sm">
