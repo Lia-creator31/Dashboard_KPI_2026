@@ -1111,10 +1111,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     if (cNo && rowsForThisProj.length > 0) {
       const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
       if (matchingRows.length > 0) {
-        // Ambil revisi dari kolom rev pada Drawing Control
-        const currentFormRev = String(formData.rev || '0').trim();
-        const matchWithRev = matchingRows.find(r => String(r.rev || '0').trim() === currentFormRev);
-        const matchAny = matchWithRev || matchingRows[matchingRows.length - 1];
+        // Ambil revisi terakhir apabila nomor drawing muncul lebih dari 1 kali di Drawing Control
+        const matchAny = matchingRows[matchingRows.length - 1];
         if (matchAny) {
           if (matchAny.drawingName) nextName = matchAny.drawingName;
           if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
@@ -1123,7 +1121,6 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
           if (plan.planStart) autoStart = plan.planStart;
           if (plan.planFinish) autoEnd = plan.planFinish;
           if (plan.jo) autoJo = plan.jo;
-          if (plan.rev) autoRev = plan.rev;
         }
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
@@ -1166,9 +1163,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     if (cName && rowsForThisProj.length > 0) {
       const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
       if (matchingRows.length > 0) {
-        const currentFormRev = String(formData.rev || '0').trim();
-        const matchWithRev = matchingRows.find(r => String(r.rev || '0').trim() === currentFormRev);
-        const matchAny = matchWithRev || matchingRows[matchingRows.length - 1];
+        // Ambil revisi terakhir apabila nama/nomor drawing muncul lebih dari 1 kali di Drawing Control
+        const matchAny = matchingRows[matchingRows.length - 1];
         if (matchAny) {
           if (matchAny.noDwg) nextNo = matchAny.noDwg;
           if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
@@ -1177,7 +1173,6 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
           if (plan.planStart) autoStart = plan.planStart;
           if (plan.planFinish) autoEnd = plan.planFinish;
           if (plan.jo) autoJo = plan.jo;
-          if (plan.rev) autoRev = plan.rev;
         }
       }
     } else if (selectedName && !nextNo) {
@@ -3228,9 +3223,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       if (cNo && rows.length > 0) {
                         const matchingRows = rows.filter(r => cleanText(r.noDwg) === cNo);
                         if (matchingRows.length > 0) {
-                          const currentEditRev = String(editFormData.rev || '0').trim();
-                          const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
-                          const matchAny = matchRev || matchingRows[matchingRows.length - 1];
+                          const matchAny = matchingRows[matchingRows.length - 1];
                           if (matchAny) {
                             if (matchAny.drawingName) nextName = matchAny.drawingName;
                             if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
@@ -3292,9 +3285,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         if (cName && rows.length > 0) {
                           const matchingRows = rows.filter(r => cleanText(r.drawingName) === cName);
                           if (matchingRows.length > 0) {
-                            const currentEditRev = String(editFormData.rev || '0').trim();
-                            const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
-                            const matchAny = matchRev || matchingRows[matchingRows.length - 1];
+                            const matchAny = matchingRows[matchingRows.length - 1];
                             if (matchAny) {
                               if (matchAny.noDwg) nextNo = matchAny.noDwg;
                               if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
