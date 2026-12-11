@@ -3035,10 +3035,13 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         if (matchAny.drawingName) nextName = matchAny.drawingName;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
         if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        const planRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo);
-        if (matchAny.planStart || planRow?.planStart) autoStart = matchAny.planStart || planRow?.planStart || autoStart;
-        if (matchAny.planFinish || planRow?.planFinish) autoEnd = matchAny.planFinish || planRow?.planFinish || autoEnd;
-        if (matchAny.jo || planRow?.jo) autoJo = matchAny.jo || planRow?.jo || autoJo;
+        const revMatchingRows = [...matchingRows].reverse();
+        const planRowStart = revMatchingRows.find(r => r.planStart);
+        const planRowFinish = revMatchingRows.find(r => r.planFinish);
+        const planRowJo = revMatchingRows.find(r => r.jo);
+        if (matchAny.planStart || planRowStart?.planStart) autoStart = matchAny.planStart || planRowStart?.planStart || autoStart;
+        if (matchAny.planFinish || planRowFinish?.planFinish) autoEnd = matchAny.planFinish || planRowFinish?.planFinish || autoEnd;
+        if (matchAny.jo || planRowJo?.jo) autoJo = matchAny.jo || planRowJo?.jo || autoJo;
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
       const parts = splitTaskToDrawingParts(selectedNoDwg);
@@ -3048,7 +3051,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       }
     }
     const effectiveStart = autoStart || formData.startDate;
-    if (effectiveStart && autoJo) {
+    if (!autoEnd && effectiveStart && autoJo) {
       const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
       if (calcFinish) autoEnd = calcFinish;
     }
@@ -3083,10 +3086,13 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         if (matchAny.noDwg) nextNo = matchAny.noDwg;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
         if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        const planRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo);
-        if (matchAny.planStart || planRow?.planStart) autoStart = matchAny.planStart || planRow?.planStart || autoStart;
-        if (matchAny.planFinish || planRow?.planFinish) autoEnd = matchAny.planFinish || planRow?.planFinish || autoEnd;
-        if (matchAny.jo || planRow?.jo) autoJo = matchAny.jo || planRow?.jo || autoJo;
+        const revMatchingRows = [...matchingRows].reverse();
+        const planRowStart = revMatchingRows.find(r => r.planStart);
+        const planRowFinish = revMatchingRows.find(r => r.planFinish);
+        const planRowJo = revMatchingRows.find(r => r.jo);
+        if (matchAny.planStart || planRowStart?.planStart) autoStart = matchAny.planStart || planRowStart?.planStart || autoStart;
+        if (matchAny.planFinish || planRowFinish?.planFinish) autoEnd = matchAny.planFinish || planRowFinish?.planFinish || autoEnd;
+        if (matchAny.jo || planRowJo?.jo) autoJo = matchAny.jo || planRowJo?.jo || autoJo;
       }
     } else if (selectedName && !nextNo) {
       const parts = splitTaskToDrawingParts(selectedName);
@@ -3096,7 +3102,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       }
     }
     const effectiveStart = autoStart || formData.startDate;
-    if (effectiveStart && autoJo) {
+    if (!autoEnd && effectiveStart && autoJo) {
       const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
       if (calcFinish) autoEnd = calcFinish;
     }
@@ -5462,7 +5468,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         }
                       }
                       const combined = combineDrawingParts(val, nextName);
-                      const matchedRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo) || matchingRows[matchingRows.length - 1];
+                      const matchedRow = [...matchingRows].reverse().find(r => r.planFinish) || matchingRows[matchingRows.length - 1];
                       setEditFormData(prev => ({
                         ...prev,
                         drawingNumber: val,
@@ -5503,7 +5509,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                         }
                       }
                       const combined = combineDrawingParts(nextNo, val);
-                      const matchedRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo) || matchingRows[matchingRows.length - 1];
+                      const matchedRow = [...matchingRows].reverse().find(r => r.planFinish) || matchingRows[matchingRows.length - 1];
                       setEditFormData(prev => ({
                         ...prev,
                         drawingNumber: nextNo,
