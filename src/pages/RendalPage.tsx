@@ -3,7 +3,7 @@ import { departmentsData, Department } from '../data';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
-const KpiDashboardPage = React.lazy(() => import('./KpiDashboardPage')); 
+import KpiDashboardPage from './KpiDashboardPage';
 import RekapAbsensiDivisiPage, { DivisiGroup } from './RekapAbsensiDivisiPage';
 import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, TASK_TYPE_OPTIONS, calculatePlanFinish, calculateRealJoFromReleaseFinish } from '../lib/projectCandidates';
 import { syncRealisasiToJobCards } from '../lib/realisasiSync';
@@ -622,6 +622,10 @@ async function saveMasterFile(key: MasterKey, file: File) {
   const { error } = await supabase.storage
     .from(MASTER_BUCKET)
     .upload(`${key}.xlsx`, file, { upsert: true, contentType: file.type || 'application/octet-stream' });
+  if (!error && (key === 'im4' || key === 'realisasi')) {
+    // Hapus cache JSON ter-parse agar semua PC otomatis membangun ulang dari file Excel baru
+    try { await supabase.storage.from(MASTER_BUCKET).remove([`${key}_parsed.json`]); } catch {}
+  }
   return error;
 }
 
@@ -4009,11 +4013,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   }, [pendingTasksByBiro]);
 
   if (showKpi) {
-    return (
-      <React.Suspense fallback={<div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">Memuat Dashboard KPI...</div>}>
-        <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />
-      </React.Suspense>
-    );
+    return <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />;
   }
   if (showRekapDivisi) {
     return (
