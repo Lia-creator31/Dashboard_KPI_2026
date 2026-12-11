@@ -3029,16 +3029,16 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let autoJo = formData.jo;
     const cNo = cleanText(selectedNoDwg);
     if (cNo && rowsForThisProj.length > 0) {
-      const currentFormRev = String(formData.rev || '0').trim();
-      const matchWithRev = rowsForThisProj.find(r => cleanText(r.noDwg) === cNo && String(r.rev || '0').trim() === currentFormRev);
-      const matchAny = matchWithRev || rowsForThisProj.find(r => cleanText(r.noDwg) === cNo);
+      const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
+      const matchAny = matchingRows.length > 0 ? matchingRows[matchingRows.length - 1] : undefined;
       if (matchAny) {
         if (matchAny.drawingName) nextName = matchAny.drawingName;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
         if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        if (matchAny.planStart) autoStart = matchAny.planStart;
-        if (matchAny.planFinish) autoEnd = matchAny.planFinish;
-        if (matchAny.jo) autoJo = matchAny.jo;
+        const planRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo);
+        if (matchAny.planStart || planRow?.planStart) autoStart = matchAny.planStart || planRow?.planStart || autoStart;
+        if (matchAny.planFinish || planRow?.planFinish) autoEnd = matchAny.planFinish || planRow?.planFinish || autoEnd;
+        if (matchAny.jo || planRow?.jo) autoJo = matchAny.jo || planRow?.jo || autoJo;
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
       const parts = splitTaskToDrawingParts(selectedNoDwg);
@@ -3077,16 +3077,16 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let autoJo = formData.jo;
     const cName = cleanText(selectedName);
     if (cName && rowsForThisProj.length > 0) {
-      const currentFormRev = String(formData.rev || '0').trim();
-      const matchWithRev = rowsForThisProj.find(r => cleanText(r.drawingName) === cName && String(r.rev || '0').trim() === currentFormRev);
-      const matchAny = matchWithRev || rowsForThisProj.find(r => cleanText(r.drawingName) === cName);
+      const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
+      const matchAny = matchingRows.length > 0 ? matchingRows[matchingRows.length - 1] : undefined;
       if (matchAny) {
         if (matchAny.noDwg) nextNo = matchAny.noDwg;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
         if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        if (matchAny.planStart) autoStart = matchAny.planStart;
-        if (matchAny.planFinish) autoEnd = matchAny.planFinish;
-        if (matchAny.jo) autoJo = matchAny.jo;
+        const planRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo);
+        if (matchAny.planStart || planRow?.planStart) autoStart = matchAny.planStart || planRow?.planStart || autoStart;
+        if (matchAny.planFinish || planRow?.planFinish) autoEnd = matchAny.planFinish || planRow?.planFinish || autoEnd;
+        if (matchAny.jo || planRow?.jo) autoJo = matchAny.jo || planRow?.jo || autoJo;
       }
     } else if (selectedName && !nextNo) {
       const parts = splitTaskToDrawingParts(selectedName);
@@ -3145,32 +3145,55 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const handleQuickSaveScore = async (taskId: string, rawVal: string) => {
     const trimmed = rawVal.trim();
     const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
-    if (numVal !== null && (isNaN(numVal) || numVal !== 100)) {
-      alert('Untuk Non-Drawing, nilai Score normal hanya boleh diisi 100. Untuk nilai 1–99, silakan gunakan tombol Hold.');
+    if (numVal !== null && (isNaN(numVal) || numVal < 1 || numVal > 100)) {
+      alert('Masukkan nilai Score antara 1 sampai 100.');
       return;
     }
-    if (numVal === 100) {
-      const targetTask = allOrganicTasksList.find(t => t.id === taskId);
-      if (!targetTask || !String(targetTask.releaseFinish || '').trim()) {
-        alert('Wajib mengisi tanggal Release Finish terlebih dahulu sebelum mengisi Score 100.');
-        return;
+    const targetTask = allOrganicTasksList.find(t => t.id === taskId);
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const autoReleaseFinish = numVal === 100
+      ? (String(targetTask?.releaseFinish || '').trim() || todayIso)
+      : targetTask?.releaseFinish;
+
+    const updateObj: any = { score: numVal };
+    if (numVal === 100 && autoReleaseFinish) {
+      updateObj.release_finish = autoReleaseFinish;
+    }
+    const { error } = await supabase.from('job_cards').update(updateObj).eq('id', taskId);
+    if (error) {
+      const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+      if (msg.includes('release_finish')) {
+        delete updateObj.release_finish;
+        const retry = await supabase.from('job_cards').update(updateObj).eq('id', taskId);
+        if (retry.error) {
+          const { error: fallbackErr } = await supabase
+            .from('job_cards')
+            .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+            .eq('id', taskId);
+          if (fallbackErr) {
+            alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+            return;
+          }
+        }
+      } else {
+        const { error: fallbackErr } = await supabase
+          .from('job_cards')
+          .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+          .eq('id', taskId);
+        if (fallbackErr) {
+          alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+          return;
+        }
       }
     }
-    const { error } = await supabase.from('job_cards').update({ score: numVal }).eq('id', taskId);
-    if (error) {
-      const { error: fallbackErr } = await supabase
-        .from('job_cards')
-        .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
-        .eq('id', taskId);
-      if (fallbackErr) {
-        alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
-        return;
-      }
+    if (numVal === 100 && autoReleaseFinish) {
+      saveLocalReleaseFinish(taskId, autoReleaseFinish);
     }
     setManualTasks(prev => {
       const next = { ...prev };
       Object.keys(next).forEach(k => {
-        next[k] = next[k].map(t => t.id === taskId ? { ...t, score: numVal } : t);
+        next[k] = next[k].map(t => t.id === taskId ? { ...t, score: numVal, ...(numVal === 100 && autoReleaseFinish ? { releaseFinish: autoReleaseFinish } : {}) } : t);
       });
       return next;
     });
@@ -5037,16 +5060,16 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                   <div className="flex items-center gap-1">
                                                     <input
                                                       type="number"
-                                                      min={100}
+                                                      min={1}
                                                       max={100}
-                                                      step="1"
+                                                      step="0.1"
                                                       value={editingScoreVal}
                                                       onChange={(e) => setEditingScoreVal(e.target.value)}
                                                       onKeyDown={(e) => {
                                                         if (e.key === 'Enter') handleQuickSaveScore(task.id, editingScoreVal);
                                                         if (e.key === 'Escape') { setEditingScoreId(null); setEditingScoreVal(''); }
                                                       }}
-                                                      placeholder="100"
+                                                      placeholder="1-100"
                                                       className="w-16 px-1.5 py-0.5 bg-slate-900 border border-purple-500 rounded text-xs text-white font-mono"
                                                       autoFocus
                                                     />
@@ -5078,7 +5101,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                         setEditingScoreVal(typeof task.score === 'number' && !isNaN(task.score) ? String(task.score) : '');
                                                       }}
                                                       className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
-                                                      title="Isi Score 100 (Wajib isi Release Finish dulu; nilai 1–99 via tombol Hold)"
+                                                      title="Edit Nilai Score (1–100; jika 100 otomatis isi Release Finish hari ini)"
                                                     >
                                                       <Pencil className="w-3 h-3" />
                                                     </button>
@@ -5429,18 +5452,17 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       let newRelease = editFormData.release;
                       let newRev = editFormData.rev;
                       const cNo = cleanText(val);
-                      if (cNo && rows.length > 0) {
-                        const currentEditRev = String(editFormData.rev || '0').trim();
-                        const matchRev = rows.find(r => cleanText(r.noDwg) === cNo && String(r.rev || '0').trim() === currentEditRev);
-                        const matchAny = matchRev || rows.find(r => cleanText(r.noDwg) === cNo);
+                      const matchingRows = rows.filter(r => cleanText(r.noDwg) === cNo);
+                      if (cNo && matchingRows.length > 0) {
+                        const matchAny = matchingRows[matchingRows.length - 1];
                         if (matchAny) {
                           if (matchAny.drawingName) nextName = matchAny.drawingName;
                           if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
-                          if (matchAny.rev) newRev = matchAny.rev;
+                          if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
                         }
                       }
                       const combined = combineDrawingParts(val, nextName);
-                      const matchedRow = rows.find(r => cleanText(r.noDwg) === cNo);
+                      const matchedRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo) || matchingRows[matchingRows.length - 1];
                       setEditFormData(prev => ({
                         ...prev,
                         drawingNumber: val,
@@ -5471,18 +5493,17 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       let newRelease = editFormData.release;
                       let newRev = editFormData.rev;
                       const cName = cleanText(val);
-                      if (cName && rows.length > 0) {
-                        const currentEditRev = String(editFormData.rev || '0').trim();
-                        const matchRev = rows.find(r => cleanText(r.drawingName) === cName && String(r.rev || '0').trim() === currentEditRev);
-                        const matchAny = matchRev || rows.find(r => cleanText(r.drawingName) === cName);
+                      const matchingRows = rows.filter(r => cleanText(r.drawingName) === cName);
+                      if (cName && matchingRows.length > 0) {
+                        const matchAny = matchingRows[matchingRows.length - 1];
                         if (matchAny) {
                           if (matchAny.noDwg) nextNo = matchAny.noDwg;
                           if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
-                          if (matchAny.rev) newRev = matchAny.rev;
+                          if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
                         }
                       }
                       const combined = combineDrawingParts(nextNo, val);
-                      const matchedRow = rows.find(r => cleanText(r.drawingName) === cName);
+                      const matchedRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo) || matchingRows[matchingRows.length - 1];
                       setEditFormData(prev => ({
                         ...prev,
                         drawingNumber: nextNo,
