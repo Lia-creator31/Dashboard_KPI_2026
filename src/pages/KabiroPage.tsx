@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, findDrawingPlanInfo, calculatePlanFinish, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
 import { syncRealisasiToJobCards, sameNameFuzzy } from '../lib/realisasiSync';
-import KpiDashboardPage from './KpiDashboardPage';
+const KpiDashboardPage = React.lazy(() => import('./KpiDashboardPage')); 
 import { DeptWeeklyTimeOffPanel, CutiSakitPanel, fetchSisaCuti, SisaCutiData, getKadepForDept, isPimpinanDivDept } from './RendalPage';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
@@ -1750,7 +1750,11 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
 
   // Halaman Dashboard KPI Individual (dibuka dari tombol di portal Organik)
   if (showKpi) {
-    return <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />;
+    return (
+      <React.Suspense fallback={<div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">Memuat Dashboard KPI...</div>}>
+        <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />
+      </React.Suspense>
+    );
   }
 
   return (

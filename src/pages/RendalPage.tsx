@@ -3,7 +3,7 @@ import { departmentsData, Department } from '../data';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
-import KpiDashboardPage from './KpiDashboardPage';
+const KpiDashboardPage = React.lazy(() => import('./KpiDashboardPage')); 
 import RekapAbsensiDivisiPage, { DivisiGroup } from './RekapAbsensiDivisiPage';
 import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, TASK_TYPE_OPTIONS, calculatePlanFinish, calculateRealJoFromReleaseFinish } from '../lib/projectCandidates';
 import { syncRealisasiToJobCards } from '../lib/realisasiSync';
@@ -4009,7 +4009,11 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   }, [pendingTasksByBiro]);
 
   if (showKpi) {
-    return <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />;
+    return (
+      <React.Suspense fallback={<div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">Memuat Dashboard KPI...</div>}>
+        <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />
+      </React.Suspense>
+    );
   }
   if (showRekapDivisi) {
     return (

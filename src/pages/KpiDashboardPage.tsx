@@ -33,6 +33,7 @@ const MASTER_BUCKET = 'master-files';
 const OTHER_DEPT_ID = '__other__';
 const FINAL_LOCK_FILE = 'kpi_final_lock.json';
 const FINAL_LOCK_STORAGE_KEY = 'kpi_final_lock_v1';
+const JOB_CARD_SELECT = 'id,biro_name,pic,personil_name,project,task_name,start_date,end_date,jo,kode_jc,rev,release,release_finish,type,score,is_excluded,exclude_comment,hold_score';
 let isSyncingKpiCardsToDb = false;
 
 interface JobCardRow {
@@ -529,7 +530,7 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
   return { organic, outsourcing, members };
 }
 
-const KPI_CACHE_TTL_MS = 5 * 60 * 1000;
+const KPI_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DRIVE_SYNC_THROTTLE_MS = 10 * 60 * 1000;
 const DRIVE_SYNC_KEY = 'kpi_last_drive_sync_ts';
 
@@ -1238,7 +1239,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     try {
       // Ambil seluruh baris job_cards: halaman pertama + count, lalu sisa halaman secara paralel
       const fetchAllJcRows = async () => {
-        const first = await supabase.from('job_cards').select('*', { count: 'exact' }).range(0, 999);
+        const first = await supabase.from('job_cards').select(JOB_CARD_SELECT, { count: 'exact' }).range(0, 999);
         if (first.error) throw first.error;
         const all: any[] = [...(first.data || [])];
         const total = first.count ?? all.length;
@@ -1248,7 +1249,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             ranges.push([from, from + 999]);
           }
           const rest = await Promise.all(
-            ranges.map(([s, e]) => supabase.from('job_cards').select('*').range(s, e))
+            ranges.map(([s, e]) => supabase.from('job_cards').select(JOB_CARD_SELECT).range(s, e))
           );
           for (const res of rest) {
             if (res.error) throw res.error;
@@ -1258,18 +1259,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         return all;
       };
 
-      const [jcAllData, tsRes, lineRes, realisasiParsed, im4Parsed, hourPlanner, dbTimesheet] = await Promise.all([
+      const [jcAllData, tsRes, lineRes, realisasiParsed, im4Parsed, hourPlanner] = await Promise.all([
         fetchAllJcRows(),
         supabase.from('outsourcing_timesheets').select('id, status'),
         supabase.from('outsourcing_timesheet_lines').select('timesheet_id, work_order_code, effective_hours, overtime_hours'),
         loadRealisasiCached(forceRefresh),
         loadIm4MembersCached(forceRefresh),
         loadHourPlannerCached(forceRefresh),
-        loadTimesheetFromDatabase(),
       ]);
-      if (dbTimesheet && Object.keys(dbTimesheet).length > 0) {
-        setTimesheetAllData(dbTimesheet);
-      }
+      void loadTimesheetFromDatabase().then(dbTimesheet => {
+        if (dbTimesheet && Object.keys(dbTimesheet).length > 0) setTimesheetAllData(dbTimesheet);
+      }).catch(() => undefined);
 
       // Daftar pegawai organik (dan anggota per biro) dari master IM4
       const { organic, outsourcing, members: memberList } = im4Parsed;
