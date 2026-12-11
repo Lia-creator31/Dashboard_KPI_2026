@@ -1130,9 +1130,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
         nextName = parts.drawingName;
       }
     }
-    // Jika ada Plan Start dan Plan JO, hitung Plan Finish otomatis (1 hari = 8 jam kerja)
+    // Jika Plan Finish belum terisi dari Drawing Control, hitung otomatis dari Plan Start + Plan JO
     const effectiveStart = autoStart || formData.startDate;
-    if (effectiveStart && autoJo) {
+    if (!autoEnd && effectiveStart && autoJo) {
       const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
       if (calcFinish) autoEnd = calcFinish;
     }
@@ -1182,9 +1182,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
         selectedName = parts.drawingName;
       }
     }
-    // Jika ada Plan Start dan Plan JO, hitung Plan Finish otomatis (1 hari = 8 jam kerja)
+    // Jika Plan Finish belum terisi dari Drawing Control, hitung otomatis dari Plan Start + Plan JO
     const effectiveStart = autoStart || formData.startDate;
-    if (effectiveStart && autoJo) {
+    if (!autoEnd && effectiveStart && autoJo) {
       const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
       if (calcFinish) autoEnd = calcFinish;
     }
