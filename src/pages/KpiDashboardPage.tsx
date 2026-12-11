@@ -33,7 +33,6 @@ const MASTER_BUCKET = 'master-files';
 const OTHER_DEPT_ID = '__other__';
 const FINAL_LOCK_FILE = 'kpi_final_lock.json';
 const FINAL_LOCK_STORAGE_KEY = 'kpi_final_lock_v1';
-const JOB_CARD_SELECT = 'id,biro_name,pic,personil_name,project,task_name,start_date,end_date,jo,kode_jc,rev,release,release_finish,type,score,is_excluded,exclude_comment,hold_score';
 let isSyncingKpiCardsToDb = false;
 
 interface JobCardRow {
@@ -530,7 +529,7 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
   return { organic, outsourcing, members };
 }
 
-const KPI_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const KPI_CACHE_TTL_MS = 5 * 60 * 1000;
 const DRIVE_SYNC_THROTTLE_MS = 10 * 60 * 1000;
 const DRIVE_SYNC_KEY = 'kpi_last_drive_sync_ts';
 
@@ -556,6 +555,29 @@ function writeSessionCache(key: string, payload: unknown) {
   } catch { /* abaikan jika kuota penuh */ }
 }
 
+const IM4_PARSED_FILE = 'im4_parsed.json';
+const REALISASI_PARSED_FILE = 'realisasi_parsed.json';
+
+async function uploadParsedJsonToStorage(fileName: string, data: unknown) {
+  try {
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    await supabase.storage.from(MASTER_BUCKET).upload(fileName, blob, {
+      upsert: true,
+      contentType: 'application/json',
+    });
+  } catch { /* abaikan jika gagal simpan cache bersama */ }
+}
+
+async function downloadParsedJsonFromStorage<T>(fileName: string): Promise<T | null> {
+  try {
+    const { data, error } = await supabase.storage.from(MASTER_BUCKET).download(fileName);
+    if (error || !data) return null;
+    return JSON.parse(await data.text()) as T;
+  } catch {
+    return null;
+  }
+}
+
 async function loadIm4MembersCached(force = false): Promise<{ organic: Set<string>; outsourcing: Set<string>; members: MemberRow[] }> {
   const now = Date.now();
   if (!force && memIm4Cache && now - memIm4Cache.ts < KPI_CACHE_TTL_MS) {
@@ -571,6 +593,13 @@ async function loadIm4MembersCached(force = false): Promise<{ organic: Set<strin
       memIm4Cache = sc;
       return { organic: new Set(sc.organic), outsourcing: new Set(sc.outsourcing), members: sc.members };
     }
+    const remote = await downloadParsedJsonFromStorage<{ organic: string[]; outsourcing: string[]; members: MemberRow[] }>(IM4_PARSED_FILE);
+    if (remote && Array.isArray(remote.organic) && remote.organic.length > 0) {
+      const entry = { ts: now, organic: remote.organic, outsourcing: remote.outsourcing || [], members: remote.members || [] };
+      memIm4Cache = entry;
+      writeSessionCache('kpi_im4_parsed_v1', entry);
+      return { organic: new Set(entry.organic), outsourcing: new Set(entry.outsourcing), members: entry.members };
+    }
   }
   const wb = await loadIm4Workbook();
   const parsed = parseMemberNames(wb);
@@ -578,6 +607,7 @@ async function loadIm4MembersCached(force = false): Promise<{ organic: Set<strin
     const entry = { ts: now, organic: Array.from(parsed.organic), outsourcing: Array.from(parsed.outsourcing), members: parsed.members };
     memIm4Cache = entry;
     writeSessionCache('kpi_im4_parsed_v1', entry);
+    uploadParsedJsonToStorage(IM4_PARSED_FILE, { organic: entry.organic, outsourcing: entry.outsourcing, members: entry.members });
   }
   return parsed;
 }
@@ -612,6 +642,13 @@ async function loadRealisasiCached(force = false): Promise<{ excelMap: Map<strin
       memRealisasiCache = sc;
       return { excelMap: new Map(sc.excelEntries), realRows: sc.realRows };
     }
+    const remote = await downloadParsedJsonFromStorage<{ excelEntries: [string, number][]; realRows: RealisasiRow[] }>(REALISASI_PARSED_FILE);
+    if (remote && Array.isArray(remote.excelEntries) && Array.isArray(remote.realRows)) {
+      const entry = { ts: now, excelEntries: remote.excelEntries, realRows: remote.realRows };
+      memRealisasiCache = entry;
+      writeSessionCache('kpi_realisasi_v1', entry);
+      return { excelMap: new Map(entry.excelEntries), realRows: entry.realRows };
+    }
   }
   const wbRes = await supabase.storage.from(MASTER_BUCKET).download('realisasi.xlsx');
   let excelMap = new Map<string, number>();
@@ -624,6 +661,7 @@ async function loadRealisasiCached(force = false): Promise<{ excelMap: Map<strin
       const entry = { ts: now, excelEntries: Array.from(excelMap.entries()), realRows };
       memRealisasiCache = entry;
       writeSessionCache('kpi_realisasi_v1', entry);
+      uploadParsedJsonToStorage(REALISASI_PARSED_FILE, { excelEntries: entry.excelEntries, realRows: entry.realRows });
     } catch { /* abaikan */ }
   }
   return { excelMap, realRows };
@@ -1239,7 +1277,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     try {
       // Ambil seluruh baris job_cards: halaman pertama + count, lalu sisa halaman secara paralel
       const fetchAllJcRows = async () => {
-        const first = await supabase.from('job_cards').select(JOB_CARD_SELECT, { count: 'exact' }).range(0, 999);
+        const first = await supabase.from('job_cards').select('*', { count: 'exact' }).range(0, 999);
         if (first.error) throw first.error;
         const all: any[] = [...(first.data || [])];
         const total = first.count ?? all.length;
@@ -1249,7 +1287,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             ranges.push([from, from + 999]);
           }
           const rest = await Promise.all(
-            ranges.map(([s, e]) => supabase.from('job_cards').select(JOB_CARD_SELECT).range(s, e))
+            ranges.map(([s, e]) => supabase.from('job_cards').select('*').range(s, e))
           );
           for (const res of rest) {
             if (res.error) throw res.error;
@@ -1259,17 +1297,20 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         return all;
       };
 
-      const [jcAllData, tsRes, lineRes, realisasiParsed, im4Parsed, hourPlanner] = await Promise.all([
+      const [jcAllData, tsRes, lineRes, realisasiParsed, im4Parsed, hourPlanner, dbTimesheet] = await Promise.all([
         fetchAllJcRows(),
-        supabase.from('outsourcing_timesheets').select('id, status'),
+        COUNT_DRAFT_TIMESHEET
+          ? supabase.from('outsourcing_timesheets').select('id, status')
+          : supabase.from('outsourcing_timesheets').select('id, status').neq('status', 'Draft'),
         supabase.from('outsourcing_timesheet_lines').select('timesheet_id, work_order_code, effective_hours, overtime_hours'),
         loadRealisasiCached(forceRefresh),
         loadIm4MembersCached(forceRefresh),
         loadHourPlannerCached(forceRefresh),
+        loadTimesheetFromDatabase(),
       ]);
-      void loadTimesheetFromDatabase().then(dbTimesheet => {
-        if (dbTimesheet && Object.keys(dbTimesheet).length > 0) setTimesheetAllData(dbTimesheet);
-      }).catch(() => undefined);
+      if (dbTimesheet && Object.keys(dbTimesheet).length > 0) {
+        setTimesheetAllData(dbTimesheet);
+      }
 
       // Daftar pegawai organik (dan anggota per biro) dari master IM4
       const { organic, outsourcing, members: memberList } = im4Parsed;
