@@ -10,6 +10,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import https from 'node:https';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import * as XLSX from 'xlsx';
 import { createClient } from '@supabase/supabase-js';
@@ -217,6 +219,71 @@ function splitTaskName(taskName) {
   return { noDwg: '', drawingName: s };
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function patchViaNodeHttp(id, payload) {
+  return new Promise((resolve, reject) => {
+    const base = SUPABASE_URL.replace(/\/+$/, '');
+    const targetUrl = new URL(`${base}/rest/v1/job_cards?id=eq.${encodeURIComponent(id)}`);
+    const body = JSON.stringify(payload);
+    const lib = targetUrl.protocol === 'http:' ? http : https;
+
+    const req = lib.request(
+      targetUrl,
+      {
+        method: 'PATCH',
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body),
+          Prefer: 'return=minimal',
+        },
+      },
+      (res) => {
+        let respText = '';
+        res.on('data', (chunk) => {
+          respText += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve();
+          } else {
+            reject(new Error(`HTTP ${res.statusCode}: ${respText || res.statusMessage}`));
+          }
+        });
+      }
+    );
+
+    req.on('error', (err) => reject(err));
+    req.write(body);
+    req.end();
+  });
+}
+
+async function updateJobCard(id, updatePayload) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const { error } = await supabase.from('job_cards').update(updatePayload).eq('id', id);
+    if (!error) return;
+    lastError = error;
+    if (!String(error.message || '').toLowerCase().includes('fetch failed')) {
+      throw new Error(error.message);
+    }
+    await sleep(150 * attempt);
+  }
+
+  // Fallback ke node:https jika fetch() di WebContainer/Bolt gagal untuk PATCH
+  try {
+    await patchViaNodeHttp(id, updatePayload);
+  } catch (httpErr) {
+    const causeMsg = httpErr?.cause?.message || httpErr?.code || httpErr?.message || lastError?.message;
+    throw new Error(causeMsg);
+  }
+}
+
 async function main() {
   console.log(DRY_RUN ? '[DRY RUN] Mengecek job_cards vs Drawing Control...' : 'Memuat job_cards dari Supabase...');
   const jobCards = [];
@@ -289,11 +356,11 @@ async function main() {
       console.log(`[DRY RUN] ${row.kode_jc || row.id} (${row.task_name}):`, updatePayload);
       updatedCount++;
     } else {
-      const { error } = await supabase.from('job_cards').update(updatePayload).eq('id', row.id);
-      if (error) {
-        console.warn(`Gagal update ${row.id}:`, error.message);
-      } else {
+      try {
+        await updateJobCard(row.id, updatePayload);
         updatedCount++;
+      } catch (err) {
+        console.warn(`Gagal update ${row.id}:`, err?.message || err);
       }
     }
   }
