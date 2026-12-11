@@ -3029,16 +3029,16 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let autoJo = formData.jo;
     const cNo = cleanText(selectedNoDwg);
     if (cNo && rowsForThisProj.length > 0) {
-      const currentFormRev = String(formData.rev || '0').trim();
-      const matchWithRev = rowsForThisProj.find(r => cleanText(r.noDwg) === cNo && String(r.rev || '0').trim() === currentFormRev);
-      const matchAny = matchWithRev || rowsForThisProj.find(r => cleanText(r.noDwg) === cNo);
+      const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
+      const matchAny = matchingRows.length > 0 ? matchingRows[matchingRows.length - 1] : undefined;
       if (matchAny) {
         if (matchAny.drawingName) nextName = matchAny.drawingName;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
         if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        if (matchAny.planStart) autoStart = matchAny.planStart;
-        if (matchAny.planFinish) autoEnd = matchAny.planFinish;
-        if (matchAny.jo) autoJo = matchAny.jo;
+        const planRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo);
+        if (matchAny.planStart || planRow?.planStart) autoStart = matchAny.planStart || planRow?.planStart || autoStart;
+        if (matchAny.planFinish || planRow?.planFinish) autoEnd = matchAny.planFinish || planRow?.planFinish || autoEnd;
+        if (matchAny.jo || planRow?.jo) autoJo = matchAny.jo || planRow?.jo || autoJo;
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
       const parts = splitTaskToDrawingParts(selectedNoDwg);
@@ -3077,16 +3077,16 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let autoJo = formData.jo;
     const cName = cleanText(selectedName);
     if (cName && rowsForThisProj.length > 0) {
-      const currentFormRev = String(formData.rev || '0').trim();
-      const matchWithRev = rowsForThisProj.find(r => cleanText(r.drawingName) === cName && String(r.rev || '0').trim() === currentFormRev);
-      const matchAny = matchWithRev || rowsForThisProj.find(r => cleanText(r.drawingName) === cName);
+      const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
+      const matchAny = matchingRows.length > 0 ? matchingRows[matchingRows.length - 1] : undefined;
       if (matchAny) {
         if (matchAny.noDwg) nextNo = matchAny.noDwg;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
         if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        if (matchAny.planStart) autoStart = matchAny.planStart;
-        if (matchAny.planFinish) autoEnd = matchAny.planFinish;
-        if (matchAny.jo) autoJo = matchAny.jo;
+        const planRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo);
+        if (matchAny.planStart || planRow?.planStart) autoStart = matchAny.planStart || planRow?.planStart || autoStart;
+        if (matchAny.planFinish || planRow?.planFinish) autoEnd = matchAny.planFinish || planRow?.planFinish || autoEnd;
+        if (matchAny.jo || planRow?.jo) autoJo = matchAny.jo || planRow?.jo || autoJo;
       }
     } else if (selectedName && !nextNo) {
       const parts = splitTaskToDrawingParts(selectedName);
@@ -5452,18 +5452,17 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       let newRelease = editFormData.release;
                       let newRev = editFormData.rev;
                       const cNo = cleanText(val);
-                      if (cNo && rows.length > 0) {
-                        const currentEditRev = String(editFormData.rev || '0').trim();
-                        const matchRev = rows.find(r => cleanText(r.noDwg) === cNo && String(r.rev || '0').trim() === currentEditRev);
-                        const matchAny = matchRev || rows.find(r => cleanText(r.noDwg) === cNo);
+                      const matchingRows = rows.filter(r => cleanText(r.noDwg) === cNo);
+                      if (cNo && matchingRows.length > 0) {
+                        const matchAny = matchingRows[matchingRows.length - 1];
                         if (matchAny) {
                           if (matchAny.drawingName) nextName = matchAny.drawingName;
                           if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
-                          if (matchAny.rev) newRev = matchAny.rev;
+                          if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
                         }
                       }
                       const combined = combineDrawingParts(val, nextName);
-                      const matchedRow = rows.find(r => cleanText(r.noDwg) === cNo);
+                      const matchedRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo) || matchingRows[matchingRows.length - 1];
                       setEditFormData(prev => ({
                         ...prev,
                         drawingNumber: val,
@@ -5494,18 +5493,17 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       let newRelease = editFormData.release;
                       let newRev = editFormData.rev;
                       const cName = cleanText(val);
-                      if (cName && rows.length > 0) {
-                        const currentEditRev = String(editFormData.rev || '0').trim();
-                        const matchRev = rows.find(r => cleanText(r.drawingName) === cName && String(r.rev || '0').trim() === currentEditRev);
-                        const matchAny = matchRev || rows.find(r => cleanText(r.drawingName) === cName);
+                      const matchingRows = rows.filter(r => cleanText(r.drawingName) === cName);
+                      if (cName && matchingRows.length > 0) {
+                        const matchAny = matchingRows[matchingRows.length - 1];
                         if (matchAny) {
                           if (matchAny.noDwg) nextNo = matchAny.noDwg;
                           if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
-                          if (matchAny.rev) newRev = matchAny.rev;
+                          if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
                         }
                       }
                       const combined = combineDrawingParts(nextNo, val);
-                      const matchedRow = rows.find(r => cleanText(r.drawingName) === cName);
+                      const matchedRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo) || matchingRows[matchingRows.length - 1];
                       setEditFormData(prev => ({
                         ...prev,
                         drawingNumber: nextNo,
