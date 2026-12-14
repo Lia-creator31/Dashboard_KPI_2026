@@ -3119,16 +3119,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2.5 px-3">
-                                      <select
-                                        value={c.typeDrawing || 'Drawing'}
-                                        onChange={(e) => handleChangeCardType(c, e.target.value)}
-                                        className={`text-[11px] px-2 py-1 rounded font-medium border cursor-pointer focus:outline-none ${
+                                      {isFinalLocked ? (
+                                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
                                           c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
                                           c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
                                           c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                                          'bg-slate-800 text-slate-300 border-slate-700'
+                                          'bg-blue-500/10 text-blue-300 border-blue-500/30'
                                         }`}>
-                                          {c.typeDrawing}
+                                          {c.typeDrawing || 'Drawing'}
                                         </span>
                                       ) : (
                                         <select
