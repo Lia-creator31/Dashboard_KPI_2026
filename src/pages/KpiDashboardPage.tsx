@@ -284,7 +284,7 @@ function avg(values: (number | null)[]): number | null {
 }
 
 function getCategory(score: number | null): { label: string; color: string } {
-  if (score === null) return { label: 'Belum lengkap', color: '#64748b' };
+  if (score === null) return { label: 'Belum Lengkap', color: '#64748b' };
   if (score >= 90) return { label: 'Excellent', color: '#34d399' };
   if (score >= 80) return { label: 'Good', color: '#4cc2ff' };
   if (score >= 70) return { label: 'Fair', color: '#fbbf24' };
@@ -926,7 +926,7 @@ function scorePerson(
   };
 }
 
-// memberNames = anggota biro dari master IM4 yang belum punya job card; tetap ditampilkan (skor "Belum lengkap")
+// memberNames = anggota biro dari master IM4 yang belum punya job card; tetap ditampilkan (skor "Belum Lengkap")
 function buildBiroScore(
   id: string,
   name: string,
@@ -1025,7 +1025,7 @@ function Donut({ value, size = 120, color, text, stroke = 10 }: {
           strokeDasharray={`${dash} ${c}`} transform="rotate(-90 60 60)" />
       )}
       <text x="60" y="60" textAnchor="middle" dominantBaseline="central" fontSize={size >= 150 ? 36 : size >= 100 ? 28 : 22}
-        fontWeight={900} fill="#0f172a">{label}</text>
+        fontWeight={900} fill="#0f172a" className="kpi-donut-text">{label}</text>
     </svg>
   );
 }
@@ -1033,7 +1033,7 @@ function Donut({ value, size = 120, color, text, stroke = 10 }: {
 function Pill({ score }: { score: number | null }) {
   const cat = getCategory(score);
   return (
-    <span className="text-xs font-bold px-3 py-0.5 rounded-full text-slate-950 whitespace-nowrap" style={{ background: cat.color }}>
+    <span className="inline-flex items-center justify-center text-[11px] font-semibold px-2.5 py-1 rounded-full text-white whitespace-nowrap shadow-xs" style={{ background: cat.color }}>
       {cat.label}
     </span>
   );
@@ -2193,8 +2193,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen font-sans">
-      <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 bg-[#0b111e]/95 backdrop-blur border-b border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="p-1.5 bg-blue-600/15 border border-blue-500/30 rounded-md text-blue-400"><Building2 className="w-4 h-4" /></div>
             <span className="font-bold text-sm text-white tracking-tight">DIVISI DESAIN</span>
@@ -2205,7 +2205,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <span className="text-xs text-slate-400 hidden sm:inline mr-1">{user.nama}</span>
             {onBack && (
               <button onClick={onBack}
-                className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition flex items-center gap-1">
+                className="kpi-portal-button px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition flex items-center gap-1">
                 <ArrowLeft className="w-3.5 h-3.5" /> Ke Portal
               </button>
             )}
@@ -2261,7 +2261,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
       <main className="max-w-6xl mx-auto px-4 py-8 space-y-6">
         {/* Judul + filter */}
-        <div className="flex items-start justify-between flex-wrap gap-3">
+        <div className="relative border-b border-slate-800 pb-7 flex items-end justify-between flex-wrap gap-5">
+          <div className="kpi-title-mark absolute right-0 top-[-1.5rem] text-[8rem] leading-none font-black text-amber-400/20 select-none pointer-events-none">KPI</div>
+        <div className="relative z-10 flex items-start justify-between flex-wrap gap-3">
           <div>
             {/* Breadcrumb */}
             <div className="text-[11px] text-slate-500 flex items-center gap-1 flex-wrap mb-1">
@@ -2294,16 +2296,20 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               {periodOptions.map(p => <option key={p} value={p}>{periodLabel(p)} (Plan Finish)</option>)}
             </select>
             {legend.map(l => (
-              <span key={l.label} className="text-xs font-bold px-3 py-1 rounded-full text-slate-950" style={{ background: l.color }}>
-                {l.label} {l.range}
+              <span key={l.label} className="kpi-legend-item" style={{ '--legend-color': l.color } as React.CSSProperties}>
+                <span className="kpi-legend-mark" aria-hidden="true" />
+                <span className="kpi-legend-label">{l.label}</span>
+                <span className="kpi-legend-range">{l.range}</span>
               </span>
             ))}
           </div>
         </div>
 
+        </div>
+
         {selectedDept && (
           <button onClick={goBack}
-            className="px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 flex items-center gap-1 cursor-pointer">
+            className="kembali-button px-3 py-1 text-xs bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 flex items-center gap-1 cursor-pointer">
             <ArrowLeft className="w-3.5 h-3.5" /> Kembali
           </button>
         )}
@@ -2486,21 +2492,21 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 const cat = getCategory(b.kpi);
                 return (
                   <div key={b.id} onClick={() => setSelectedBiro(b.id)}
-                    className="p-3 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2">
+                    className="p-3.5 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2.5 shadow-xs">
                     <div className="flex items-center justify-between gap-3">
-                      <span className="font-semibold text-sm text-white">{b.name}</span>
+                      <span className="font-bold text-sm text-white">{b.name}</span>
                       <div className="flex items-center gap-3">
-                        <span className="font-extrabold text-white">{fmt(b.kpi)}</span>
+                        <span className="font-extrabold text-sm text-white">{fmt(b.kpi)}</span>
                         <Pill score={b.kpi} />
-                        <ChevronRight className="w-4 h-4 text-slate-500" />
+                        <ChevronRight className="w-4 h-4 text-slate-400" />
                       </div>
                     </div>
                     <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
-                      <div className="h-2.5 rounded-full" style={{ width: `${b.kpi ?? 0}%`, background: cat.color }} />
+                      <div className="h-2.5 rounded-full shadow-xs" style={{ width: `${b.kpi ?? 0}%`, background: cat.color }} />
                     </div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-xs text-slate-400 font-medium">
                       A {fmt(b.a)}{b.a !== null && '%'} · B {fmt(b.b)}{b.b !== null && '%'} · {b.scored}/{b.persons.length} personel terhitung
-                      {b.persons.length === 0 && <span className="text-slate-600"> · belum ada anggota</span>}
+                      {b.persons.length === 0 && <span className="text-slate-500"> · belum ada anggota</span>}
                     </div>
                   </div>
                 );
@@ -2542,23 +2548,23 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 const realCardCount = p.cards.length - descOnlyCount;
                 return (
                   <div key={p.name} onClick={() => setSelectedPerson(p.name)}
-                    className="p-3 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2">
+                    className="p-3.5 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2.5 shadow-xs">
                     <div className="flex items-center justify-between gap-3">
-                      <span className="font-semibold text-sm text-white">{p.name}</span>
+                      <span className="font-bold text-sm text-white">{p.name}</span>
                       <div className="flex items-center gap-3">
-                        <span className="font-extrabold text-white">{fmt(p.kpi)}</span>
+                        <span className="font-extrabold text-sm text-white">{fmt(p.kpi)}</span>
                         <Pill score={p.kpi} />
                       </div>
                     </div>
                     <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
-                      <div className="h-2.5 rounded-full" style={{ width: `${p.kpi ?? 0}%`, background: cat.color }} />
+                      <div className="h-2.5 rounded-full shadow-xs" style={{ width: `${p.kpi ?? 0}%`, background: cat.color }} />
                     </div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-xs text-slate-400 font-medium">
                       A {fmt(p.a)}{p.a !== null && '%'} · B {fmt(p.b)}{p.b !== null && '%'}
-                      {p.cards.length === 0 && <span className="text-slate-600"> · belum ada penugasan</span>}
-                      {realCardCount === 0 && descOnlyCount > 0 && <span className="text-slate-400"> · {descOnlyCount} deskripsi kegiatan (belum ada Jobcard)</span>}
-                      {realCardCount > 0 && descOnlyCount > 0 && <span className="text-slate-400"> · +{descOnlyCount} deskripsi kegiatan</span>}
-                      {p.pendingCount > 0 && <span className="text-rose-300"> · {p.pendingCount} menunggu Planner</span>}
+                      {p.cards.length === 0 && <span className="text-slate-500"> · belum ada penugasan</span>}
+                      {realCardCount === 0 && descOnlyCount > 0 && <span className="text-slate-300"> · {descOnlyCount} deskripsi kegiatan (belum ada Jobcard)</span>}
+                      {realCardCount > 0 && descOnlyCount > 0 && <span className="text-slate-300"> · +{descOnlyCount} deskripsi kegiatan</span>}
+                      {p.pendingCount > 0 && <span className="text-rose-400 font-semibold"> · {p.pendingCount} menunggu Planner</span>}
                     </div>
                   </div>
                 );
@@ -2663,76 +2669,76 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
             {/* Rincian Penilaian Efisiensi JO Bulanan */}
             {activePerson.monthlyEfisiensi.length > 0 && (
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="bg-slate-900/90 border border-slate-800/80 rounded-2xl p-5 space-y-3.5 shadow-sm kpi-eff-table-card">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div>
-                    <h2 className="text-sm font-bold text-white">Rincian Penilaian Efisiensi JO Bulanan</h2>
-                    <p className="text-xs text-slate-400">
+                    <h2 className="text-sm font-bold text-slate-100 tracking-wide">Rincian Penilaian Efisiensi JO Bulanan</h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
                       x = Plan JO - Real JO → Klasifikasi (y) × (Release = 1 / Belum Release = Error) × Ts Bulanan (Hold = Progress × Ts)
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-400">
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">x &gt; 0: 130%</span>
-                    <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-semibold">x = 0: 100%</span>
-                    <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">-56 ≤ x ≤ -1: 80%</span>
-                    <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-semibold">x ≤ -57: 69%</span>
-                    <span className="px-2 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20 font-semibold">Hold: Score × TS</span>
+                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-300">
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium kpi-eff-legend kpi-eff-legend-green">x &gt; 0: 130%</span>
+                    <span className="px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 font-medium kpi-eff-legend kpi-eff-legend-blue">x = 0: 100%</span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium kpi-eff-legend kpi-eff-legend-amber">-56 ≤ x ≤ -1: 80%</span>
+                    <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 font-medium kpi-eff-legend kpi-eff-legend-rose">x ≤ -57: 69%</span>
+                    <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-medium kpi-eff-legend kpi-eff-legend-purple">Hold: Score × TS</span>
                   </div>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full text-left text-xs kpi-eff-table">
                     <thead>
-                      <tr className="text-slate-400 border-b border-slate-800">
-                        <th rowSpan={2} className="py-2 px-3 align-middle">Bulan</th>
-                        <th rowSpan={2} className="py-2 px-3 text-center align-middle">Jumlah Jobcard</th>
-                        <th rowSpan={2} className="py-2 px-3 text-right align-middle">Tidak Overtime</th>
-                        <th rowSpan={2} className="py-2 px-3 text-right align-middle">Overtime</th>
-                        <th rowSpan={2} className="py-2 px-3 text-right align-middle">Nilai Ts</th>
-                        <th colSpan={2} className="py-1.5 px-3 text-center border-l border-slate-800 text-emerald-400">Hasil Efisiensi JO</th>
-                        <th colSpan={2} className="py-1.5 px-3 text-center border-l border-slate-800 text-amber-400">Release Drawing</th>
+                      <tr className="border-b border-slate-700/80 bg-slate-950/60 text-slate-200 font-semibold kpi-eff-header">
+                        <th rowSpan={2} className="py-2.5 px-3 align-middle font-semibold">Bulan</th>
+                        <th rowSpan={2} className="py-2.5 px-3 text-center align-middle font-semibold">Jumlah Jobcard</th>
+                        <th rowSpan={2} className="py-2.5 px-3 text-right align-middle font-semibold">Tidak Overtime</th>
+                        <th rowSpan={2} className="py-2.5 px-3 text-right align-middle font-semibold">Overtime</th>
+                        <th rowSpan={2} className="py-2.5 px-3 text-right align-middle font-semibold">Nilai Ts</th>
+                        <th colSpan={2} className="py-2 px-3 text-center border-l border-slate-700/80 text-emerald-300 font-semibold bg-emerald-950/20 kpi-eff-hdr-green">Hasil Efisiensi JO</th>
+                        <th colSpan={2} className="py-2 px-3 text-center border-l border-slate-700/80 text-amber-300 font-semibold bg-amber-950/20 kpi-eff-hdr-amber">Release Drawing</th>
                       </tr>
-                      <tr className="text-slate-400 border-b border-slate-800 text-[11px]">
-                        <th className="py-1.5 px-3 text-right border-l border-slate-800">Drawing</th>
-                        <th className="py-1.5 px-3 text-right">Non Drawing</th>
-                        <th className="py-1.5 px-3 text-right border-l border-slate-800">Drawing</th>
-                        <th className="py-1.5 px-3 text-right">Non Drawing</th>
+                      <tr className="border-b border-slate-700/80 bg-slate-950/40 text-slate-300 text-[11px] font-medium">
+                        <th className="py-2 px-3 text-right border-l border-slate-700/80">Drawing</th>
+                        <th className="py-2 px-3 text-right">Non Drawing</th>
+                        <th className="py-2 px-3 text-right border-l border-slate-700/80">Drawing</th>
+                        <th className="py-2 px-3 text-right">Non Drawing</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800 text-slate-300">
+                    <tbody className="divide-y divide-slate-800">
                       {activePerson.monthlyEfisiensi.map(row => (
-                        <tr key={row.month} className="hover:bg-slate-950/50">
-                          <td className="py-2 px-3 font-semibold text-white">{row.month}</td>
-                          <td className="py-2 px-3 text-center font-mono">{row.cardCount}</td>
-                          <td className="py-2 px-3 text-right font-mono text-sky-400">
+                        <tr key={row.month} className="hover:bg-slate-900/40 transition-colors kpi-eff-row">
+                          <td className="py-2.5 px-3 font-semibold text-white kpi-eff-month">{row.month}</td>
+                          <td className="py-2.5 px-3 text-center font-mono text-slate-200 kpi-eff-cell">{row.cardCount}</td>
+                          <td className="py-2.5 px-3 text-right font-mono text-sky-300 font-medium kpi-eff-cell">
                             {row.regAcc !== null ? `${Math.round(row.regAcc * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono text-purple-400">
+                          <td className="py-2.5 px-3 text-right font-mono text-purple-300 font-medium kpi-eff-cell">
                             {row.otAcc !== null ? `${Math.round(row.otAcc * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-semibold text-indigo-400">
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-indigo-300 kpi-eff-cell">
                             {row.tsScore !== null ? `${Math.round(row.tsScore * 10) / 10}%` : '— (belum ada TS)'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400 border-l border-slate-800/70">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-300 border-l border-slate-800/80 bg-emerald-950/10 kpi-eff-score-green">
                             {row.drawingFinalScore !== null ? `${Math.round(row.drawingFinalScore * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono font-bold text-teal-400">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-teal-300 bg-teal-950/10 kpi-eff-score-teal">
                             {row.nonDrawingFinalScore !== null ? `${Math.round(row.nonDrawingFinalScore * 10) / 10}%` : '-'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-amber-400 border-l border-slate-800/70">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-300 border-l border-slate-800/80 bg-amber-950/10 kpi-eff-release-amber">
                             {row.releaseDrawingPct !== null ? (
                               <span>
                                 {Math.round(row.releaseDrawingPct * 10) / 10}%{' '}
-                                <span className="text-xs font-medium text-slate-500">
+                                <span className="text-xs font-normal text-slate-400 kpi-eff-sub">
                                   ({row.releaseDrawingReleased}/{row.releaseDrawingTotal})
                                 </span>
                               </span>
                             ) : '-'}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-purple-400">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-cyan-300 bg-cyan-950/10 kpi-eff-release-cyan">
                             {row.nonReleaseDrawingPct !== null ? (
                               <span>
                                 {Math.round(row.nonReleaseDrawingPct * 10) / 10}%{' '}
-                                <span className="text-xs font-medium text-slate-500">
+                                <span className="text-xs font-normal text-slate-400 kpi-eff-sub">
                                   ({row.nonReleaseDrawingReleased}/{row.nonReleaseDrawingTotal})
                                 </span>
                               </span>
@@ -2792,7 +2798,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                               <ChevronRight className={`w-3.5 h-3.5 text-slate-500 transition-transform ${expandedProjects[r.project] ? 'rotate-90 text-blue-400' : ''}`} />
                               {r.project}
                               <span className="text-[10px] font-normal text-slate-500">({r.total})</span>
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full text-slate-950 ml-1" style={{ background: getCategory(ps.kpi).color }}>
+                              <span className="inline-flex items-center justify-center text-[10px] font-semibold px-2 py-0.5 rounded-full text-white ml-1 shadow-xs" style={{ background: getCategory(ps.kpi).color }}>
                                 KPI {fmt(ps.kpi, 0)}
                               </span>
                             </div>
@@ -2830,12 +2836,12 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                   const st = cardStatus(c);
                                   const isDescOnly = !!(c as any).noJobcardDesc;
                                   return (
-                                    <div key={c.id} className={`p-2.5 bg-slate-950 border rounded-lg space-y-1.5 text-xs ${isDescOnly ? 'border-slate-700/50 opacity-75' : 'border-slate-800'}`}>
+                                    <div key={c.id} className={`p-3 bg-slate-950 border rounded-xl space-y-2 text-xs shadow-xs ${isDescOnly ? 'border-slate-700/50 opacity-90' : 'border-slate-800'}`}>
                                       <div className="flex items-start justify-between gap-3">
-                                        <div className="text-slate-200">{c.taskName || '-'}</div>
+                                        <div className="text-slate-100 font-medium">{c.taskName || '-'}</div>
                                         <div className="flex items-center gap-2 shrink-0">
-                                          {!isDescOnly && <span className="font-mono text-[10px] text-slate-400">Rev {c.rev}</span>}
-                                          <span className={`text-[10px] font-semibold ${st.cls}`}>{st.text}</span>
+                                          {!isDescOnly && <span className="font-mono text-[10px] text-slate-400 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">Rev {c.rev}</span>}
+                                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${st.cls}`}>{st.text}</span>
                                         </div>
                                       </div>
                                       {!isDescOnly && (
@@ -2902,15 +2908,16 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     ) : (
                       <div className="bg-slate-950 border border-slate-800/80 rounded-xl p-4">
                         <div className="relative flex">
-                          {/* Sumbu Y */}
-                          <div className="flex flex-col justify-between h-48 mt-6 pr-2 text-xs font-mono text-slate-500 text-right w-11 shrink-0">
+                          {/* Sumbu Y (12rem tinggi plot) */}
+                          <div className="flex flex-col justify-between h-48 pr-2 text-xs font-mono text-slate-500 text-right w-11 shrink-0">
                             <span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span>
                           </div>
-                          <div className="relative flex-1 overflow-x-auto pt-6">
-                            {/* Garis bantu */}
-                            <div className="absolute inset-x-0 top-6 h-48 flex flex-col justify-between pointer-events-none">
+                          <div className="relative flex-1 overflow-x-auto">
+                            {/* Garis bantu horizontal (12rem tinggi plot) */}
+                            <div className="absolute inset-x-0 top-0 h-48 flex flex-col justify-between pointer-events-none">
                               {[0, 1, 2, 3, 4].map(i => <div key={i} className="border-t border-dashed border-slate-800" />)}
                             </div>
+                            {/* Area batang: tinggi plot 12rem. Label nilai (0%) di atas garis dasar dengan margin aman */}
                             <div className="relative flex items-end gap-5 h-48 px-2 min-w-max">
                               {personTsMonths.map(pm => {
                                 const reg = pm.regular;
@@ -2921,7 +2928,12 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     {/* Bar Tidak Overtime */}
                                     <div className="flex flex-col items-center justify-end h-full w-7">
                                       {reg ? (
-                                        <div className="relative w-full" style={{ height: barH(reg.accomplishment) }}><span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-sky-300">{Math.round(reg.accomplishment * 10) / 10}%</span>
+                                        <div className="relative w-full" style={{ height: barH(reg.accomplishment) }}>
+                                          {reg.accomplishment > 0 ? (
+                                            <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-sky-300 kpi-ts-value-regular">{Math.round(reg.accomplishment * 10) / 10}%</span>
+                                          ) : (
+                                            <span className="absolute -bottom-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-mono font-bold text-sky-400 kpi-ts-value-regular">0%</span>
+                                          )}
                                           <button
                                             type="button"
                                             onClick={() => setTimesheetDetailModal({
@@ -2933,15 +2945,21 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               totalTs: reg.totalOfTimesheet,
                                             })}
                                             title={`${pm.month} · Tidak Overtime ${Math.round(reg.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" /></div>
+                                            className="w-full h-full min-h-0 rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" />
+                                        </div>
                                       ) : (
-                                        <span className="text-[11px] text-slate-500 font-mono">-</span>
+                                        <span className="text-[11px] text-slate-500 font-mono pb-1">-</span>
                                       )}
                                     </div>
                                     {/* Bar Overtime */}
                                     <div className="flex flex-col items-center justify-end h-full w-7">
                                       {ot ? (
-                                        <div className="relative w-full" style={{ height: barH(ot.accomplishment) }}><span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-purple-300">{Math.round(ot.accomplishment * 10) / 10}%</span>
+                                        <div className="relative w-full" style={{ height: barH(ot.accomplishment) }}>
+                                          {ot.accomplishment > 0 ? (
+                                            <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-mono font-bold text-purple-300 kpi-ts-value-overtime">{Math.round(ot.accomplishment * 10) / 10}%</span>
+                                          ) : (
+                                            <span className="absolute -bottom-5 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-mono font-bold text-purple-400 kpi-ts-value-overtime">0%</span>
+                                          )}
                                           <button
                                             type="button"
                                             onClick={() => setTimesheetDetailModal({
@@ -2953,19 +2971,20 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               tsHours: ot.totalTimesheetHours,
                                             })}
                                             title={`${pm.month} · Overtime ${Math.round(ot.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" /></div>
+                                            className="w-full h-full min-h-0 rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" />
+                                        </div>
                                       ) : (
-                                        <span className="text-[11px] text-slate-500 font-mono">-</span>
+                                        <span className="text-[11px] text-slate-500 font-mono pb-1">-</span>
                                       )}
                                     </div>
                                   </div>
                                 );
                               })}
                             </div>
-                            {/* Label bulan (sumbu X) */}
+                            {/* Label bulan (sumbu X) — Diletakkan langsung di bawah baseline (hanya padding kecil) */}
                             <div className="flex gap-5 px-2 pt-2 border-t border-slate-700 min-w-max">
                               {personTsMonths.map(pm => (
-                                <div key={pm.month} className="min-w-[68px] text-center text-xs font-semibold text-slate-300">{pm.month}</div>
+                                <div key={pm.month} className="min-w-[68px] text-center text-xs font-semibold text-slate-300 kpi-ts-month">{pm.month}</div>
                               ))}
                             </div>
                           </div>
@@ -2994,74 +3013,66 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           <span>Drawing ({drawingCards.length})</span>
                         </div>
                         <div className="overflow-x-auto">
-                          <table className="w-full text-left text-xs">
+                          <table className="w-full text-left text-xs kpi-work-table">
                             <thead>
-                              <tr className="text-slate-400 border-b border-slate-800">
-                                <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
-                                <th className="py-2 px-2.5">Type</th>
-                                <th className="py-2 px-2.5">Proyek</th>
-                                <th className="py-2 px-2.5">Deskripsi</th>
-                                <th className="py-2 px-2.5 text-center">Rev</th>
-                                <th className="py-2 px-2.5 text-right">Plan JO</th>
-                                <th className="py-2 px-2.5 text-right">Real JO</th>
-                                <th className="py-2 px-2.5">Plan Start</th>
-                                <th className="py-2 px-2.5">Plan Finish</th>
-                                <th className="py-2 px-2.5 text-cyan-300">Release</th>
-                                <th className="py-2 px-2.5">Status</th>
-                                {!isFinalLocked && <th className="py-2 px-2.5 text-center w-14">Aksi</th>}
+                              <tr className="border-b border-slate-700 bg-slate-950/40">
+                                <th className="py-2.5 px-3 font-mono font-semibold">Jobcard</th>
+                                <th className="py-2.5 px-3 font-semibold">Type</th>
+                                <th className="py-2.5 px-3 font-semibold">Proyek</th>
+                                <th className="py-2.5 px-3 font-semibold">Deskripsi</th>
+                                <th className="py-2.5 px-3 text-center font-semibold">Rev</th>
+                                <th className="py-2.5 px-3 text-right font-semibold">Plan JO</th>
+                                <th className="py-2.5 px-3 text-right font-semibold">Real JO</th>
+                                <th className="py-2.5 px-3 font-semibold">Plan Start</th>
+                                <th className="py-2.5 px-3 font-semibold">Plan Finish</th>
+                                <th className="py-2.5 px-3 font-semibold">Release</th>
+                                <th className="py-2.5 px-3 font-semibold">Status</th>
+                                <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-800 text-slate-300">
+                            <tbody className="divide-y divide-slate-800">
                               {drawingCards.map(c => {
                                 const st = cardStatus(c);
                                 const isDescOnly = !!(c as any).noJobcardDesc;
                                 return (
-                                  <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
-                                    <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
+                                  <tr key={c.id} className={`hover:bg-slate-900/40 ${isDescOnly ? 'opacity-70' : ''}`}>
+                                    <td className="py-2.5 px-3 font-mono font-bold text-amber-300">
                                       {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
                                         {isDescOnly ? '(deskripsi)' : '-'}
                                       </span>}
                                     </td>
-                                    <td className="py-2 px-2.5">
-                                      {isFinalLocked ? (
-                                        <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
-                                          {c.typeDrawing || 'Drawing'}
-                                        </span>
-                                      ) : (
-                                        <select
-                                          value={c.typeDrawing || 'Drawing'}
-                                          onChange={(e) => handleChangeCardType(c, e.target.value)}
-                                          className="text-[11px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30 cursor-pointer focus:outline-none"
-                                          title="Ubah Type Pekerjaan"
-                                        >
-                                          {TASK_TYPE_OPTIONS.map(opt => (
-                                            <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
-                                          ))}
-                                        </select>
-                                      )}
+                                    <td className="py-2.5 px-3">
+                                      <select
+                                        value={c.typeDrawing || 'Drawing'}
+                                        onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                        className="text-[11px] px-2 py-1 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30 cursor-pointer focus:outline-none"
+                                        title="Ubah Type Pekerjaan"
+                                      >
+                                        {TASK_TYPE_OPTIONS.map(opt => (
+                                          <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                        ))}
+                                      </select>
                                     </td>
-                                    <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
-                                    <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
-                                    <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
-                                    <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
-                                    <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
-                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
-                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                                    <td className="py-2 px-2.5 font-mono">
+                                    <td className="py-2.5 px-3 font-medium text-emerald-400">{c.project}</td>
+                                    <td className="py-2.5 px-3">{c.taskName}</td>
+                                    <td className="py-2.5 px-3 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
+                                    <td className="py-2.5 px-3 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
+                                    <td className="py-2.5 px-3 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
+                                    <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.startDate)}</td>
+                                    <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.endDate)}</td>
+                                    <td className="py-2.5 px-3 font-mono">
                                       <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
                                     </td>
-                                    <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
-                                    {!isFinalLocked && (
-                                      <td className="py-2 px-2.5 text-center">
-                                        <button
-                                          onClick={() => handleToggleHoldClick(c)}
-                                          className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30"
-                                          title="Aktif (Klik untuk Hold & isi nilai Score)"
-                                        >
-                                          <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
-                                        </button>
-                                      </td>
-                                    )}
+                                    <td className={`py-2.5 px-3 font-semibold ${st.cls}`}>{st.text}</td>
+                                    <td className="py-2.5 px-3 text-center">
+                                      <button
+                                        onClick={() => handleToggleHoldClick(c)}
+                                        className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30 inline-flex items-center justify-center"
+                                        title="Aktif (Klik untuk Hold & isi nilai Score)"
+                                      >
+                                        <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
+                                      </button>
+                                    </td>
                                   </tr>
                                 );
                               })}
@@ -3078,38 +3089,40 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                           <span>Non-Drawing ({nonDrawingCards.length})</span>
                         </div>
                         <div className="overflow-x-auto">
-                          <table className="w-full text-left text-xs">
+                          <table className="w-full text-left text-xs kpi-work-table">
                             <thead>
-                              <tr className="text-slate-400 border-b border-slate-800">
-                                <th className="py-2 px-2.5 text-amber-400 font-mono">Jobcard</th>
-                                <th className="py-2 px-2.5">Type</th>
-                                <th className="py-2 px-2.5">Proyek</th>
-                                <th className="py-2 px-2.5">Deskripsi</th>
-                                <th className="py-2 px-2.5 text-center">Rev</th>
-                                <th className="py-2 px-2.5 text-right">Plan JO</th>
-                                <th className="py-2 px-2.5 text-right">Real JO</th>
-                                <th className="py-2 px-2.5">Plan Start</th>
-                                <th className="py-2 px-2.5">Plan Finish</th>
-                                <th className="py-2 px-2.5 text-teal-400">Release Finish</th>
-                                <th className="py-2 px-2.5 text-purple-400">Score</th>
-                                <th className="py-2 px-2.5">Status</th>
-                                {!isFinalLocked && <th className="py-2 px-2.5 text-center w-14">Aksi</th>}
+                              <tr className="border-b border-slate-700 bg-slate-950/40">
+                                <th className="py-2.5 px-3 font-mono font-semibold">Jobcard</th>
+                                <th className="py-2.5 px-3 font-semibold">Type</th>
+                                <th className="py-2.5 px-3 font-semibold">Proyek</th>
+                                <th className="py-2.5 px-3 font-semibold">Deskripsi</th>
+                                <th className="py-2.5 px-3 text-center font-semibold">Rev</th>
+                                <th className="py-2.5 px-3 text-right font-semibold">Plan JO</th>
+                                <th className="py-2.5 px-3 text-right font-semibold">Real JO</th>
+                                <th className="py-2.5 px-3 font-semibold">Plan Start</th>
+                                <th className="py-2.5 px-3 font-semibold">Plan Finish</th>
+                                <th className="py-2.5 px-3 font-semibold">Release Finish</th>
+                                <th className="py-2.5 px-3 font-semibold">Score</th>
+                                <th className="py-2.5 px-3 font-semibold">Status</th>
+                                <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-800 text-slate-300">
+                            <tbody className="divide-y divide-slate-800">
                               {nonDrawingCards.map(c => {
                                 const st = cardStatus(c);
                                 const isDescOnly = !!(c as any).noJobcardDesc;
                                 return (
-                                  <tr key={c.id} className={`hover:bg-slate-950/50 ${isDescOnly ? 'opacity-70' : ''}`}>
-                                    <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
+                                  <tr key={c.id} className={`hover:bg-slate-900/40 ${isDescOnly ? 'opacity-70' : ''}`}>
+                                    <td className="py-2.5 px-3 font-mono font-bold text-amber-300">
                                       {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
                                         {isDescOnly ? '(deskripsi)' : '-'}
                                       </span>}
                                     </td>
-                                    <td className="py-2 px-2.5">
-                                      {isFinalLocked ? (
-                                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                    <td className="py-2.5 px-3">
+                                      <select
+                                        value={c.typeDrawing || 'Drawing'}
+                                        onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                        className={`text-[11px] px-2 py-1 rounded font-medium border cursor-pointer focus:outline-none ${
                                           c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
                                           c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
                                           c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
@@ -3135,15 +3148,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                         </select>
                                       )}
                                     </td>
-                                    <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
-                                    <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
-                                    <td className="py-2 px-2.5 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
-                                    <td className="py-2 px-2.5 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
-                                    <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
-                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
-                                    <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                                    <td className="py-2 px-2.5 font-mono text-[11px]">
-                                      {!isFinalLocked && editingReleaseFinishId === c.id ? (
+                                    <td className="py-2.5 px-3 font-medium text-emerald-400">{c.project}</td>
+                                    <td className="py-2.5 px-3">{c.taskName}</td>
+                                    <td className="py-2.5 px-3 text-center font-mono">{isDescOnly ? '-' : c.rev}</td>
+                                    <td className="py-2.5 px-3 text-right font-mono text-violet-300">{c.plannedJo || '-'}</td>
+                                    <td className="py-2.5 px-3 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
+                                    <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.startDate)}</td>
+                                    <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.endDate)}</td>
+                                    <td className="py-2.5 px-3 font-mono text-[11px]">
+                                      {editingReleaseFinishId === c.id ? (
                                         <div className="flex items-center gap-1">
                                           <input
                                             type="date"
