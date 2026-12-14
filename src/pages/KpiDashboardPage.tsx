@@ -1247,6 +1247,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     } catch { return { isFinal: false }; }
   });
   const isFinalLocked = !!finalLock.isFinal;
+  const isRendal = user.role === 'admin';
 
   useEffect(() => {
     supabase.storage.from(MASTER_BUCKET).download(FINAL_LOCK_FILE).then(async ({ data, error }) => {
@@ -1970,7 +1971,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const handleToggleFinalLock = async () => {
-    if (isFinalLocked) return;
+    if (!isRendal || isFinalLocked) return;
     if (!window.confirm('Tandai KPI Dashboard sebagai FINAL? Setelah Final, Rendal dan Kabiro tidak dapat mengedit data di halaman KPI Dashboard.')) {
       return;
     }
@@ -2208,23 +2209,25 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <ArrowLeft className="w-3.5 h-3.5" /> Ke Portal
               </button>
             )}
-            <button
-              onClick={handleToggleFinalLock}
-              disabled={isFinalLocked}
-              title={
-                isFinalLocked
-                  ? `KPI sudah Final${finalLock.lockedBy ? ` oleh ${finalLock.lockedBy}` : ''} — Rendal & Kabiro tidak bisa mengedit`
-                  : 'Tandai KPI sebagai Final (kunci edit untuk Rendal & Kabiro)'
-              }
-              className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
-                isFinalLocked
-                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
-                  : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
-              }`}
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
-            </button>
+            {isRendal && (
+              <button
+                onClick={handleToggleFinalLock}
+                disabled={isFinalLocked}
+                title={
+                  isFinalLocked
+                    ? `KPI sudah Final${finalLock.lockedBy ? ` oleh ${finalLock.lockedBy}` : ''} — Rendal & Kabiro tidak bisa mengedit`
+                    : 'Tandai KPI sebagai Final (kunci edit untuk Rendal & Kabiro)'
+                }
+                className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
+                  isFinalLocked
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
+                    : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
+              </button>
+            )}
             <button
               onClick={() => {
                 const next = !showAllPersonnel;
