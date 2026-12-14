@@ -623,6 +623,10 @@ async function saveMasterFile(key: MasterKey, file: File) {
   const { error } = await supabase.storage
     .from(MASTER_BUCKET)
     .upload(`${key}.xlsx`, file, { upsert: true, contentType: file.type || 'application/octet-stream' });
+  if (!error && (key === 'im4' || key === 'realisasi')) {
+    // Hapus cache JSON ter-parse agar semua PC otomatis membangun ulang dari file Excel baru
+    try { await supabase.storage.from(MASTER_BUCKET).remove([`${key}_parsed.json`]); } catch {}
+  }
   return error;
 }
 
@@ -3054,16 +3058,19 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let autoJo = formData.jo;
     const cNo = cleanText(selectedNoDwg);
     if (cNo && rowsForThisProj.length > 0) {
-      const currentFormRev = String(formData.rev || '0').trim();
-      const matchWithRev = rowsForThisProj.find(r => cleanText(r.noDwg) === cNo && String(r.rev || '0').trim() === currentFormRev);
-      const matchAny = matchWithRev || rowsForThisProj.find(r => cleanText(r.noDwg) === cNo);
+      const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
+      const matchAny = matchingRows.length > 0 ? matchingRows[matchingRows.length - 1] : undefined;
       if (matchAny) {
         if (matchAny.drawingName) nextName = matchAny.drawingName;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
         if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        if (matchAny.planStart) autoStart = matchAny.planStart;
-        if (matchAny.planFinish) autoEnd = matchAny.planFinish;
-        if (matchAny.jo) autoJo = matchAny.jo;
+        const revMatchingRows = [...matchingRows].reverse();
+        const planRowStart = revMatchingRows.find(r => r.planStart);
+        const planRowFinish = revMatchingRows.find(r => r.planFinish);
+        const planRowJo = revMatchingRows.find(r => r.jo);
+        if (matchAny.planStart || planRowStart?.planStart) autoStart = matchAny.planStart || planRowStart?.planStart || autoStart;
+        if (matchAny.planFinish || planRowFinish?.planFinish) autoEnd = matchAny.planFinish || planRowFinish?.planFinish || autoEnd;
+        if (matchAny.jo || planRowJo?.jo) autoJo = matchAny.jo || planRowJo?.jo || autoJo;
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
       const parts = splitTaskToDrawingParts(selectedNoDwg);
@@ -3073,7 +3080,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       }
     }
     const effectiveStart = autoStart || formData.startDate;
-    if (effectiveStart && autoJo) {
+    if (!autoEnd && effectiveStart && autoJo) {
       const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
       if (calcFinish) autoEnd = calcFinish;
     }
@@ -3102,16 +3109,19 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let autoJo = formData.jo;
     const cName = cleanText(selectedName);
     if (cName && rowsForThisProj.length > 0) {
-      const currentFormRev = String(formData.rev || '0').trim();
-      const matchWithRev = rowsForThisProj.find(r => cleanText(r.drawingName) === cName && String(r.rev || '0').trim() === currentFormRev);
-      const matchAny = matchWithRev || rowsForThisProj.find(r => cleanText(r.drawingName) === cName);
+      const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
+      const matchAny = matchingRows.length > 0 ? matchingRows[matchingRows.length - 1] : undefined;
       if (matchAny) {
         if (matchAny.noDwg) nextNo = matchAny.noDwg;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
         if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        if (matchAny.planStart) autoStart = matchAny.planStart;
-        if (matchAny.planFinish) autoEnd = matchAny.planFinish;
-        if (matchAny.jo) autoJo = matchAny.jo;
+        const revMatchingRows = [...matchingRows].reverse();
+        const planRowStart = revMatchingRows.find(r => r.planStart);
+        const planRowFinish = revMatchingRows.find(r => r.planFinish);
+        const planRowJo = revMatchingRows.find(r => r.jo);
+        if (matchAny.planStart || planRowStart?.planStart) autoStart = matchAny.planStart || planRowStart?.planStart || autoStart;
+        if (matchAny.planFinish || planRowFinish?.planFinish) autoEnd = matchAny.planFinish || planRowFinish?.planFinish || autoEnd;
+        if (matchAny.jo || planRowJo?.jo) autoJo = matchAny.jo || planRowJo?.jo || autoJo;
       }
     } else if (selectedName && !nextNo) {
       const parts = splitTaskToDrawingParts(selectedName);
@@ -3121,7 +3131,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       }
     }
     const effectiveStart = autoStart || formData.startDate;
-    if (effectiveStart && autoJo) {
+    if (!autoEnd && effectiveStart && autoJo) {
       const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
       if (calcFinish) autoEnd = calcFinish;
     }
@@ -3170,32 +3180,55 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const handleQuickSaveScore = async (taskId: string, rawVal: string) => {
     const trimmed = rawVal.trim();
     const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
-    if (numVal !== null && (isNaN(numVal) || numVal !== 100)) {
-      alert('Untuk Non-Drawing, nilai Score normal hanya boleh diisi 100. Untuk nilai 1–99, silakan gunakan tombol Hold.');
+    if (numVal !== null && (isNaN(numVal) || numVal < 1 || numVal > 100)) {
+      alert('Masukkan nilai Score antara 1 sampai 100.');
       return;
     }
-    if (numVal === 100) {
-      const targetTask = allOrganicTasksList.find(t => t.id === taskId);
-      if (!targetTask || !String(targetTask.releaseFinish || '').trim()) {
-        alert('Wajib mengisi tanggal Release Finish terlebih dahulu sebelum mengisi Score 100.');
-        return;
+    const targetTask = allOrganicTasksList.find(t => t.id === taskId);
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const autoReleaseFinish = numVal === 100
+      ? (String(targetTask?.releaseFinish || '').trim() || todayIso)
+      : targetTask?.releaseFinish;
+
+    const updateObj: any = { score: numVal };
+    if (numVal === 100 && autoReleaseFinish) {
+      updateObj.release_finish = autoReleaseFinish;
+    }
+    const { error } = await supabase.from('job_cards').update(updateObj).eq('id', taskId);
+    if (error) {
+      const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+      if (msg.includes('release_finish')) {
+        delete updateObj.release_finish;
+        const retry = await supabase.from('job_cards').update(updateObj).eq('id', taskId);
+        if (retry.error) {
+          const { error: fallbackErr } = await supabase
+            .from('job_cards')
+            .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+            .eq('id', taskId);
+          if (fallbackErr) {
+            alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+            return;
+          }
+        }
+      } else {
+        const { error: fallbackErr } = await supabase
+          .from('job_cards')
+          .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+          .eq('id', taskId);
+        if (fallbackErr) {
+          alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+          return;
+        }
       }
     }
-    const { error } = await supabase.from('job_cards').update({ score: numVal }).eq('id', taskId);
-    if (error) {
-      const { error: fallbackErr } = await supabase
-        .from('job_cards')
-        .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
-        .eq('id', taskId);
-      if (fallbackErr) {
-        alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
-        return;
-      }
+    if (numVal === 100 && autoReleaseFinish) {
+      saveLocalReleaseFinish(taskId, autoReleaseFinish);
     }
     setManualTasks(prev => {
       const next = { ...prev };
       Object.keys(next).forEach(k => {
-        next[k] = next[k].map(t => t.id === taskId ? { ...t, score: numVal } : t);
+        next[k] = next[k].map(t => t.id === taskId ? { ...t, score: numVal, ...(numVal === 100 && autoReleaseFinish ? { releaseFinish: autoReleaseFinish } : {}) } : t);
       });
       return next;
     });

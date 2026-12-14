@@ -230,6 +230,7 @@ export function getFormDriveProjectOptions(): string[] {
       add(stripDrawingControlPrefix(s.title));
     }
   });
+  add('CORP2026');
   return out;
 }
 
@@ -838,7 +839,15 @@ export async function fetchDrawingControlRowsForProject(projectCode: string): Pr
   return deduped;
 }
 
-export const TASK_TYPE_OPTIONS = ['Drawing', 'Evatek', 'Tender', 'Modeling'] as const;
+export const TASK_TYPE_OPTIONS = [
+  'Drawing',
+  'Evatek',
+  'Tender',
+  'Modeling',
+  'Meeting',
+  'Administrasi',
+  'Analisa',
+] as const;
 export type TaskType = (typeof TASK_TYPE_OPTIONS)[number];
 
 export interface DrawingPlanInfo {
@@ -939,7 +948,8 @@ export function findDrawingPlanInfo(
   if (cands.length === 0) return empty;
   const revStr = String(rev ?? '').trim();
   const sameRev = revStr ? cands.filter(r => String(r.rev || '0').trim() === revStr) : [];
-  const ordered = [...sameRev, ...cands.filter(r => !sameRev.includes(r))];
+  // Urutkan dari baris paling akhir (revisi terbaru / urutan terakhir di Drawing Control)
+  const ordered = [...[...sameRev].reverse(), ...[...cands.filter(r => !sameRev.includes(r))].reverse()];
   const pick = (get: (r: DrawingControlRow) => string | undefined): string => {
     for (const r of ordered) {
       const v = String(get(r) ?? '').trim();

@@ -5,8 +5,8 @@ import autoTable from 'jspdf-autotable';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
-import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish } from '../lib/projectCandidates';
-import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check } from 'lucide-react';
+import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
+import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check, Lock } from 'lucide-react';
 import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
 interface KpiDashboardPageProps {
@@ -31,6 +31,8 @@ const HOUR_PLANNER_FILE = 'hourplanner.json';
 
 const MASTER_BUCKET = 'master-files';
 const OTHER_DEPT_ID = '__other__';
+const FINAL_LOCK_FILE = 'kpi_final_lock.json';
+const FINAL_LOCK_STORAGE_KEY = 'kpi_final_lock_v1';
 let isSyncingKpiCardsToDb = false;
 
 interface JobCardRow {
@@ -98,6 +100,26 @@ interface PersonScore {
   nonReleaseDrawingReleased: number;
   nonReleaseDrawingTotal: number;
   monthlyEfisiensi: MonthlyEfisiensiDetail[];
+  efisiensiDrawingPct: number | null;
+  efisiensiDrawingCount: number;
+  efisiensiNonDrawingPct: number | null;
+  efisiensiNonDrawingCount: number;
+  efisiensiCardDetails: {
+    id: string;
+    kodeJc: string;
+    type: string;
+    isDrawing: boolean;
+    project: string;
+    taskName: string;
+    month: string;
+    plannedJo: number;
+    realJo: number;
+    releaseDate: string;
+    isHeld: boolean;
+    baseScore: number | null;
+    tsScore: number | null;
+    finalScore: number | null;
+  }[];
 }
 
 interface BiroScore {
@@ -507,6 +529,144 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
   return { organic, outsourcing, members };
 }
 
+const KPI_CACHE_TTL_MS = 5 * 60 * 1000;
+const DRIVE_SYNC_THROTTLE_MS = 10 * 60 * 1000;
+const DRIVE_SYNC_KEY = 'kpi_last_drive_sync_ts';
+
+let memIm4Cache: { ts: number; organic: string[]; outsourcing: string[]; members: MemberRow[] } | null = null;
+let memRealisasiCache: { ts: number; excelEntries: [string, number][]; realRows: RealisasiRow[] } | null = null;
+let memHourPlannerCache: { ts: number; data: Record<string, { hour: number; start?: string; end?: string }> } | null = null;
+
+function readSessionCache<T>(key: string, ttlMs: number): T | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.ts !== 'number' || Date.now() - parsed.ts > ttlMs) return null;
+    return parsed as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionCache(key: string, payload: unknown) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(payload));
+  } catch { /* abaikan jika kuota penuh */ }
+}
+
+const IM4_PARSED_FILE = 'im4_parsed.json';
+const REALISASI_PARSED_FILE = 'realisasi_parsed.json';
+
+async function uploadParsedJsonToStorage(fileName: string, data: unknown) {
+  try {
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    await supabase.storage.from(MASTER_BUCKET).upload(fileName, blob, {
+      upsert: true,
+      contentType: 'application/json',
+    });
+  } catch { /* abaikan jika gagal simpan cache bersama */ }
+}
+
+async function downloadParsedJsonFromStorage<T>(fileName: string): Promise<T | null> {
+  try {
+    const { data, error } = await supabase.storage.from(MASTER_BUCKET).download(fileName);
+    if (error || !data) return null;
+    return JSON.parse(await data.text()) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function loadIm4MembersCached(force = false): Promise<{ organic: Set<string>; outsourcing: Set<string>; members: MemberRow[] }> {
+  const now = Date.now();
+  if (!force && memIm4Cache && now - memIm4Cache.ts < KPI_CACHE_TTL_MS) {
+    return {
+      organic: new Set(memIm4Cache.organic),
+      outsourcing: new Set(memIm4Cache.outsourcing),
+      members: memIm4Cache.members,
+    };
+  }
+  if (!force) {
+    const sc = readSessionCache<{ ts: number; organic: string[]; outsourcing: string[]; members: MemberRow[] }>('kpi_im4_parsed_v1', KPI_CACHE_TTL_MS);
+    if (sc && sc.organic.length > 0) {
+      memIm4Cache = sc;
+      return { organic: new Set(sc.organic), outsourcing: new Set(sc.outsourcing), members: sc.members };
+    }
+    const remote = await downloadParsedJsonFromStorage<{ organic: string[]; outsourcing: string[]; members: MemberRow[] }>(IM4_PARSED_FILE);
+    if (remote && Array.isArray(remote.organic) && remote.organic.length > 0) {
+      const entry = { ts: now, organic: remote.organic, outsourcing: remote.outsourcing || [], members: remote.members || [] };
+      memIm4Cache = entry;
+      writeSessionCache('kpi_im4_parsed_v1', entry);
+      return { organic: new Set(entry.organic), outsourcing: new Set(entry.outsourcing), members: entry.members };
+    }
+  }
+  const wb = await loadIm4Workbook();
+  const parsed = parseMemberNames(wb);
+  if (parsed.organic.size > 0) {
+    const entry = { ts: now, organic: Array.from(parsed.organic), outsourcing: Array.from(parsed.outsourcing), members: parsed.members };
+    memIm4Cache = entry;
+    writeSessionCache('kpi_im4_parsed_v1', entry);
+    uploadParsedJsonToStorage(IM4_PARSED_FILE, { organic: entry.organic, outsourcing: entry.outsourcing, members: entry.members });
+  }
+  return parsed;
+}
+
+async function loadHourPlannerCached(force = false): Promise<Record<string, { hour: number; start?: string; end?: string }>> {
+  const now = Date.now();
+  if (!force && memHourPlannerCache && now - memHourPlannerCache.ts < KPI_CACHE_TTL_MS) {
+    return memHourPlannerCache.data;
+  }
+  if (!force) {
+    const sc = readSessionCache<{ ts: number; data: Record<string, { hour: number; start?: string; end?: string }> }>('kpi_hp_v1', KPI_CACHE_TTL_MS);
+    if (sc && sc.data) {
+      memHourPlannerCache = sc;
+      return sc.data;
+    }
+  }
+  const data = await loadHourPlanner();
+  const entry = { ts: now, data };
+  memHourPlannerCache = entry;
+  writeSessionCache('kpi_hp_v1', entry);
+  return data;
+}
+
+async function loadRealisasiCached(force = false): Promise<{ excelMap: Map<string, number>; realRows: RealisasiRow[] }> {
+  const now = Date.now();
+  if (!force && memRealisasiCache && now - memRealisasiCache.ts < KPI_CACHE_TTL_MS) {
+    return { excelMap: new Map(memRealisasiCache.excelEntries), realRows: memRealisasiCache.realRows };
+  }
+  if (!force) {
+    const sc = readSessionCache<{ ts: number; excelEntries: [string, number][]; realRows: RealisasiRow[] }>('kpi_realisasi_v1', KPI_CACHE_TTL_MS);
+    if (sc && Array.isArray(sc.excelEntries) && Array.isArray(sc.realRows)) {
+      memRealisasiCache = sc;
+      return { excelMap: new Map(sc.excelEntries), realRows: sc.realRows };
+    }
+    const remote = await downloadParsedJsonFromStorage<{ excelEntries: [string, number][]; realRows: RealisasiRow[] }>(REALISASI_PARSED_FILE);
+    if (remote && Array.isArray(remote.excelEntries) && Array.isArray(remote.realRows)) {
+      const entry = { ts: now, excelEntries: remote.excelEntries, realRows: remote.realRows };
+      memRealisasiCache = entry;
+      writeSessionCache('kpi_realisasi_v1', entry);
+      return { excelMap: new Map(entry.excelEntries), realRows: entry.realRows };
+    }
+  }
+  const wbRes = await supabase.storage.from(MASTER_BUCKET).download('realisasi.xlsx');
+  let excelMap = new Map<string, number>();
+  let realRows: RealisasiRow[] = [];
+  if (!wbRes.error && wbRes.data) {
+    try {
+      const realWb = XLSX.read(await wbRes.data.arrayBuffer(), { type: 'array' });
+      excelMap = buildRealisasiMap(realWb);
+      realRows = parseRealisasiRows(realWb);
+      const entry = { ts: now, excelEntries: Array.from(excelMap.entries()), realRows };
+      memRealisasiCache = entry;
+      writeSessionCache('kpi_realisasi_v1', entry);
+      uploadParsedJsonToStorage(REALISASI_PARSED_FILE, { excelEntries: entry.excelEntries, realRows: entry.realRows });
+    } catch { /* abaikan */ }
+  }
+  return { excelMap, realRows };
+}
+
 async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
   try {
     const { data, error } = await supabase.storage.from(MASTER_BUCKET).download('im4.xlsx');
@@ -602,6 +762,20 @@ function scorePerson(
   const byMonthDrawing = new Map<string, number[]>();
   const byMonthNonDrawing = new Map<string, number[]>();
   const byMonthCards = new Map<string, JobCardRow[]>();
+  const rawCardDetails: {
+    id: string;
+    kodeJc: string;
+    type: string;
+    isDrawing: boolean;
+    project: string;
+    taskName: string;
+    month: string;
+    plannedJo: number;
+    realJo: number;
+    releaseDate: string;
+    isHeld: boolean;
+    baseScore: number | null;
+  }[] = [];
   valid.forEach(c => {
     if ((c as any).noJobcardDesc) return;
     if (A_ONLY_REV0 && Number(c.rev) !== 0) return;
@@ -613,6 +787,20 @@ function scorePerson(
       byMonthCards.get(mName)!.push(c);
     }
     const score = calcEfisiensiJoScore(c.plannedJo, c.realJo, effectiveReleaseDate, c.isExcluded, c.holdScore);
+    rawCardDetails.push({
+      id: c.id,
+      kodeJc: c.kodeJc,
+      type: c.typeDrawing || 'Drawing',
+      isDrawing: isDwg,
+      project: c.project,
+      taskName: c.taskName,
+      month: mName || '-',
+      plannedJo: c.plannedJo,
+      realJo: c.realJo,
+      releaseDate: effectiveReleaseDate,
+      isHeld: !!c.isExcluded,
+      baseScore: score,
+    });
     if (score === null || !mName) return;
     if (!byMonth.has(mName)) byMonth.set(mName, []);
     byMonth.get(mName)!.push(score);
@@ -654,7 +842,7 @@ function scorePerson(
       ? (tsScore !== null ? (nonDwgPlanScore / 100) * (tsScore / 100) * 100 : nonDwgPlanScore)
       : null;
 
-    const mCards = byMonthCards.get(month) || [];
+    const mCards = (byMonthCards.get(month) || []).filter(c => !c.isExcluded);
     const dwgCards = mCards.filter(isDrawingType);
     const nonDwgCards = mCards.filter(c => !isDrawingType(c));
     const dwgRel = dwgCards.filter(c => c.release !== '').length;
@@ -687,10 +875,23 @@ function scorePerson(
       )
     : null;
 
-  // B = Release Drawing = rata-rata dari Drawing dan Non Drawing:
+  const efisiensiDrawingPct = avg(monthlyEfisiensi.map(d => d.drawingFinalScore));
+  const efisiensiNonDrawingPct = avg(monthlyEfisiensi.map(d => d.nonDrawingFinalScore));
+  const efisiensiCardDetails = rawCardDetails.map(d => {
+    const tsInfo = d.month !== '-' ? tsByMonth.get(d.month) : undefined;
+    const tsScore = tsInfo?.ts ?? null;
+    const finalScore = d.baseScore !== null
+      ? (tsScore !== null ? (d.baseScore / 100) * (tsScore / 100) * 100 : d.baseScore)
+      : null;
+    return { ...d, tsScore, finalScore };
+  });
+  const efisiensiDrawingCount = efisiensiCardDetails.filter(d => d.isDrawing).length;
+  const efisiensiNonDrawingCount = efisiensiCardDetails.filter(d => !d.isDrawing).length;
+
+  // B = Release Drawing = rata-rata dari Drawing dan Non Drawing (item Hold tidak ikut dihitung):
   // - Drawing       -> (jumlah Drawing sudah release / total Drawing) x 100%
   // - Non Drawing   -> (jumlah Non Drawing sudah release finish / total Non Drawing) x 100%
-  const targets = valid.filter(c => !(c as any).noJobcardDesc);
+  const targets = valid.filter(c => !(c as any).noJobcardDesc && !c.isExcluded);
   const onTime = targets.filter(c => isDrawingType(c) ? c.release !== '' : isNonDrawingReleased(c));
   const drawingTargets = targets.filter(isDrawingType);
   const drawingReleased = drawingTargets.filter(c => c.release !== '').length;
@@ -717,6 +918,11 @@ function scorePerson(
     nonReleaseDrawingReleased: nonDrawingReleased,
     nonReleaseDrawingTotal: nonDrawingTargets.length,
     monthlyEfisiensi,
+    efisiensiDrawingPct,
+    efisiensiDrawingCount,
+    efisiensiNonDrawingPct,
+    efisiensiNonDrawingCount,
+    efisiensiCardDetails,
   };
 }
 
@@ -1021,10 +1227,37 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     totalTs?: number;
   } | null>(null);
 
+  // State edit langsung di tabel Data pekerjaan (Type, Release Finish, Score, Hold)
+  const [editingScoreId, setEditingScoreId] = useState<string | null>(null);
+  const [editingScoreVal, setEditingScoreVal] = useState<string>('');
+  const [editingReleaseFinishId, setEditingReleaseFinishId] = useState<string | null>(null);
+  const [editingReleaseFinishVal, setEditingReleaseFinishVal] = useState<string>('');
+  const [holdingCard, setHoldingCard] = useState<JobCardRow | null>(null);
+  const [holdScoreInput, setHoldScoreInput] = useState<string>('');
+  const [holdCommentInput, setHoldCommentInput] = useState<string>('');
+  const [efisiensiDetailModal, setEfisiensiDetailModal] = useState<{
+    kind: 'drawing' | 'non-drawing';
+    personName: string;
+    items: PersonScore['efisiensiCardDetails'];
+  } | null>(null);
+  const [finalLock, setFinalLock] = useState<{ isFinal: boolean; lockedBy?: string; lockedAt?: string }>(() => {
+    try {
+      const saved = localStorage.getItem(FINAL_LOCK_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : { isFinal: false };
+    } catch { return { isFinal: false }; }
+  });
+  const isFinalLocked = !!finalLock.isFinal;
+
   useEffect(() => {
-    loadTimesheetFromDatabase().then(data => {
-      if (data && Object.keys(data).length > 0) {
-        setTimesheetAllData(data);
+    supabase.storage.from(MASTER_BUCKET).download(FINAL_LOCK_FILE).then(async ({ data, error }) => {
+      if (!error && data) {
+        try {
+          const parsed = JSON.parse(await data.text());
+          if (parsed && typeof parsed.isFinal === 'boolean') {
+            setFinalLock(parsed);
+            localStorage.setItem(FINAL_LOCK_STORAGE_KEY, JSON.stringify(parsed));
+          }
+        } catch {}
       }
     });
     const handleStorage = (e: StorageEvent) => {
@@ -1037,29 +1270,42 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   }, []);
   const toggleProject = (k: string) => setExpandedProjects(prev => ({ ...prev, [k]: !prev[k] }));
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (forceArg?: boolean | React.MouseEvent) => {
+    const forceRefresh = forceArg === true || (typeof forceArg === 'object' && forceArg !== null);
     setIsLoading(true);
     setErrorMsg('');
     try {
-      // Ambil SELURUH baris job_cards dengan paginasi (karena Supabase membatasi 1000 baris per query jika tanpa range)
+      // Ambil seluruh baris job_cards: halaman pertama + count, lalu sisa halaman secara paralel
       const fetchAllJcRows = async () => {
-        const all: any[] = [];
-        for (let from = 0; ; from += 1000) {
-          const { data, error } = await supabase.from('job_cards').select('*').range(from, from + 999);
-          if (error) throw error;
-          all.push(...(data || []));
-          if (!data || data.length < 1000) break;
+        const first = await supabase.from('job_cards').select('*', { count: 'exact' }).range(0, 999);
+        if (first.error) throw first.error;
+        const all: any[] = [...(first.data || [])];
+        const total = first.count ?? all.length;
+        if (total > 1000 && all.length === 1000) {
+          const ranges: [number, number][] = [];
+          for (let from = 1000; from < total; from += 1000) {
+            ranges.push([from, from + 999]);
+          }
+          const rest = await Promise.all(
+            ranges.map(([s, e]) => supabase.from('job_cards').select('*').range(s, e))
+          );
+          for (const res of rest) {
+            if (res.error) throw res.error;
+            if (res.data) all.push(...res.data);
+          }
         }
         return all;
       };
 
-      const [jcAllData, tsRes, lineRes, wbRes, im4Wb, hourPlanner, dbTimesheet] = await Promise.all([
+      const [jcAllData, tsRes, lineRes, realisasiParsed, im4Parsed, hourPlanner, dbTimesheet] = await Promise.all([
         fetchAllJcRows(),
-        supabase.from('outsourcing_timesheets').select('id, status'),
+        COUNT_DRAFT_TIMESHEET
+          ? supabase.from('outsourcing_timesheets').select('id, status')
+          : supabase.from('outsourcing_timesheets').select('id, status').neq('status', 'Draft'),
         supabase.from('outsourcing_timesheet_lines').select('timesheet_id, work_order_code, effective_hours, overtime_hours'),
-        supabase.storage.from(MASTER_BUCKET).download('realisasi.xlsx'),
-        loadIm4Workbook(),
-        loadHourPlanner(),
+        loadRealisasiCached(forceRefresh),
+        loadIm4MembersCached(forceRefresh),
+        loadHourPlannerCached(forceRefresh),
         loadTimesheetFromDatabase(),
       ]);
       if (dbTimesheet && Object.keys(dbTimesheet).length > 0) {
@@ -1067,7 +1313,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       }
 
       // Daftar pegawai organik (dan anggota per biro) dari master IM4
-      const { organic, outsourcing, members: memberList } = parseMemberNames(im4Wb);
+      const { organic, outsourcing, members: memberList } = im4Parsed;
       setMembers(memberList);
       if (organic.size === 0) {
         setCards([]);
@@ -1075,26 +1321,25 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         return;
       }
 
-      // Real JO dari Excel Realisasi JO
-      let excelMap = new Map<string, number>();
-      let realRows: RealisasiRow[] = [];
-      if (!wbRes.error && wbRes.data) {
-        try {
-          const realWb = XLSX.read(await wbRes.data.arrayBuffer(), { type: 'array' });
-          excelMap = buildRealisasiMap(realWb);
-          realRows = parseRealisasiRows(realWb);
-        } catch { /* abaikan */ }
-      }
+      // Real JO dari Excel Realisasi JO (sudah ter-cache)
+      const { excelMap, realRows } = realisasiParsed;
 
-      // Cocokkan nama (job card / Realisasi) ke nama anggota organik IM4 (persis dulu, lalu longgar)
+      // Cocokkan nama (job card / Realisasi) ke nama anggota organik IM4 (persis dulu, lalu longgar + memoize)
       const memberByKey = new Map<string, MemberRow>(memberList.map(m => [cleanText(m.nama), m] as [string, MemberRow]));
+      const resolvedMemberCache = new Map<string, MemberRow | null>();
       const resolveMember = (name: string): MemberRow | null => {
         const k = cleanText(name);
         if (!k || outsourcing.has(k)) return null;
+        if (resolvedMemberCache.has(k)) return resolvedMemberCache.get(k)!;
         const direct = memberByKey.get(k);
-        if (direct) return direct;
+        if (direct) {
+          resolvedMemberCache.set(k, direct);
+          return direct;
+        }
         const cands = memberList.filter(m => sameNameFuzzy(m.nama, name));
-        return cands.length === 1 ? cands[0] : null;
+        const found = cands.length === 1 ? cands[0] : null;
+        resolvedMemberCache.set(k, found);
+        return found;
       };
 
       // Jam Realisasi per pegawai per Jobcard (kunci: nama IM4 | kode Jobcard)
@@ -1396,55 +1641,59 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         r.taskName &&
         !r.release
       );
-      if (missingRelease.length > 0) {
+      const lastSyncTs = Number(sessionStorage.getItem(DRIVE_SYNC_KEY) || '0');
+      const shouldSyncDrive = forceRefresh || (Date.now() - lastSyncTs > DRIVE_SYNC_THROTTLE_MS);
+      if (missingRelease.length > 0 && shouldSyncDrive) {
+        sessionStorage.setItem(DRIVE_SYNC_KEY, String(Date.now()));
         const targetProjOf = (r: JobCardRow) => resolveDrawingProject(r.project, r.taskName);
         const needsAllDriveSearch = missingRelease.some(r => isCorpProject(targetProjOf(r)) && !!extractDrawingNumber(r.taskName));
         const baseProjs = missingRelease.map(targetProjOf).filter(p => p && !isCorpProject(p));
         const projects = Array.from(new Set(needsAllDriveSearch ? [...baseProjs, ...ALL_DRIVE_PROJECT_KEYS] : baseProjs)).sort((a, b) =>
           (isKnownDriveProject(b) ? 1 : 0) - (isKnownDriveProject(a) ? 1 : 0)
         );
-        (async () => {
-          const rowsByProj = new Map<string, DrawingControlRow[]>();
-          for (let i = 0; i < projects.length; i += 4) {
-            const batchProjs = projects.slice(i, i + 4);
-            await Promise.all(batchProjs.map(async p => {
-              try { rowsByProj.set(p, await fetchDrawingRowsFor(p)); } catch { rowsByProj.set(p, []); }
-            }));
-            const batchFound = new Map<string, string>();
-            missingRelease.forEach(r => {
-              if (r.release || batchFound.has(r.id)) return;
-              const effProj = targetProjOf(r);
-              if (!isCorpProject(effProj)) {
-                if (!batchProjs.includes(effProj)) return;
-                const rel = findReleaseInRows(rowsByProj.get(effProj) || [], r.taskName, r.rev || '0');
-                if (rel) batchFound.set(r.id, rel);
-              } else if (extractDrawingNumber(r.taskName)) {
-                // Proyek masih CORP2026 tapi ada nomor gambar -> cek satu per satu di setiap proyek Drive yang sudah dimuat
-                for (const p of batchProjs) {
-                  const rel = findReleaseInRows(rowsByProj.get(p) || [], r.taskName, r.rev || '0');
-                  if (rel) { batchFound.set(r.id, rel); break; }
+        setTimeout(() => {
+          (async () => {
+            const rowsByProj = new Map<string, DrawingControlRow[]>();
+            for (let i = 0; i < projects.length; i += 2) {
+              const batchProjs = projects.slice(i, i + 2);
+              await Promise.all(batchProjs.map(async p => {
+                try { rowsByProj.set(p, await fetchDrawingRowsFor(p)); } catch { rowsByProj.set(p, []); }
+              }));
+              const batchFound = new Map<string, string>();
+              missingRelease.forEach(r => {
+                if (r.release || batchFound.has(r.id)) return;
+                const effProj = targetProjOf(r);
+                if (!isCorpProject(effProj)) {
+                  if (!batchProjs.includes(effProj)) return;
+                  const rel = findReleaseInRows(rowsByProj.get(effProj) || [], r.taskName, r.rev || '0');
+                  if (rel) batchFound.set(r.id, rel);
+                } else if (extractDrawingNumber(r.taskName)) {
+                  for (const p of batchProjs) {
+                    const rel = findReleaseInRows(rowsByProj.get(p) || [], r.taskName, r.rev || '0');
+                    if (rel) { batchFound.set(r.id, rel); break; }
+                  }
+                }
+              });
+              if (batchFound.size > 0) {
+                batchFound.forEach((rel, id) => {
+                  const card = missingRelease.find(x => x.id === id);
+                  if (card) card.release = rel;
+                });
+                setCards(prev => prev.map(c => batchFound.has(c.id) ? { ...c, release: batchFound.get(c.id)! } : c));
+                const ids = Array.from(batchFound.keys());
+                for (let j = 0; j < ids.length; j += 10) {
+                  await Promise.all(ids.slice(j, j + 10).map(async id => {
+                    const rel = batchFound.get(id)!;
+                    saveLocalRelease(id, rel);
+                    if (!id.startsWith('realisasi-') && !id.startsWith('nojc-')) {
+                      try { await supabase.from('job_cards').update({ release: rel }).eq('id', id); } catch {}
+                    }
+                  }));
                 }
               }
-            });
-            if (batchFound.size > 0) {
-              batchFound.forEach((rel, id) => {
-                const card = missingRelease.find(x => x.id === id);
-                if (card) card.release = rel;
-              });
-              setCards(prev => prev.map(c => batchFound.has(c.id) ? { ...c, release: batchFound.get(c.id)! } : c));
-              const ids = Array.from(batchFound.keys());
-              for (let j = 0; j < ids.length; j += 10) {
-                await Promise.all(ids.slice(j, j + 10).map(async id => {
-                  const rel = batchFound.get(id)!;
-                  saveLocalRelease(id, rel);
-                  if (!id.startsWith('realisasi-') && !id.startsWith('nojc-')) {
-                    try { await supabase.from('job_cards').update({ release: rel }).eq('id', id); } catch {}
-                  }
-                }));
-              }
             }
-          }
-        })();
+          })();
+        }, 1200);
       }
     } catch (err: any) {
       console.error('Gagal memuat data KPI:', err);
@@ -1720,6 +1969,222 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     return { text: `Sudah release (Rev ${c.rev})`, cls: 'text-emerald-300' };
   };
 
+  const handleToggleFinalLock = async () => {
+    if (isFinalLocked) return;
+    if (!window.confirm('Tandai KPI Dashboard sebagai FINAL? Setelah Final, Rendal dan Kabiro tidak dapat mengedit data di halaman KPI Dashboard.')) {
+      return;
+    }
+    const nextLock = {
+      isFinal: true,
+      lockedBy: user.nama,
+      lockedAt: new Date().toISOString(),
+    };
+    setFinalLock(nextLock);
+    try { localStorage.setItem(FINAL_LOCK_STORAGE_KEY, JSON.stringify(nextLock)); } catch {}
+    try {
+      const blob = new Blob([JSON.stringify(nextLock)], { type: 'application/json' });
+      await supabase.storage.from(MASTER_BUCKET).upload(FINAL_LOCK_FILE, blob, {
+        upsert: true,
+        contentType: 'application/json',
+      });
+    } catch {}
+  };
+
+  const handleChangeCardType = async (card: JobCardRow, newType: string) => {
+    if (isFinalLocked) return;
+    const cleanT = newType || 'Drawing';
+    try {
+      const map = JSON.parse(localStorage.getItem('task_type_map') || '{}');
+      map[card.id] = cleanT;
+      localStorage.setItem('task_type_map', JSON.stringify(map));
+    } catch {}
+    if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
+      const { error } = await supabase.from('job_cards').update({ type: cleanT }).eq('id', card.id);
+      if (error) {
+        const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+        if (!msg.includes('type')) {
+          alert('Gagal menyimpan Type ke database: ' + error.message);
+          return;
+        }
+      }
+    }
+    const isNonDwg = cleanT.trim().toLowerCase() !== 'drawing';
+    let savedRf = card.releaseFinish || '';
+    if (isNonDwg && !savedRf) {
+      const rfMap = getLocalMap('task_release_finish_map');
+      if (rfMap[card.id]) savedRf = normalizeDate(rfMap[card.id]);
+    }
+    setCards(prev => prev.map(c => {
+      if (c.id !== card.id) return c;
+      const rf = isNonDwg ? savedRf : '';
+      const realFromRf = isNonDwg ? calculateRealJoFromReleaseFinish(c.startDate, rf) : null;
+      return {
+        ...c,
+        typeDrawing: cleanT,
+        releaseFinish: rf,
+        realJo: realFromRf !== null ? realFromRf : c.realJo,
+      };
+    }));
+  };
+
+  const handleQuickSaveReleaseFinish = async (card: JobCardRow, newVal: string) => {
+    if (isFinalLocked) return;
+    const trimmed = newVal.trim();
+    if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
+      const { error } = await supabase.from('job_cards').update({ release_finish: trimmed }).eq('id', card.id);
+      if (error) {
+        const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+        if (!msg.includes('release_finish')) {
+          alert('Gagal menyimpan Release Finish: ' + error.message);
+          return;
+        }
+      }
+    }
+    try {
+      const map = JSON.parse(localStorage.getItem('task_release_finish_map') || '{}');
+      map[card.id] = trimmed;
+      localStorage.setItem('task_release_finish_map', JSON.stringify(map));
+    } catch {}
+    setCards(prev => prev.map(c => {
+      if (c.id !== card.id) return c;
+      const normRf = normalizeDate(trimmed);
+      const realFromRf = calculateRealJoFromReleaseFinish(c.startDate, normRf);
+      return {
+        ...c,
+        releaseFinish: normRf,
+        realJo: realFromRf !== null ? realFromRf : c.realJo,
+      };
+    }));
+    setEditingReleaseFinishId(null);
+    setEditingReleaseFinishVal('');
+  };
+
+  const handleQuickSaveScore = async (card: JobCardRow, rawVal: string) => {
+    if (isFinalLocked) return;
+    const trimmed = rawVal.trim();
+    const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
+    if (numVal !== null && (isNaN(numVal) || numVal < 1 || numVal > 100)) {
+      alert('Masukkan nilai Score antara 1 sampai 100.');
+      return;
+    }
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const autoReleaseFinish = numVal === 100
+      ? (String(card.releaseFinish || '').trim() || todayIso)
+      : card.releaseFinish;
+
+    if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
+      const updateObj: any = { score: numVal };
+      if (numVal === 100 && autoReleaseFinish) {
+        updateObj.release_finish = autoReleaseFinish;
+      }
+      const { error } = await supabase.from('job_cards').update(updateObj).eq('id', card.id);
+      if (error) {
+        const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+        if (msg.includes('release_finish')) {
+          delete updateObj.release_finish;
+          const retry = await supabase.from('job_cards').update(updateObj).eq('id', card.id);
+          if (retry.error) {
+            const { error: fallbackErr } = await supabase
+              .from('job_cards')
+              .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+              .eq('id', card.id);
+            if (fallbackErr) {
+              alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+              return;
+            }
+          }
+        } else {
+          const { error: fallbackErr } = await supabase
+            .from('job_cards')
+            .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+            .eq('id', card.id);
+          if (fallbackErr) {
+            alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+            return;
+          }
+        }
+      }
+    }
+    if (numVal === 100 && autoReleaseFinish) {
+      try {
+        const map = JSON.parse(localStorage.getItem('task_release_finish_map') || '{}');
+        map[card.id] = autoReleaseFinish;
+        localStorage.setItem('task_release_finish_map', JSON.stringify(map));
+      } catch {}
+    }
+    setCards(prev => prev.map(c => {
+      if (c.id !== card.id) return c;
+      const nextRf = numVal === 100 && autoReleaseFinish ? autoReleaseFinish : c.releaseFinish;
+      const realFromRf = numVal === 100 && nextRf ? calculateRealJoFromReleaseFinish(c.startDate, nextRf) : null;
+      return {
+        ...c,
+        score: numVal,
+        releaseFinish: nextRf,
+        realJo: realFromRf !== null ? realFromRf : c.realJo,
+      };
+    }));
+    setEditingScoreId(null);
+    setEditingScoreVal('');
+  };
+
+  const applyHoldStatus = async (card: JobCardRow, excluded: boolean, comment: string, holdScore: number | null) => {
+    const cleanComment = excluded ? comment.trim() : '';
+    const cleanHoldScore = excluded ? holdScore : null;
+    if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
+      const payload: any = { is_excluded: excluded, exclude_comment: cleanComment, hold_score: cleanHoldScore };
+      let { error } = await supabase.from('job_cards').update(payload).eq('id', card.id);
+      if (error) {
+        const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+        if (msg.includes('hold_score')) {
+          delete payload.hold_score;
+          const retry = await supabase.from('job_cards').update(payload).eq('id', card.id);
+          error = retry.error;
+        }
+        const msg2 = error ? `${error.message || ''} ${(error as any).details || ''}`.toLowerCase() : '';
+        if (error && !msg2.includes('is_excluded') && !msg2.includes('exclude_comment') && !msg2.includes('hold_score')) {
+          alert('Gagal menyimpan status Hold: ' + error.message);
+          return false;
+        }
+      }
+    }
+    try {
+      const map = JSON.parse(localStorage.getItem('task_excluded_map') || '{}');
+      if (excluded) map[card.id] = { excluded: true, comment: cleanComment, holdScore: cleanHoldScore };
+      else delete map[card.id];
+      localStorage.setItem('task_excluded_map', JSON.stringify(map));
+    } catch {}
+    setCards(prev => prev.map(c => c.id === card.id ? { ...c, isExcluded: excluded, excludeComment: cleanComment, holdScore: cleanHoldScore } : c));
+    return true;
+  };
+
+  const handleToggleHoldClick = async (card: JobCardRow) => {
+    if (isFinalLocked) return;
+    if (card.isExcluded) {
+      await applyHoldStatus(card, false, '', null);
+    } else {
+      setHoldingCard(card);
+      setHoldScoreInput(typeof card.holdScore === 'number' && !isNaN(card.holdScore) ? String(card.holdScore) : '');
+      setHoldCommentInput(card.excludeComment || '');
+    }
+  };
+
+  const handleConfirmHold = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!holdingCard) return;
+    const numScore = Number(holdScoreInput.trim().replace(',', '.'));
+    if (holdScoreInput.trim() === '' || isNaN(numScore) || numScore < 1 || numScore > 99) {
+      alert('Masukkan nilai Score / Progress antara 1 sampai 99.');
+      return;
+    }
+    const ok = await applyHoldStatus(holdingCard, true, holdCommentInput, numScore);
+    if (ok) {
+      setHoldingCard(null);
+      setHoldScoreInput('');
+      setHoldCommentInput('');
+    }
+  };
+
   const pageTitle = activePerson ? activePerson.name
     : activeBiro ? activeBiro.name
     : activeDept ? activeDept.name
@@ -1743,6 +2208,43 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <ArrowLeft className="w-3.5 h-3.5" /> Ke Portal
               </button>
             )}
+            <button
+              onClick={handleToggleFinalLock}
+              disabled={isFinalLocked}
+              title={
+                isFinalLocked
+                  ? `KPI sudah Final${finalLock.lockedBy ? ` oleh ${finalLock.lockedBy}` : ''} — Rendal & Kabiro tidak bisa mengedit`
+                  : 'Tandai KPI sebagai Final (kunci edit untuk Rendal & Kabiro)'
+              }
+              className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
+                isFinalLocked
+                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
+                  : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
+            </button>
+            <button
+              onClick={() => {
+                const next = !showAllPersonnel;
+                setShowAllPersonnel(next);
+                if (next) {
+                  setSelectedDept(null);
+                  setSelectedBiro(null);
+                  setSelectedPerson(null);
+                }
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold border cursor-pointer transition flex items-center gap-1.5 ${
+                showAllPersonnel
+                  ? 'bg-slate-700 hover:bg-slate-600 text-white border-slate-600'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
+              }`}
+              title="Tampilkan / sembunyikan peringkat KPI seluruh personel"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>{showAllPersonnel ? 'Tutup Personel' : `Lihat Semua Personel (${allPersons.length})`}</span>
+            </button>
             <button onClick={loadData} title="Muat ulang data"
               className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md border border-slate-700 cursor-pointer transition">
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -1823,7 +2325,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <ProjectBarChart key="division" className="lg:col-span-8" title="KPI per proyek — Divisi Desain" rows={divisionProjects} />
             </div>
 
-            {/* Tombol & Panel Peringkat KPI Seluruh Personel Divisi Desain */}
+            {/* Panel Peringkat KPI Seluruh Personel Divisi Desain */}
+            {showAllPersonnel && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-2.5">
@@ -1835,57 +2338,41 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  {showAllPersonnel && (
-                    <>
-                      <input
-                        type="text"
-                        value={personnelSearch}
-                        onChange={(e) => setPersonnelSearch(e.target.value)}
-                        placeholder="Cari nama, biro, departemen..."
-                        className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500 w-56"
-                      />
-                      <button
-                        onClick={() => setPersonnelSortOrder(prev => (prev === 'desc' ? 'asc' : 'desc'))}
-                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
-                        title="Balik urutan peringkat KPI"
-                      >
-                        <ArrowUpDown className="w-3.5 h-3.5" />
-                        {personnelSortOrder === 'desc' ? 'Tertinggi → Terendah' : 'Terendah → Tertinggi'}
-                      </button>
-                      <button
-                        onClick={exportPersonnelExcel}
-                        className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
-                        title="Download Peringkat KPI ke file Excel (.xlsx)"
-                      >
-                        <FileSpreadsheet className="w-3.5 h-3.5" />
-                        Export Excel
-                      </button>
-                      <button
-                        onClick={exportPersonnelPdf}
-                        className="px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
-                        title="Download Peringkat KPI ke file PDF (.pdf)"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        Export PDF
-                      </button>
-                    </>
-                  )}
+                  <input
+                    type="text"
+                    value={personnelSearch}
+                    onChange={(e) => setPersonnelSearch(e.target.value)}
+                    placeholder="Cari nama, biro, departemen..."
+                    className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500 w-56"
+                  />
                   <button
-                    onClick={() => setShowAllPersonnel(prev => !prev)}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition flex items-center gap-1.5 ${
-                      showAllPersonnel
-                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                        : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
-                    }`}
+                    onClick={() => setPersonnelSortOrder(prev => (prev === 'desc' ? 'asc' : 'desc'))}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Balik urutan peringkat KPI"
                   >
-                    <Users className="w-3.5 h-3.5" />
-                    {showAllPersonnel ? 'Sembunyikan Daftar Personel' : `Lihat Semua Personel (${allPersons.length})`}
+                    <ArrowUpDown className="w-3.5 h-3.5" />
+                    {personnelSortOrder === 'desc' ? 'Tertinggi → Terendah' : 'Terendah → Tertinggi'}
+                  </button>
+                  <button
+                    onClick={exportPersonnelExcel}
+                    className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Download Peringkat KPI ke file Excel (.xlsx)"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Export Excel
+                  </button>
+                  <button
+                    onClick={exportPersonnelPdf}
+                    className="px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Download Peringkat KPI ke file PDF (.pdf)"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Export PDF
                   </button>
                 </div>
               </div>
 
-              {showAllPersonnel && (
-                <div className="space-y-2 pt-2 border-t border-slate-800 max-h-[540px] overflow-y-auto pr-1">
+              <div className="space-y-2 pt-2 border-t border-slate-800 max-h-[540px] overflow-y-auto pr-1">
                   {sortedAllPersons.length === 0 ? (
                     <div className="text-xs text-slate-500 italic py-6 text-center">Tidak ada personel yang cocok dengan pencarian.</div>
                   ) : (
@@ -1937,8 +2424,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     })
                   )}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {deptScores.map(d => (
@@ -2086,9 +2573,49 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="text-xs font-bold text-white">A · Efisiensi JO</div>
                 <div className="text-[11px] text-slate-400">
                   {activePerson.a === null
-                    ? 'Belum ada jobcard dengan Plan Finish & Release Date'
-                    : 'Klasifikasi Plan Finish vs Release × Ts Bulanan'}
+                    ? 'Belum ada jobcard dengan Plan JO & Release Date'
+                    : 'Klik Drawing / Non Drawing untuk detail tiap jobcard'}
                 </div>
+                {(activePerson.efisiensiDrawingCount > 0 || activePerson.efisiensiNonDrawingCount > 0) && (
+                  <div className="w-full pt-2.5 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setEfisiensiDetailModal({
+                        kind: 'drawing',
+                        personName: activePerson.name,
+                        items: activePerson.efisiensiCardDetails.filter(d => d.isDrawing),
+                      })}
+                      className="bg-slate-950 border border-slate-800 hover:border-emerald-500/60 hover:bg-emerald-500/5 rounded-xl px-3 py-2.5 transition cursor-pointer text-center"
+                      title="Klik untuk melihat detail nilai Efisiensi JO tiap jobcard Drawing"
+                    >
+                      <div className="text-slate-400 text-xs font-semibold">Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-emerald-400 mt-0.5">
+                        {activePerson.efisiensiDrawingPct !== null ? `${Math.round(activePerson.efisiensiDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
+                        {activePerson.efisiensiDrawingCount} item · Detail
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEfisiensiDetailModal({
+                        kind: 'non-drawing',
+                        personName: activePerson.name,
+                        items: activePerson.efisiensiCardDetails.filter(d => !d.isDrawing),
+                      })}
+                      className="bg-slate-950 border border-slate-800 hover:border-teal-500/60 hover:bg-teal-500/5 rounded-xl px-3 py-2.5 transition cursor-pointer text-center"
+                      title="Klik untuk melihat detail nilai Efisiensi JO tiap jobcard Non Drawing"
+                    >
+                      <div className="text-slate-400 text-xs font-semibold">Non Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-teal-400 mt-0.5">
+                        {activePerson.efisiensiNonDrawingPct !== null ? `${Math.round(activePerson.efisiensiNonDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
+                        {activePerson.efisiensiNonDrawingCount} item · Detail
+                      </div>
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
                 <Donut value={activePerson.b} size={130} color="#fbbf24" text={activePerson.b === null ? '—' : `${Math.round(activePerson.b)}%`} />
@@ -2478,6 +3005,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2 px-2.5">Plan Finish</th>
                                 <th className="py-2 px-2.5 text-cyan-300">Release</th>
                                 <th className="py-2 px-2.5">Status</th>
+                                {!isFinalLocked && <th className="py-2 px-2.5 text-center w-14">Aksi</th>}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -2492,9 +3020,22 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2 px-2.5">
-                                      <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
-                                        {c.typeDrawing || 'Drawing'}
-                                      </span>
+                                      {isFinalLocked ? (
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
+                                          {c.typeDrawing || 'Drawing'}
+                                        </span>
+                                      ) : (
+                                        <select
+                                          value={c.typeDrawing || 'Drawing'}
+                                          onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                          className="text-[11px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30 cursor-pointer focus:outline-none"
+                                          title="Ubah Type Pekerjaan"
+                                        >
+                                          {TASK_TYPE_OPTIONS.map(opt => (
+                                            <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                          ))}
+                                        </select>
+                                      )}
                                     </td>
                                     <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                                     <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
@@ -2507,6 +3048,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
                                     </td>
                                     <td className={`py-2 px-2.5 font-semibold ${st.cls}`}>{st.text}</td>
+                                    {!isFinalLocked && (
+                                      <td className="py-2 px-2.5 text-center">
+                                        <button
+                                          onClick={() => handleToggleHoldClick(c)}
+                                          className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30"
+                                          title="Aktif (Klik untuk Hold & isi nilai Score)"
+                                        >
+                                          <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
+                                        </button>
+                                      </td>
+                                    )}
                                   </tr>
                                 );
                               })}
@@ -2538,6 +3090,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2 px-2.5 text-teal-400">Release Finish</th>
                                 <th className="py-2 px-2.5 text-purple-400">Score</th>
                                 <th className="py-2 px-2.5">Status</th>
+                                {!isFinalLocked && <th className="py-2 px-2.5 text-center w-14">Aksi</th>}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -2552,14 +3105,32 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2 px-2.5">
-                                      <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                                        c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
-                                        c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
-                                        c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                                        'bg-slate-800 text-slate-300 border-slate-700'
-                                      }`}>
-                                        {c.typeDrawing}
-                                      </span>
+                                      {isFinalLocked ? (
+                                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                          c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                          c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                          c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                          'bg-slate-800 text-slate-300 border-slate-700'
+                                        }`}>
+                                          {c.typeDrawing}
+                                        </span>
+                                      ) : (
+                                        <select
+                                          value={c.typeDrawing || 'Drawing'}
+                                          onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                          className={`text-[11px] px-1.5 py-0.5 rounded font-medium border cursor-pointer focus:outline-none ${
+                                            c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                            c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                            c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                            'bg-slate-800 text-slate-300 border-slate-700'
+                                          }`}
+                                          title="Ubah Type Pekerjaan"
+                                        >
+                                          {TASK_TYPE_OPTIONS.map(opt => (
+                                            <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                          ))}
+                                        </select>
+                                      )}
                                     </td>
                                     <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                                     <td className="py-2 px-2.5 text-slate-200">{c.taskName}</td>
@@ -2568,19 +3139,102 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{c.realJo ? Math.round(c.realJo * 100) / 100 : '-'}</td>
                                     <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.startDate)}</td>
                                     <td className="py-2 px-2.5 font-mono">{formatDisplayDate(c.endDate)}</td>
-                                    <td className="py-2 px-2.5 font-mono text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</td>
-                                    <td className="py-2 px-2.5 font-mono">
-                                      {typeof c.score === 'number' && !isNaN(c.score) ? (
-                                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                          {Math.round(c.score * 10) / 10}%
-                                        </span>
+                                    <td className="py-2 px-2.5 font-mono text-[11px]">
+                                      {!isFinalLocked && editingReleaseFinishId === c.id ? (
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            type="date"
+                                            value={editingReleaseFinishVal}
+                                            onChange={(e) => setEditingReleaseFinishVal(e.target.value)}
+                                            style={{ colorScheme: 'dark' }}
+                                            className="px-1.5 py-0.5 bg-slate-900 border border-teal-500 rounded text-xs text-white"
+                                            autoFocus
+                                          />
+                                          <button onClick={() => handleQuickSaveReleaseFinish(c, editingReleaseFinishVal)} className="p-1 text-emerald-400 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Release Finish">
+                                            <Check className="w-3 h-3" />
+                                          </button>
+                                          <button onClick={() => setEditingReleaseFinishId(null)} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        </div>
                                       ) : (
-                                        <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
+                                        <div className="flex items-center gap-1.5 group">
+                                          <span className="text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</span>
+                                          {!isFinalLocked && (
+                                            <button
+                                              onClick={() => { setEditingReleaseFinishId(c.id); setEditingReleaseFinishVal(c.releaseFinish || ''); }}
+                                              className="p-0.5 rounded text-slate-400 hover:text-teal-300 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100"
+                                              title="Edit Tanggal Release Finish (1 hari = 8 jam Real JO)"
+                                            >
+                                              <Pencil className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2 px-2.5 font-mono">
+                                      {!isFinalLocked && editingScoreId === c.id ? (
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            max={100}
+                                            step="0.1"
+                                            value={editingScoreVal}
+                                            onChange={(e) => setEditingScoreVal(e.target.value)}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter') handleQuickSaveScore(c, editingScoreVal);
+                                              if (e.key === 'Escape') { setEditingScoreId(null); setEditingScoreVal(''); }
+                                            }}
+                                            placeholder="1-100"
+                                            className="w-16 px-1.5 py-0.5 bg-slate-900 border border-purple-500 rounded text-xs text-white font-mono"
+                                            autoFocus
+                                          />
+                                          <button onClick={() => handleQuickSaveScore(c, editingScoreVal)} className="p-1 text-emerald-400 hover:bg-emerald-500/20 rounded cursor-pointer" title="Simpan Score">
+                                            <Check className="w-3 h-3" />
+                                          </button>
+                                          <button onClick={() => { setEditingScoreId(null); setEditingScoreVal(''); }} className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer" title="Batal">
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <div className="flex items-center gap-1.5 group">
+                                          {typeof c.score === 'number' && !isNaN(c.score) ? (
+                                            <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                              {Math.round(c.score * 10) / 10}%
+                                            </span>
+                                          ) : (
+                                            <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
+                                          )}
+                                          {!isFinalLocked && (
+                                            <button
+                                              onClick={() => {
+                                                setEditingScoreId(c.id);
+                                                setEditingScoreVal(typeof c.score === 'number' && !isNaN(c.score) ? String(c.score) : '');
+                                              }}
+                                              className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
+                                              title="Edit Nilai Score (1–100; jika 100 otomatis isi Release Finish hari ini)"
+                                            >
+                                              <Pencil className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                        </div>
                                       )}
                                     </td>
                                     <td className={`py-2 px-2.5 font-semibold ${typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
                                       {typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
                                     </td>
+                                    {!isFinalLocked && (
+                                      <td className="py-2 px-2.5 text-center">
+                                        <button
+                                          onClick={() => handleToggleHoldClick(c)}
+                                          className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30"
+                                          title="Aktif (Klik untuk Hold & isi nilai Score)"
+                                        >
+                                          <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
+                                        </button>
+                                      </td>
+                                    )}
                                   </tr>
                                 );
                               })}
@@ -2611,6 +3265,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2 px-2.5">Plan Finish</th>
                                 <th className="py-2 px-2.5 text-purple-400">Score</th>
                                 <th className="py-2 px-2.5">Status</th>
+                                {!isFinalLocked && <th className="py-2 px-2.5 text-center w-14">Aksi</th>}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -2624,14 +3279,32 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2 px-2.5">
-                                      <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                                        c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
-                                        c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
-                                        c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                                        'bg-blue-500/10 text-blue-300 border-blue-500/30'
-                                      }`}>
-                                        {c.typeDrawing || 'Drawing'}
-                                      </span>
+                                      {isFinalLocked ? (
+                                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                          c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                          c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                          c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                          'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                        }`}>
+                                          {c.typeDrawing || 'Drawing'}
+                                        </span>
+                                      ) : (
+                                        <select
+                                          value={c.typeDrawing || 'Drawing'}
+                                          onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                          className={`text-[11px] px-1.5 py-0.5 rounded font-medium border cursor-pointer focus:outline-none ${
+                                            c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                            c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                            c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                            'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                          }`}
+                                          title="Ubah Type Pekerjaan"
+                                        >
+                                          {TASK_TYPE_OPTIONS.map(opt => (
+                                            <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                          ))}
+                                        </select>
+                                      )}
                                     </td>
                                     <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                                     <td className="py-2 px-2.5 text-slate-200">
@@ -2657,6 +3330,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       )}
                                     </td>
                                     <td className="py-2 px-2.5 font-semibold text-rose-400">HOLD</td>
+                                    {!isFinalLocked && (
+                                      <td className="py-2 px-2.5 text-center">
+                                        <button
+                                          onClick={() => handleToggleHoldClick(c)}
+                                          className="p-1.5 rounded border transition cursor-pointer bg-rose-500/20 border-rose-500/50 hover:bg-rose-500/30"
+                                          title={`HOLD${typeof c.holdScore === 'number' ? ` (Score: ${Math.round(c.holdScore * 10) / 10}%)` : ''}${c.excludeComment ? ` · ${c.excludeComment}` : ''} — Klik untuk lepas Hold`}
+                                        >
+                                          <span className="block w-2.5 h-2.5 rounded-full bg-rose-500" />
+                                        </button>
+                                      </td>
+                                    )}
                                   </tr>
                                 );
                               })}
@@ -2756,6 +3440,157 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 Tutup
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Modal Detail Efisiensi JO Tiap Jobcard (Drawing / Non Drawing) */}
+      {efisiensiDetailModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEfisiensiDetailModal(null)}
+        >
+          <div
+            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Detail Nilai Efisiensi JO — {efisiensiDetailModal.kind === 'drawing' ? 'Drawing' : 'Non Drawing'}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  {efisiensiDetailModal.personName} · {efisiensiDetailModal.items.length} Jobcard
+                </p>
+              </div>
+              <button onClick={() => setEfisiensiDetailModal(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-auto flex-1">
+              {efisiensiDetailModal.items.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500 italic">
+                  Tidak ada jobcard {efisiensiDetailModal.kind === 'drawing' ? 'Drawing' : 'Non Drawing'}.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-slate-800">
+                      <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
+                      <th className="py-2 px-2.5">Type</th>
+                      <th className="py-2 px-2.5">Proyek</th>
+                      <th className="py-2 px-2.5">Deskripsi</th>
+                      <th className="py-2 px-2.5">Bulan</th>
+                      <th className="py-2 px-2.5 text-right">Plan JO</th>
+                      <th className="py-2 px-2.5 text-right">Real JO</th>
+                      <th className="py-2 px-2.5 text-right">x (Plan-Real)</th>
+                      <th className="py-2 px-2.5 text-right">Nilai y / Hold</th>
+                      <th className="py-2 px-2.5 text-right">TS</th>
+                      <th className="py-2 px-2.5 text-right text-emerald-400">Hasil</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 text-slate-300">
+                    {efisiensiDetailModal.items.map(item => {
+                      const diffX = item.plannedJo - item.realJo;
+                      return (
+                        <tr key={item.id} className="hover:bg-slate-950/50">
+                          <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{item.kodeJc || '-'}</td>
+                          <td className="py-2 px-2.5 text-[11px]">{item.type}</td>
+                          <td className="py-2 px-2.5 text-emerald-400 font-mono">{item.project}</td>
+                          <td className="py-2 px-2.5 text-slate-200 max-w-[220px] truncate" title={item.taskName}>{item.taskName}</td>
+                          <td className="py-2 px-2.5 text-slate-400">{item.month}</td>
+                          <td className="py-2 px-2.5 text-right font-mono text-violet-300">{item.plannedJo || '-'}</td>
+                          <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{item.realJo ? Math.round(item.realJo * 100) / 100 : 0}</td>
+                          <td className="py-2 px-2.5 text-right font-mono">
+                            {item.isHeld ? <span className="text-rose-400 text-[10px] font-bold">HOLD</span> : (item.plannedJo > 0 ? Math.round(diffX * 100) / 100 : '-')}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono text-cyan-300">
+                            {item.baseScore !== null ? `${Math.round(item.baseScore * 10) / 10}%` : <span className="text-rose-400">Error</span>}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono text-indigo-300">
+                            {item.tsScore !== null ? `${Math.round(item.tsScore * 10) / 10}%` : '-'}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono font-bold text-emerald-400">
+                            {item.finalScore !== null ? `${Math.round(item.finalScore * 10) / 10}%` : <span className="text-rose-400 font-normal">Error</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex justify-end">
+              <button
+                onClick={() => setEfisiensiDetailModal(null)}
+                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Hold Jobcard & Isi Score */}
+      {holdingCard && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
+                <h3 className="text-sm font-bold text-white">Hold Jobcard &amp; Isi Nilai Score</h3>
+              </div>
+              <button onClick={() => setHoldingCard(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmHold} className="p-5 space-y-3.5 text-xs">
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1">
+                <div className="text-[11px] font-mono text-amber-300 font-bold">{holdingCard.kodeJc || '(Tanpa Kode Jobcard)'} · {holdingCard.project}</div>
+                <div className="text-slate-300">{holdingCard.taskName}</div>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1.5">Nilai Score / Progress (%) <span className="text-rose-400">*</span></label>
+                <input
+                  type="number"
+                  min={1}
+                  max={99}
+                  step="0.1"
+                  value={holdScoreInput}
+                  onChange={(e) => setHoldScoreInput(e.target.value)}
+                  placeholder="1 - 99 (contoh: 80)"
+                  required
+                  autoFocus
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono focus:outline-none focus:border-rose-500"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">Efisiensi JO untuk item Hold = Progress (Score) × Nilai TS.</p>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1.5">Alasan / Comment (opsional)</label>
+                <textarea
+                  rows={2}
+                  value={holdCommentInput}
+                  onChange={(e) => setHoldCommentInput(e.target.value)}
+                  placeholder="Contoh: Menunggu revisi klien, hold sementara, dll."
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-rose-500 resize-none"
+                />
+              </div>
+              <div className="pt-2 border-t border-slate-800 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setHoldingCard(null)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-lg cursor-pointer transition"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg cursor-pointer transition"
+                >
+                  Simpan Hold &amp; Score
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

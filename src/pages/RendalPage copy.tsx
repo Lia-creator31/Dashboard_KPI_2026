@@ -3029,16 +3029,16 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let autoJo = formData.jo;
     const cNo = cleanText(selectedNoDwg);
     if (cNo && rowsForThisProj.length > 0) {
-      const currentFormRev = String(formData.rev || '0').trim();
-      const matchWithRev = rowsForThisProj.find(r => cleanText(r.noDwg) === cNo && String(r.rev || '0').trim() === currentFormRev);
-      const matchAny = matchWithRev || rowsForThisProj.find(r => cleanText(r.noDwg) === cNo);
+      const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
+      const matchAny = matchingRows.length > 0 ? matchingRows[matchingRows.length - 1] : undefined;
       if (matchAny) {
         if (matchAny.drawingName) nextName = matchAny.drawingName;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
         if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        if (matchAny.planStart) autoStart = matchAny.planStart;
-        if (matchAny.planFinish) autoEnd = matchAny.planFinish;
-        if (matchAny.jo) autoJo = matchAny.jo;
+        const planRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo);
+        if (matchAny.planStart || planRow?.planStart) autoStart = matchAny.planStart || planRow?.planStart || autoStart;
+        if (matchAny.planFinish || planRow?.planFinish) autoEnd = matchAny.planFinish || planRow?.planFinish || autoEnd;
+        if (matchAny.jo || planRow?.jo) autoJo = matchAny.jo || planRow?.jo || autoJo;
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
       const parts = splitTaskToDrawingParts(selectedNoDwg);
@@ -3077,16 +3077,16 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let autoJo = formData.jo;
     const cName = cleanText(selectedName);
     if (cName && rowsForThisProj.length > 0) {
-      const currentFormRev = String(formData.rev || '0').trim();
-      const matchWithRev = rowsForThisProj.find(r => cleanText(r.drawingName) === cName && String(r.rev || '0').trim() === currentFormRev);
-      const matchAny = matchWithRev || rowsForThisProj.find(r => cleanText(r.drawingName) === cName);
+      const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
+      const matchAny = matchingRows.length > 0 ? matchingRows[matchingRows.length - 1] : undefined;
       if (matchAny) {
         if (matchAny.noDwg) nextNo = matchAny.noDwg;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
         if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        if (matchAny.planStart) autoStart = matchAny.planStart;
-        if (matchAny.planFinish) autoEnd = matchAny.planFinish;
-        if (matchAny.jo) autoJo = matchAny.jo;
+        const planRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo);
+        if (matchAny.planStart || planRow?.planStart) autoStart = matchAny.planStart || planRow?.planStart || autoStart;
+        if (matchAny.planFinish || planRow?.planFinish) autoEnd = matchAny.planFinish || planRow?.planFinish || autoEnd;
+        if (matchAny.jo || planRow?.jo) autoJo = matchAny.jo || planRow?.jo || autoJo;
       }
     } else if (selectedName && !nextNo) {
       const parts = splitTaskToDrawingParts(selectedName);
@@ -3145,25 +3145,55 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const handleQuickSaveScore = async (taskId: string, rawVal: string) => {
     const trimmed = rawVal.trim();
     const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
-    if (numVal !== null && (isNaN(numVal) || numVal < 0 || numVal > 130)) {
-      alert('Masukkan nilai Score antara 0 sampai 130.');
+    if (numVal !== null && (isNaN(numVal) || numVal < 1 || numVal > 100)) {
+      alert('Masukkan nilai Score antara 1 sampai 100.');
       return;
     }
-    const { error } = await supabase.from('job_cards').update({ score: numVal }).eq('id', taskId);
+    const targetTask = allOrganicTasksList.find(t => t.id === taskId);
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const autoReleaseFinish = numVal === 100
+      ? (String(targetTask?.releaseFinish || '').trim() || todayIso)
+      : targetTask?.releaseFinish;
+
+    const updateObj: any = { score: numVal };
+    if (numVal === 100 && autoReleaseFinish) {
+      updateObj.release_finish = autoReleaseFinish;
+    }
+    const { error } = await supabase.from('job_cards').update(updateObj).eq('id', taskId);
     if (error) {
-      const { error: fallbackErr } = await supabase
-        .from('job_cards')
-        .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
-        .eq('id', taskId);
-      if (fallbackErr) {
-        alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
-        return;
+      const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+      if (msg.includes('release_finish')) {
+        delete updateObj.release_finish;
+        const retry = await supabase.from('job_cards').update(updateObj).eq('id', taskId);
+        if (retry.error) {
+          const { error: fallbackErr } = await supabase
+            .from('job_cards')
+            .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+            .eq('id', taskId);
+          if (fallbackErr) {
+            alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+            return;
+          }
+        }
+      } else {
+        const { error: fallbackErr } = await supabase
+          .from('job_cards')
+          .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+          .eq('id', taskId);
+        if (fallbackErr) {
+          alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+          return;
+        }
       }
+    }
+    if (numVal === 100 && autoReleaseFinish) {
+      saveLocalReleaseFinish(taskId, autoReleaseFinish);
     }
     setManualTasks(prev => {
       const next = { ...prev };
       Object.keys(next).forEach(k => {
-        next[k] = next[k].map(t => t.id === taskId ? { ...t, score: numVal } : t);
+        next[k] = next[k].map(t => t.id === taskId ? { ...t, score: numVal, ...(numVal === 100 && autoReleaseFinish ? { releaseFinish: autoReleaseFinish } : {}) } : t);
       });
       return next;
     });
@@ -3236,8 +3266,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     e.preventDefault();
     if (!excludingTask) return;
     const numScore = Number(excludeScoreInput.trim().replace(',', '.'));
-    if (excludeScoreInput.trim() === '' || isNaN(numScore) || numScore < 0 || numScore > 130) {
-      alert('Masukkan nilai Score / Progress antara 0 sampai 130.');
+    if (excludeScoreInput.trim() === '' || isNaN(numScore) || numScore < 1 || numScore > 99) {
+      alert('Masukkan nilai Score / Progress antara 1 sampai 99.');
       return;
     }
     const ok = await applyExcludeStatus(excludingTask.id, true, excludeCommentInput, numScore);
@@ -5030,8 +5060,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                   <div className="flex items-center gap-1">
                                                     <input
                                                       type="number"
-                                                      min={0}
-                                                      max={130}
+                                                      min={1}
+                                                      max={100}
                                                       step="0.1"
                                                       value={editingScoreVal}
                                                       onChange={(e) => setEditingScoreVal(e.target.value)}
@@ -5039,7 +5069,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                         if (e.key === 'Enter') handleQuickSaveScore(task.id, editingScoreVal);
                                                         if (e.key === 'Escape') { setEditingScoreId(null); setEditingScoreVal(''); }
                                                       }}
-                                                      placeholder="0-100"
+                                                      placeholder="1-100"
                                                       className="w-16 px-1.5 py-0.5 bg-slate-900 border border-purple-500 rounded text-xs text-white font-mono"
                                                       autoFocus
                                                     />
@@ -5052,13 +5082,18 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                   </div>
                                                 ) : (
                                                   <div className="flex items-center gap-1.5 group">
-                                                    {typeof task.score === 'number' && !isNaN(task.score) ? (
-                                                      <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
-                                                        {Math.round(task.score * 10) / 10}%
-                                                      </span>
-                                                    ) : (
-                                                      <span className="text-slate-500 italic text-[11px]">Belum dinilai</span>
-                                                    )}
+                                                    {(() => {
+                                                      const dispScore = task.isExcluded && typeof task.holdScore === 'number' && !isNaN(task.holdScore)
+                                                        ? task.holdScore
+                                                        : task.score;
+                                                      return typeof dispScore === 'number' && !isNaN(dispScore) ? (
+                                                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold text-xs">
+                                                          {Math.round(dispScore * 10) / 10}%
+                                                        </span>
+                                                      ) : (
+                                                        <span className="text-slate-500 italic text-[11px]">Belum dinilai</span>
+                                                      );
+                                                    })()}
                                                     <button
                                                       onClick={(e) => {
                                                         e.stopPropagation();
@@ -5066,7 +5101,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                                                         setEditingScoreVal(typeof task.score === 'number' && !isNaN(task.score) ? String(task.score) : '');
                                                       }}
                                                       className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
-                                                      title="Edit Nilai Score"
+                                                      title="Edit Nilai Score (1–100; jika 100 otomatis isi Release Finish hari ini)"
                                                     >
                                                       <Pencil className="w-3 h-3" />
                                                     </button>
@@ -5417,18 +5452,17 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       let newRelease = editFormData.release;
                       let newRev = editFormData.rev;
                       const cNo = cleanText(val);
-                      if (cNo && rows.length > 0) {
-                        const currentEditRev = String(editFormData.rev || '0').trim();
-                        const matchRev = rows.find(r => cleanText(r.noDwg) === cNo && String(r.rev || '0').trim() === currentEditRev);
-                        const matchAny = matchRev || rows.find(r => cleanText(r.noDwg) === cNo);
+                      const matchingRows = rows.filter(r => cleanText(r.noDwg) === cNo);
+                      if (cNo && matchingRows.length > 0) {
+                        const matchAny = matchingRows[matchingRows.length - 1];
                         if (matchAny) {
                           if (matchAny.drawingName) nextName = matchAny.drawingName;
                           if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
-                          if (matchAny.rev) newRev = matchAny.rev;
+                          if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
                         }
                       }
                       const combined = combineDrawingParts(val, nextName);
-                      const matchedRow = rows.find(r => cleanText(r.noDwg) === cNo);
+                      const matchedRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo) || matchingRows[matchingRows.length - 1];
                       setEditFormData(prev => ({
                         ...prev,
                         drawingNumber: val,
@@ -5459,18 +5493,17 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                       let newRelease = editFormData.release;
                       let newRev = editFormData.rev;
                       const cName = cleanText(val);
-                      if (cName && rows.length > 0) {
-                        const currentEditRev = String(editFormData.rev || '0').trim();
-                        const matchRev = rows.find(r => cleanText(r.drawingName) === cName && String(r.rev || '0').trim() === currentEditRev);
-                        const matchAny = matchRev || rows.find(r => cleanText(r.drawingName) === cName);
+                      const matchingRows = rows.filter(r => cleanText(r.drawingName) === cName);
+                      if (cName && matchingRows.length > 0) {
+                        const matchAny = matchingRows[matchingRows.length - 1];
                         if (matchAny) {
                           if (matchAny.noDwg) nextNo = matchAny.noDwg;
                           if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
-                          if (matchAny.rev) newRev = matchAny.rev;
+                          if (matchAny.rev !== undefined && matchAny.rev !== '') newRev = matchAny.rev;
                         }
                       }
                       const combined = combineDrawingParts(nextNo, val);
-                      const matchedRow = rows.find(r => cleanText(r.drawingName) === cName);
+                      const matchedRow = matchingRows.find(r => r.planStart || r.planFinish || r.jo) || matchingRows[matchingRows.length - 1];
                       setEditFormData(prev => ({
                         ...prev,
                         drawingNumber: nextNo,
@@ -5875,12 +5908,12 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
                 <label className="block text-slate-300 font-semibold mb-1.5">Nilai Score / Progress (%) <span className="text-rose-400">*</span></label>
                 <input
                   type="number"
-                  min={0}
-                  max={130}
+                  min={1}
+                  max={99}
                   step="0.1"
                   value={excludeScoreInput}
                   onChange={(e) => setExcludeScoreInput(e.target.value)}
-                  placeholder="Contoh: 80"
+                  placeholder="1 - 99 (contoh: 80)"
                   required
                   autoFocus
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono focus:outline-none focus:border-rose-500"
