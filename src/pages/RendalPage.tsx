@@ -4651,30 +4651,30 @@ const isEditDrawingNumberExisting = useMemo(() => {
         {accessMode === 'organik' && !selectedDept && !selectedFormBiro && (
           <div className="space-y-5">
             {/* Baris Judul & Navigasi Utama */}
-            <div className="flex items-center justify-between border-b border-slate-800 pb-4 flex-wrap gap-3">
+            <div className="organik-page-toolbar flex items-center justify-between border-b border-slate-800 pb-4 flex-wrap gap-3">
               <div>
                 <h2 className="text-lg font-bold text-white">Departemen Divisi Desain</h2>
                 <span className="text-xs text-slate-400">Penugasan &amp; Monitoring Pegawai Organik (PKWTT &amp; PKWT)</span>
               </div>
-              <div className="organik-toolbar flex items-center gap-2 flex-wrap">
+              <div className="organik-toolbar flex items-center gap-2.5 flex-wrap">
                 <button
                   onClick={() => setShowKpi(true)}
-                  className="organik-toolbar-action organik-toolbar-kpi min-h-11 px-3.5 border border-slate-700 bg-[#111927] hover:bg-[#172235] hover:border-cyan-400/70 text-slate-300 hover:text-white text-[11px] uppercase tracking-wide flex items-center gap-2 cursor-pointer transition"
+                  className="organik-toolbar-action kpi-toolbar-btn-primary min-h-9 px-5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 cursor-pointer shadow-md"
                   title="Buka Dashboard KPI Individual"
                 >
-                  <TrendingUp className="w-3.5 h-3.5" /> Dashboard KPI
+                  <TrendingUp className="w-4 h-4" /> Dashboard KPI
                 </button>
                 <button
                   onClick={() => setShowRekapDivisi(true)}
-                  className="organik-toolbar-action organik-toolbar-attendance min-h-11 px-3.5 border border-slate-700 bg-[#111927] hover:bg-[#172235] hover:border-slate-500 text-slate-300 hover:text-white text-[11px] uppercase tracking-wide flex items-center gap-2 cursor-pointer transition"
+                  className="organik-toolbar-action kpi-toolbar-btn-secondary min-h-9 px-5 py-2 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer shadow-md"
                   title="Buka Rekap Absensi & Cuti Divisi Desain"
                 >
-                  <Clock className="w-3.5 h-3.5 text-sky-400" /> Rekap Absensi Divisi
+                  <Clock className="w-4 h-4 kpi-toolbar-attendance-icon" /> Rekap Absensi Divisi
                 </button>
                 <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 kpi-toolbar-search-icon" />
                   <input type="text" placeholder="Cari departemen..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
-                    className="pl-8 pr-3 py-1.5 bg-slate-900 border border-slate-700 rounded-md text-xs text-white focus:outline-none focus:border-blue-500 w-48" />
+                    className="organik-toolbar-search pl-8 pr-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500 w-48 min-h-9" />
                 </div>
               </div>
             </div>

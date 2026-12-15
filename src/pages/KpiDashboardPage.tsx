@@ -263,10 +263,10 @@ function avg(values: (number | null)[]): number | null {
 
 function getCategory(score: number | null): { label: string; color: string } {
   if (score === null) return { label: 'Belum Lengkap', color: '#64748b' };
-  if (score >= 90) return { label: 'Excellent', color: '#34d399' };
-  if (score >= 80) return { label: 'Good', color: '#4cc2ff' };
-  if (score >= 70) return { label: 'Fair', color: '#fbbf24' };
-  return { label: 'Poor', color: '#fb7185' };
+  if (score >= 90) return { label: 'Excellent', color: '#10B981' };
+  if (score >= 80) return { label: 'Good', color: '#2563EB' };
+  if (score >= 70) return { label: 'Fair', color: '#F59E0B' };
+  return { label: 'Poor', color: '#EF4444' };
 }
 
 const fmt = (v: number | null, digits = 1) => (v === null ? '—' : v.toFixed(digits).replace(/\.0$/, ''));
@@ -870,10 +870,10 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
   const pctOf = (plan: number, real: number) => (plan > 0 ? (real / plan) * 100 : null);
 
   return (
-    <div className={`bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 min-w-0 flex flex-col ${className}`}>
+    <div className={`bg-white border border-slate-200 rounded-2xl p-5 space-y-3 min-w-0 flex flex-col shadow-sm ${className}`}>
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <h2 className="text-sm font-bold text-white flex items-center gap-2">
-          <Layers className="w-4 h-4 text-blue-400" /> {title} ({rows.length} proyek)
+        <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+          <Layers className="w-4 h-4 text-blue-600" /> {title} ({rows.length} proyek)
         </h2>
         <span className="text-[10px] text-slate-500">Rata-rata KPI individu per proyek · klik batang untuk detail Plan JO &amp; Real JO</span>
       </div>
@@ -908,7 +908,7 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                       {r.kpi !== null ? (
                         <>
                           <div className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[44px] rounded-t-md ${isSel ? 'ring-2 ring-blue-600' : ''}`}
-                            style={{ height: `${barPct}%`, background: cat.color }} />
+                            style={{ height: `${barPct}%`, background: '#10B981' }} />
                           <div className="absolute left-0 right-0 flex justify-center pointer-events-none"
                             style={{ bottom: `calc(${barPct}% + 4px)` }}>
                             <span className="kpi-bar-value text-[11px] font-extrabold px-1">
@@ -943,7 +943,7 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
         const pct = pctOf(detail.plan, detail.real);
         const over = pct !== null && pct > 100;
         return (
-          <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-4">
+          <div className="kpi-table-card overflow-x-auto p-5 bg-slate-950 border border-slate-800 rounded-xl space-y-3 shadow-xs">
             <div className="flex items-center justify-between gap-3">
               <div className="font-mono font-bold text-emerald-400 text-sm">{detail.r.project}</div>
               <button onClick={() => setSelected(null)}
@@ -1721,10 +1721,10 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const legend = [
-    { label: 'Excellent', range: '≥ 90', color: '#34d399' },
-    { label: 'Good', range: '80–89', color: '#4cc2ff' },
-    { label: 'Fair', range: '70–79', color: '#fbbf24' },
-    { label: 'Poor', range: '< 70', color: '#fb7185' },
+    { label: 'Excellent', range: '≥ 90', color: '#10B981' },
+    { label: 'Good', range: '80–89', color: '#2563EB' },
+    { label: 'Fair', range: '70–79', color: '#F59E0B' },
+    { label: 'Poor', range: '< 70', color: '#EF4444' },
   ];
 
   const cardStatus = (c: JobCardRow): { text: string; cls: string } => {
@@ -1901,34 +1901,34 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen font-sans">
-      <header className="sticky top-0 z-30 bg-[#0b111e]/95 backdrop-blur border-b border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="p-1.5 bg-blue-600/15 border border-blue-500/30 rounded-md text-blue-400"><Building2 className="w-4 h-4" /></div>
-            <span className="font-bold text-sm text-white tracking-tight">DIVISI DESAIN</span>
-            <span className="text-slate-700">|</span>
-            <span className="text-xs font-medium text-slate-300">Dashboard KPI Individual</span>
+      <header className="kpi-header sticky top-0 z-30 bg-[#0b111e]/95 backdrop-blur border-b border-slate-800 shadow-sm">
+        <div className="w-full px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-blue-600/15 border border-blue-500/30 rounded-lg text-blue-400"><Building2 className="w-4 h-4" /></div>
+            <span className="font-extrabold text-sm text-white tracking-wide">DIVISI DESAIN</span>
+            <span className="text-slate-600">/</span>
+            <span className="text-xs font-semibold text-slate-300">Dashboard KPI Individual</span>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400 hidden sm:inline mr-1">{user.nama}</span>
+          <div className="flex items-center gap-2.5">
+            <span className="text-xs text-slate-400 hidden sm:inline mr-1 font-medium">{user.nama}</span>
             {onBack && (
               <button onClick={onBack}
-                className="kpi-portal-button px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition flex items-center gap-1">
+                className="kpi-portal-button px-3.5 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 cursor-pointer transition flex items-center gap-1.5 shadow-xs">
                 <ArrowLeft className="w-3.5 h-3.5" /> Ke Portal
               </button>
             )}
             <button onClick={loadData} title="Muat ulang data"
-              className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md border border-slate-700 cursor-pointer transition">
+              className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700 cursor-pointer transition shadow-xs">
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             </button>
-            <button onClick={onLogout} className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-rose-600/20 text-slate-300 hover:text-rose-300 rounded-md border border-slate-700 hover:border-rose-500/30 cursor-pointer transition">
+            <button onClick={onLogout} className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-rose-600/20 text-slate-300 hover:text-rose-300 rounded-lg border border-slate-700 hover:border-rose-500/30 cursor-pointer transition shadow-xs">
               Keluar
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 py-8 space-y-6">
+      <main className="w-full px-6 py-6 space-y-6">
         {/* Judul + filter */}
         <div className="relative border-b border-slate-800 pb-7 flex items-end justify-between flex-wrap gap-5">
           <div className="kpi-title-mark absolute right-0 top-[-1.5rem] text-[8rem] leading-none font-black text-amber-400/20 select-none pointer-events-none">KPI</div>
@@ -1990,7 +1990,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         {!isLoading && !selectedDept && (
           <>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center text-center gap-4">
+            <div className="lg:col-span-4 kpi-hero-card bg-slate-900 border border-slate-800 rounded-2xl p-6 flex flex-col items-center text-center gap-5">
               <Donut value={divisionKpi} size={150} color={getCategory(divisionKpi).color} text={fmt(divisionKpi, 0)} />
               <div className="space-y-1">
                 <div className="text-xs text-slate-400">Rata-rata KPI seluruh divisi</div>
@@ -2034,18 +2034,18 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       </button>
                       <button
                         onClick={exportPersonnelExcel}
-                        className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                        className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition shadow-xs"
                         title="Download Peringkat KPI ke file Excel (.xlsx)"
                       >
-                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                         Export Excel
                       </button>
                       <button
                         onClick={exportPersonnelPdf}
-                        className="px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                        className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition shadow-xs"
                         title="Download Peringkat KPI ke file PDF (.pdf)"
                       >
-                        <FileText className="w-3.5 h-3.5" />
+                        <FileText className="w-3.5 h-3.5 text-rose-600" />
                         Export PDF
                       </button>
                     </>
@@ -2102,8 +2102,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                               <ChevronRight className="w-4 h-4 text-slate-500" />
                             </div>
                           </div>
-                          <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
-                            <div className="h-2 rounded-full" style={{ width: `${Math.max(0, Math.min(100, p.kpi ?? 0))}%`, background: cat.color }} />
+                          <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                            <div className="h-2 rounded-full" style={{ width: `${Math.max(0, Math.min(100, p.kpi ?? 0))}%`, background: '#10B981' }} />
                           </div>
                           <div className="text-[11px] text-slate-500">
                             A {fmt(p.a)}{p.a !== null && '%'} · B {fmt(p.b)}{p.b !== null && '%'}
@@ -2123,7 +2123,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {deptScores.map(d => (
                 <div key={d.id} onClick={() => setSelectedDept(d.id)}
-                  className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl p-5 cursor-pointer transition flex flex-col items-center gap-3">
+                                  className="kpi-dept-card bg-slate-900 border border-slate-800 rounded-2xl p-5 cursor-pointer transition-all duration-150 flex flex-col items-center gap-3">
                   <div className="w-full flex items-center justify-between gap-2">
                     <h3 className="font-bold text-sm text-white">{d.name}</h3>
                     <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
@@ -2176,7 +2176,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 const cat = getCategory(b.kpi);
                 return (
                   <div key={b.id} onClick={() => setSelectedBiro(b.id)}
-                    className="p-3.5 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2.5 shadow-xs">
+                                      className="kpi-biro-card p-4 bg-slate-950 border border-slate-800 rounded-xl cursor-pointer transition-all duration-150 space-y-2.5">
                     <div className="flex items-center justify-between gap-3">
                       <span className="font-bold text-sm text-white">{b.name}</span>
                       <div className="flex items-center gap-3">
@@ -2232,7 +2232,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 const realCardCount = p.cards.length - descOnlyCount;
                 return (
                   <div key={p.name} onClick={() => setSelectedPerson(p.name)}
-                    className="p-3.5 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2.5 shadow-xs">
+                                      className="kpi-person-card p-4 bg-slate-950 border border-slate-800 rounded-xl cursor-pointer transition-all duration-150 space-y-2.5">
                     <div className="flex items-center justify-between gap-3">
                       <span className="font-bold text-sm text-white">{p.name}</span>
                       <div className="flex items-center gap-3">
