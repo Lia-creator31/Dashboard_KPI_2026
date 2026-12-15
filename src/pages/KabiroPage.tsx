@@ -750,22 +750,43 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const realisasiMap = useMemo(() => {
     const map = new Map<string, number>();
     if (!realisasiWorkbook) return map;
+    const isAllowedState = (row: any[], cState: number, cTsState: number): boolean => {
+      if (cState === -1 && cTsState === -1) return true;
+      const vals: string[] = [];
+      if (cState !== -1) {
+        const v = String(row[cState] ?? '').trim().toLowerCase();
+        if (v && v !== 'nan') vals.push(v);
+      }
+      if (cTsState !== -1) {
+        const v = String(row[cTsState] ?? '').trim().toLowerCase();
+        if (v && v !== 'nan') vals.push(v);
+      }
+      if (vals.length === 0) return true;
+      return vals.every(s => s === 'approved' || s === 'draft');
+    };
     try {
       realisasiWorkbook.SheetNames.forEach(sheetName => {
         const sheet = realisasiWorkbook.Sheets[sheetName]; if (!sheet) return;
         const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }); if (rawRows.length === 0) return;
-        let headerIdx = -1, jobcardCol = -1, effCol = -1, otCol = -1;
+        let headerIdx = -1, jobcardCol = -1, effCol = -1, otCol = -1, cState = -1, cTsState = -1;
         for (let r = 0; r < Math.min(5, rawRows.length); r++) {
-          const row = (rawRows[r] || []).map(v => String(v).trim().toLowerCase());
+          const row = (rawRows[r] || []).map(v => String(v).replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ').trim().toLowerCase());
           let jcIdx = row.findIndex(c => c === 'work order/job card/display name' || c === 'job card/display name' || c === 'jobcard/display name');
+          if (jcIdx === -1) jcIdx = row.findIndex(c => c.includes('jobcard') && !c.includes('task') && !c.includes('state'));
           if (jcIdx === -1) jcIdx = row.findIndex(c => c.includes('jobcard'));
           const eIdx = row.findIndex(c => c.includes('effective'));
           const oIdx = row.findIndex(c => c.includes('overtime'));
-          if (jcIdx !== -1 && (eIdx !== -1 || oIdx !== -1)) { headerIdx = r; jobcardCol = jcIdx; effCol = eIdx; otCol = oIdx; break; }
+          if (jcIdx !== -1 && (eIdx !== -1 || oIdx !== -1)) {
+            headerIdx = r; jobcardCol = jcIdx; effCol = eIdx; otCol = oIdx;
+            cState = row.findIndex(c => c === 'state');
+            cTsState = row.findIndex(c => c === 'project timesheet/state' || c === 'timesheet/state');
+            break;
+          }
         }
         if (jobcardCol === -1) jobcardCol = 16; if (effCol === -1) effCol = 11; if (otCol === -1) otCol = 12;
         for (let r = Math.max(headerIdx + 1, 1); r < rawRows.length; r++) {
           const row = rawRows[r]; if (!row) continue;
+          if (!isAllowedState(row, cState, cTsState)) continue;
           const rawJc = String(row[jobcardCol] || '').trim();
           if (!rawJc || rawJc.toLowerCase() === 'nan' || rawJc.toLowerCase().includes('jobcard')) continue;
           const eff = effCol !== -1 ? parseValToNumber(row[effCol]) : 0;
