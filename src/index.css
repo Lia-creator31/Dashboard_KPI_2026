@@ -52,12 +52,16 @@
     letter-spacing: 0.02em;
   }
   /* Penyempurnaan kontras & ketajaman komponen agar terlihat seperti aplikasi engineering profesional (bukan template AI) */
-  .bg-slate-950 {
-    background-color: #0b111e !important;
-  }
-  .bg-slate-900 {
-    background-color: #111927 !important;
-  }
+  /* Implicit everywhere: vars fallback to dark defaults (good) */
+  html.dark .bg-slate-900, body.dark .bg-slate-900, .dark .bg-slate-900 { background-color: #111927 !important; }
+  html.dark .bg-slate-800, body.dark .bg-slate-800, .dark .bg-slate-800 { background-color: #172235 !important; }
+  html.dark .text-slate-100, body.dark .text-slate-100, .dark .text-slate-100 { color: #e8edf5 !important; }
+  html.dark .text-slate-200, body.dark .text-slate-200, .dark .text-slate-200 { color: #b8bfcf !important; }
+  /* Jangan mewariskan background ke semua div pada mode terang; ini menimpa warna chart. */
+  .light { color: inherit; }
+  .light .bg-slate-900 { background-color: #ffffff !important; border-color: #d8dee7 !important; color: #172235 !important; }
+  .light .bg-slate-800 { background-color: #f3f4f6 !important; border-color: #d8dee7 !important; color: #172235 !important; }
+  .light .border-slate-800, .light .border-slate-700 { border-color: #d8dee7 !important; }
   .border-slate-800 {
     border-color: #1e293b !important;
   }
@@ -104,7 +108,19 @@
   .light .kpi-work-table .text-cyan-300 { color: #0e7490 !important; }
   .light .kpi-work-table .text-teal-300 { color: #0f766e !important; }
   /* Efisiensi JO: override dark utility colors in light theme */
-  .light .kpi-eff-table-card { background-color: #ffffff !important; border-color: #d8dee7 !important; }
+  .light .kpi-eff-table-card h2, .light .kpi-eff-table-card .text-slate-100, .light .kpi-eff-table-card .text-slate-200 { color: #172235 !important; }
+  html.light .kpi-project-card, body.light .kpi-project-card, .light .kpi-project-card, div.kpi-project-card { background-color: #ffffff !important; border-color: #d8dee7 !important; color: #172235 !important; }
+  .light .kpi-eff-table-card p, .light .kpi-eff-table-card .text-slate-400, .light .kpi-eff-table-card .text-slate-300 { color: #4b5563 !important; }
+  .light .kpi-project-card h2, .light .kpi-project-card .text-white, .light .kpi-project-card .text-slate-100, .light .kpi-project-card .text-slate-200 { color: #172235 !important; }
+  .light .kpi-chart-plot div[style*="top"] { border-top: 1px solid #cbd5e1 !important; border-bottom: none !important; border-left: none !important; border-right: none !important; background: transparent !important; }
+  .dark .kpi-chart-plot div[style*="top"] { border-top: 1px solid #1e293b !important; border-bottom: none !important; border-left: none !important; border-right: none !important; background: transparent !important; }
+  .light .kpi-chart-plot div[style*="top: 6px"], .dark .kpi-chart-plot div[style*="top: 6px"] { border-top-width: 1px !important; }
+  .light .border-slate-500 { border-color: #64748b !important; }
+  .dark .border-slate-500 { border-color: #cbd5e1 !important; }
+  .kpi-bar-value { color: #172235; }
+  .dark .kpi-bar-value { color: #ffffff !important; }
+  .light .kpi-bar-value { color: #172235 !important; }
+  .light .kpi-project-card p, .light .kpi-project-card .text-slate-400, .light .kpi-project-card .text-slate-300 { color: #4b5563 !important; }
   .light .kpi-eff-table { background-color: #ffffff !important; }
   .light .kpi-eff-table .kpi-eff-header { background-color: #f3f5f8 !important; color: #172235 !important; }
   .light .kpi-eff-table thead tr:nth-child(2) { background-color: #f7f9fb !important; color: #465467 !important; }
@@ -124,7 +140,7 @@
   .light .kpi-eff-legend-green { color: #047857 !important; background-color: #ecfdf5 !important; border-color: #a7f3d0 !important; }
   .light .kpi-eff-legend-blue { color: #1d4ed8 !important; background-color: #eff6ff !important; border-color: #bfdbfe !important; }
   .light .kpi-eff-legend-amber { color: #b45309 !important; background-color: #fffbeb !important; border-color: #fde68a !important; }
-  .light .kpi-eff-legend-rose { color: #be123c !important; background-color: #fff1f2 !important; border-color: #fecdd3 !important; }
+  .light .kabiro-expanded-panel { background-color: #f7f9fb !important; border-color: #d8dee7 !important; color: #172235 !important; }
   .light .kpi-eff-legend-purple { color: #7e22ce !important; background-color: #faf5ff !important; border-color: #e9d5ff !important; }
   .light .kpi-department-card .text-slate-400, .light .kpi-department-card .text-slate-500 { color: #111827 !important; }
   .light .kpi-title-mark { color: rgba(184, 121, 8, .16) !important; }
@@ -241,19 +257,28 @@
   }
 }
 
-/* Custom scrollbar dark mode yang bersih & nyaman digunakan */
+/* Custom scrollbar clean & modern */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 ::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.05);
+}
+.dark ::-webkit-scrollbar-track {
   background: #0b111e;
 }
 ::-webkit-scrollbar-thumb {
-  background: #283548;
+  background: rgba(0, 0, 0, 0.2);
   border-radius: 4px;
 }
+.dark ::-webkit-scrollbar-thumb {
+  background: #283548;
+}
 ::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.35);
+}
+.dark ::-webkit-scrollbar-thumb:hover {
   background: #3b4d66;
 }
 
@@ -289,4 +314,42 @@
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}
+
+
+/* Hover styling for rows and cards in dark/light mode */
+/* Hover baris di dalam kartu Rincian per proyek.
+   Satu background diterapkan ke seluruh baris, bukan ke elemen anak. */
+.kpi-project-card .kpi-project-detail-row {
+  transition: background-color 0.2s ease;
+}
+.kpi-project-card .kpi-project-detail-row:hover {
+  background-color: rgba(148, 163, 184, 0.12) !important;
+}
+/* Light: warna hover SOLID yang lebih gelap sedikit dan seragam
+   sehingga kontras dan jelas saat di-hover di mode terang. */
+.light .kpi-project-card .kpi-project-detail-row:hover {
+  background-color: #e5e9ef !important;
+}
+
+/* Rendal access cards hover */
+.rendal-access-card {
+  position: relative;
+  isolation: isolate;
+}
+.rendal-access-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-color: rgba(245, 158, 11, 0.08);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  z-index: -1;
+  pointer-events: none;
+}
+.rendal-access-card:hover::after {
+  opacity: 1;
+}
+.light .rendal-access-card::after {
+  background-color: rgba(245, 158, 11, 0.12);
 }

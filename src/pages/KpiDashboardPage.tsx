@@ -845,8 +845,16 @@ function sumJo(cards: JobCardRow[]) {
 const round2 = (v: number) => Math.round(v * 100) / 100;
 
 function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]; title: string; className?: string }) {
-  const H = 180;
+  const H = 250;
   const [selected, setSelected] = useState<string | null>(null);
+
+  // Skala Y otomatis: maks 125, atau jika ada > 125 kelipatan 25 berikutnya
+  const maxVal = Math.max(100, ...rows.map(r => r.kpi ?? 0));
+  const step = 25;
+  const rawTop = Math.max(100, Math.ceil(maxVal / 25) * 25);
+  const yMax = Math.min(125, rawTop); // Dibatasi maksimal 125 sesuai permintaan
+  const ticks = [0, 25, 50, 75, 100, ...(yMax > 100 ? [125] : [])];
+  const pctOfMax = (v: number) => (yMax > 0 ? Math.max(0, Math.min(100, (v / yMax) * 100)) : 0);
 
   const detail = useMemo(() => {
     const r = rows.find(x => x.project === selected);
@@ -862,7 +870,7 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
   const pctOf = (plan: number, real: number) => (plan > 0 ? (real / plan) * 100 : null);
 
   return (
-    <div className={`bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 min-w-0 ${className}`}>
+    <div className={`bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 min-w-0 flex flex-col ${className}`}>
       <div className="flex items-center justify-between flex-wrap gap-2">
         <h2 className="text-sm font-bold text-white flex items-center gap-2">
           <Layers className="w-4 h-4 text-blue-400" /> {title} ({rows.length} proyek)
@@ -872,25 +880,26 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
       {rows.length === 0 ? (
         <div className="text-xs text-slate-500 italic py-10 text-center">Belum ada data proyek pada periode ini.</div>
       ) : (
-        <div className="overflow-x-auto pb-1">
-          <div className="flex gap-2" style={{ minWidth: rows.length * 64 + 36 }}>
+        <div className="overflow-x-auto pb-1 flex-1 flex flex-col justify-center">
+          <div className="flex" style={{ minWidth: rows.length * 64 + 36 }}>
             {/* Sumbu Y */}
-            <div className="relative shrink-0 w-8" style={{ height: H }}>
-              {[100, 75, 50, 25, 0].map(t => (
-                <span key={t} className="absolute right-0 text-[11px] font-semibold text-slate-500 -translate-y-1/2" style={{ top: `${100 - t}%` }}>{t}</span>
+            <div className="relative shrink-0 w-8 pr-2" style={{ height: H }}>
+              {ticks.slice().reverse().map(t => (
+                <span key={t} className="absolute right-0 text-[11px] font-semibold text-slate-500 -translate-y-1/2" style={{ top: `${((yMax - t) * (H - 12) / yMax) + 6}px` }}>{t}</span>
               ))}
             </div>
             <div className="flex-1 min-w-0">
               {/* Area batang */}
-              <div className="relative flex gap-3" style={{ height: H }}>
-                {[0, 25, 50, 75, 100].map(t => (
-                  <div key={t} className="absolute left-0 right-0 border-t border-slate-800 pointer-events-none" style={{ top: `${100 - t}%` }} />
+              <div className="kpi-chart-plot relative flex gap-3 pt-2 pb-1" style={{ height: H }}>
+                {ticks.map(t => (
+                  <div key={t} className={`absolute left-0 right-0 border-t border-slate-200 dark:border-slate-800 pointer-events-none`} style={{ top: `${((yMax - t) * (H - 12) / yMax) + 6}px` }} />
                 ))}
                 {rows.map(r => {
                   const cat = getCategory(r.kpi);
                   const isSel = selected === r.project;
                   const dim = selected !== null && !isSel;
                   const tip = `${r.project}\nKPI ${fmt(r.kpi)} (${cat.label})\nA ${fmt(r.a)}${r.a !== null ? '%' : ''} · B ${fmt(r.b)}${r.b !== null ? '%' : ''}\n${r.released}/${r.total} drawing release\n${r.scored}/${r.persons.length} personel terhitung\n(klik untuk detail Plan JO & Real JO)`;
+                  const barPct = pctOfMax(r.kpi ?? 0);
                   return (
                     <div key={r.project} title={tip}
                       onClick={() => setSelected(prev => (prev === r.project ? null : r.project))}
@@ -899,9 +908,13 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                       {r.kpi !== null ? (
                         <>
                           <div className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[44px] rounded-t-md ${isSel ? 'ring-2 ring-blue-600' : ''}`}
-                            style={{ height: `${Math.max(0, Math.min(100, r.kpi))}%`, background: cat.color }} />
-                          <span className="absolute left-0 right-0 text-center text-xs font-extrabold text-slate-100"
-                            style={{ bottom: `calc(${Math.max(0, Math.min(100, r.kpi))}% + 2px)` }}>{fmt(r.kpi, 0)}</span>
+                            style={{ height: `${barPct}%`, background: cat.color }} />
+                          <div className="absolute left-0 right-0 flex justify-center pointer-events-none"
+                            style={{ bottom: `calc(${barPct}% + 4px)` }}>
+                            <span className="kpi-bar-value text-[11px] font-extrabold px-1">
+                              {fmt(r.kpi, 0)}
+                            </span>
+                          </div>
                         </>
                       ) : (
                         <span className="absolute left-0 right-0 bottom-1 text-center text-xs text-slate-500">—</span>
@@ -915,7 +928,7 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                 {rows.map(r => (
                   <div key={r.project} title={r.project}
                     onClick={() => setSelected(prev => (prev === r.project ? null : r.project))}
-                    className={`flex-1 min-w-[52px] text-center text-xs font-mono font-semibold truncate cursor-pointer ${selected === r.project ? 'text-white font-bold' : 'text-emerald-400'}`}>
+                    className={`flex-1 min-w-[52px] text-center text-xs font-mono font-semibold truncate cursor-pointer ${selected === r.project ? 'text-slate-900 dark:text-white font-bold' : 'text-emerald-600 dark:text-emerald-400'}`}>
                     {r.project}
                   </div>
                 ))}
@@ -2406,7 +2419,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               if (rows.length === 0 && personTsMonths.length === 0) return null;
               const maxJo = Math.max(1, ...rows.flatMap(r => [r.plan, r.real]));
               return (
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 kpi-project-card">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <h2 className="text-sm font-bold text-white">Rincian per proyek ({rows.length})</h2>
                     <div className="flex items-center gap-4 text-xs font-semibold text-slate-300">
@@ -2424,7 +2437,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                         return (
                           <div key={r.project} className="space-y-2">
                           <div onClick={() => toggleProject(r.project)}
-                            className="grid grid-cols-12 gap-3 items-center text-xs cursor-pointer hover:bg-slate-950/60 rounded-lg p-1.5 -m-1.5 transition">
+                            className="grid grid-cols-12 gap-3 items-center text-xs cursor-pointer kpi-project-row-hover kpi-project-detail-row rounded-lg p-1.5 -m-1.5 transition">
                             <div className="col-span-12 sm:col-span-2 font-mono font-bold text-emerald-400 flex items-center gap-1">
                               <ChevronRight className={`w-3.5 h-3.5 text-slate-500 transition-transform ${expandedProjects[r.project] ? 'rotate-90 text-blue-400' : ''}`} />
                               {r.project}
@@ -2900,7 +2913,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                               {heldCards.map(c => {
                                 const isDescOnly = !!(c as any).noJobcardDesc;
                                 return (
-                                  <tr key={c.id} className="hover:bg-slate-950/50 bg-rose-950/10">
+                                  <tr key={c.id} className="kpi-project-row-hover bg-rose-950/10">
                                     <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
                                       {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
                                         {isDescOnly ? '(deskripsi)' : '-'}

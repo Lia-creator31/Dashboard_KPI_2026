@@ -4160,13 +4160,13 @@ const isEditDrawingNumberExisting = useMemo(() => {
                       <section className="pt-14 lg:pt-0.5">
 
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-0 border-y border-slate-800">
-                          <button type="button" onClick={() => setAccessMode('organik')} className="text-left group p-6 sm:p-8 lg:p-10 hover:bg-amber-500/5 transition min-h-[235px] flex flex-col justify-between">
-                            <div className="flex justify-between items-start"><span className="text-5xl font-semibold tracking-[-0.08em] text-slate-700 group-hover:text-amber-400 transition">01</span><ChevronRight className="w-6 h-6 text-slate-600 group-hover:text-amber-400 group-hover:translate-x-1 transition" /></div>
-                            <div><h3 className="text-2xl font-semibold text-white">Pegawai organik</h3><p className="text-sm text-slate-400 mt-2 max-w-sm">Biro, anggota, form penugasan, KPI individual, dan rekap absensi.</p></div>
+                          <button type="button" onClick={() => setAccessMode('organik')} className="rendal-access-card text-left group p-6 sm:p-8 lg:p-10 transition min-h-[235px] flex flex-col justify-between">
+                            <div className="flex justify-between items-start"><span className="text-5xl font-semibold tracking-[-0.08em] text-slate-700 light:text-slate-300 group-hover:text-amber-500 transition">01</span><ChevronRight className="w-6 h-6 text-slate-600 light:text-slate-400 group-hover:text-amber-500 group-hover:translate-x-1 transition" /></div>
+                            <div><h3 className="text-2xl font-semibold text-white light:text-slate-900">Pegawai organik</h3><p className="text-sm text-slate-400 light:text-slate-600 mt-2 max-w-sm">Biro, anggota, form penugasan, KPI individual, dan rekap absensi.</p></div>
                           </button>
-                          <button type="button" onClick={() => setAccessMode('subkon')} className="text-left group p-6 sm:p-8 lg:p-10 hover:bg-amber-500/5 transition min-h-[235px] flex flex-col justify-between">
-                            <div className="flex justify-between items-start"><span className="text-5xl font-semibold tracking-[-0.08em] text-slate-700 group-hover:text-amber-400 transition">02</span><ChevronRight className="w-6 h-6 text-slate-600 group-hover:text-amber-400 group-hover:translate-x-1 transition" /></div>
-                            <div><h3 className="text-2xl font-semibold text-white">Mitra / subkon</h3><p className="text-sm text-slate-400 mt-2 max-w-sm">Personel outsourcing, timesheet, work order, dan release pekerjaan.</p></div>
+                          <button type="button" onClick={() => setAccessMode('subkon')} className="rendal-access-card text-left group p-6 sm:p-8 lg:p-10 transition min-h-[235px] flex flex-col justify-between">
+                            <div className="flex justify-between items-start"><span className="text-5xl font-semibold tracking-[-0.08em] text-slate-700 light:text-slate-300 group-hover:text-amber-500 transition">02</span><ChevronRight className="w-6 h-6 text-slate-600 light:text-slate-400 group-hover:text-amber-500 group-hover:translate-x-1 transition" /></div>
+                            <div><h3 className="text-2xl font-semibold text-white light:text-slate-900">Mitra / subkon</h3><p className="text-sm text-slate-400 light:text-slate-600 mt-2 max-w-sm">Personel outsourcing, timesheet, work order, dan release pekerjaan.</p></div>
                           </button>
                         </div>
                       </section>
@@ -4876,17 +4876,17 @@ const isEditDrawingNumberExisting = useMemo(() => {
                         </div>
                       </div>
                       {isExpanded && (
-                        <div className="p-3.5 border-t border-slate-800 bg-slate-950/60">
+                        <div className="kabiro-expanded-panel p-3.5 border-t border-slate-800 bg-slate-950/60">
                           {/* Jam realisasi yang belum punya kode Jobcard (dari file Realisasi JO) */}
                           {(() => {
                             const nj = getNoJcFor(person.nama);
                             if (!nj) return null;
                             return (
-                              <div className="mb-3 px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300">
-                                <span className="text-emerald-400 font-semibold">Realisasi tanpa Jobcard: </span>
-                                <b className="font-mono text-white">{fmtNum(nj.hours)} jam</b>
-                                <span className="text-slate-500"> ({nj.rows} baris)</span>
-                                <div className="mt-1 text-[10px] text-slate-500 font-mono break-words">
+                              <div className="mb-3 px-3 py-2 rounded-lg bg-slate-900 light:bg-slate-100 border border-slate-800 light:border-slate-300 text-[11px] text-slate-300 light:text-slate-800">
+                                <span className="text-emerald-400 light:text-emerald-600 font-semibold">Realisasi tanpa Jobcard: </span>
+                                <b className="font-mono text-white light:text-slate-900">{fmtNum(nj.hours)} jam</b>
+                                <span className="text-slate-500 light:text-slate-600"> ({nj.rows} baris)</span>
+                                <div className="mt-1 text-[10px] text-slate-500 light:text-slate-600 font-mono break-words">
                                   {Object.entries(nj.byProject)
                                     .sort((a, b) => b[1] - a[1])
                                     .map(([p, h]) => `${p}: ${fmtNum(h)} jam`)
