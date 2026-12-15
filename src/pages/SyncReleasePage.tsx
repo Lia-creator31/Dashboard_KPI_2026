@@ -190,14 +190,14 @@ export default function SyncReleasePage({ user, onLogout, onBack }: SyncReleaseP
     return cards.filter(c => c.startDate.slice(0, 7) === ym);
   }, [cards, month, year]);
 
-  // 3) Baca Drawing Control otomatis untuk setiap proyek yang tampil (tanpa klik apa pun)
-  // Jika proyek adalah CORP2026:
-  // - bila ada kode proyek di deskripsi (mis. W000314), muat proyek itu
-  // - bila tidak ada kode proyek di deskripsi tapi ada nomor gambar, muat seluruh proyek Drive agar bisa dicari satu per satu
+  // 3) Baca Drawing Control otomatis untuk setiap proyek non-CORP2026 yang tampil
+  // (Khusus proyek CORP2026: kolom Release dibiarkan kosong dan tidak dicocokkan ke kapal lain)
   useEffect(() => {
-    const baseProjs = monthCards.map(c => resolveDrawingProject(c.project, c.task)).filter(p => p && !isCorpProject(p));
-    const hasUnresolvedCorp = monthCards.some(c => isCorpProject(resolveDrawingProject(c.project, c.task)) && !!extractDrawingNumber(c.task));
-    const needed = Array.from(new Set(hasUnresolvedCorp ? [...baseProjs, ...ALL_DRIVE_PROJECT_KEYS] : baseProjs));
+    const baseProjs = monthCards
+      .filter(c => !isCorpProject(c.project))
+      .map(c => resolveDrawingProject(c.project, c.task))
+      .filter(p => p && !isCorpProject(p));
+    const needed = Array.from(new Set(baseProjs));
     const todo = needed.filter(p => !driveMap[p]);
     if (!todo.length) return;
     let cancelled = false;
@@ -228,6 +228,9 @@ export default function SyncReleasePage({ user, onLogout, onBack }: SyncReleaseP
   // 4) Cocokkan tiap job card dengan Drawing Control
   const analyzed = useMemo(() => {
     return monthCards.map(c => {
+      if (isCorpProject(c.project)) {
+        return { ...c, drive: '', status: 'noproj' as Status, usedCode: '' };
+      }
       const effProj = resolveDrawingProject(c.project, c.task);
       let status: Status = 'loading';
       let drive = '';
@@ -241,22 +244,7 @@ export default function SyncReleasePage({ user, onLogout, onBack }: SyncReleaseP
           else status = c.release === drive ? 'same' : 'diff';
         }
       } else {
-        // CORP2026 tanpa kode proyek di deskripsi -> cari nomor gambar satu per satu di seluruh proyek Drive
-        const states = ALL_DRIVE_PROJECT_KEYS.map(k => driveMap[k]).filter(Boolean);
-        const anyLoading = ALL_DRIVE_PROJECT_KEYS.some(k => !driveMap[k] || driveMap[k].state === 'loading');
-        for (const st of states) {
-          if (st.state === 'ok') {
-            const hit = findReleaseDate(st.rows, c.task, c.rev);
-            if (hit) { drive = hit; break; }
-          }
-        }
-        if (drive) {
-          status = !c.release ? 'new' : (c.release === drive ? 'same' : 'diff');
-        } else if (anyLoading) {
-          status = 'loading';
-        } else {
-          status = 'notfound';
-        }
+        status = 'noproj';
       }
       return { card: c, drive, status };
     });
