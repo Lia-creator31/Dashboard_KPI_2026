@@ -1101,26 +1101,39 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const handleDrawingNumberChange = (selectedNoDwg: string) => {
     const cleanProj = cleanText(formData.kodeProyek || '');
     const rowsForThisProj = drawingControlMap[cleanProj] || [];
+    const prevWasDc = Boolean(
+      formData.drawingNumber &&
+      rowsForThisProj.some(r => cleanText(r.noDwg) === cleanText(formData.drawingNumber))
+    );
+    const prevDcPlan = prevWasDc
+      ? findDrawingPlanInfo(rowsForThisProj, formData.drawingNumber, formData.drawingName, formData.rev)
+      : null;
+
     let nextName = formData.drawingName;
     let autoRelease = '';
     let autoRev = formData.rev || '0';
-    let autoStart = formData.startDate;
-    let autoEnd = formData.endDate;
-    let autoJo = formData.jo;
+    let autoStart = prevDcPlan?.planStart ? '' : formData.startDate;
+    let autoEnd = prevWasDc ? '' : formData.endDate;
+    let autoJo = prevDcPlan?.jo ? '' : formData.jo;
+    let matchedInDc = false;
+    let dcPlanFinish = '';
+
     const cNo = cleanText(selectedNoDwg);
     if (cNo && rowsForThisProj.length > 0) {
       const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
       if (matchingRows.length > 0) {
+        matchedInDc = true;
         // Ambil revisi terakhir apabila nomor drawing muncul lebih dari 1 kali di Drawing Control
         const matchAny = matchingRows[matchingRows.length - 1];
         if (matchAny) {
           if (matchAny.drawingName) nextName = matchAny.drawingName;
+          else if (prevWasDc) nextName = '';
           if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
-          if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
+          autoRev = (matchAny.rev !== undefined && matchAny.rev !== '') ? matchAny.rev : '0';
           const plan = findDrawingPlanInfo(rowsForThisProj, selectedNoDwg, nextName, autoRev);
           if (plan.planStart) autoStart = plan.planStart;
-          if (plan.planFinish) autoEnd = plan.planFinish;
           if (plan.jo) autoJo = plan.jo;
+          if (plan.planFinish) dcPlanFinish = plan.planFinish;
         }
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
@@ -1130,11 +1143,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
         nextName = parts.drawingName;
       }
     }
-    // Jika Plan Finish belum terisi dari Drawing Control, hitung otomatis dari Plan Start + Plan JO
-    const effectiveStart = autoStart || formData.startDate;
-    if (!autoEnd && effectiveStart && autoJo) {
-      const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
-      if (calcFinish) autoEnd = calcFinish;
+    // Jika di Drawing Control ada Plan Finish, gunakan Plan Finish dari Drawing Control.
+    // Jika di Drawing Control Plan Finish kosong tapi ada Plan JO & Plan Start, hitung otomatis Plan Finish.
+    if (dcPlanFinish) {
+      autoEnd = dcPlanFinish;
+    } else {
+      const effectiveStart = autoStart;
+      const calcFinish = effectiveStart && autoJo ? calculatePlanFinish(effectiveStart, autoJo) : '';
+      autoEnd = calcFinish || (matchedInDc ? '' : autoEnd);
     }
     const combined = combineDrawingParts(selectedNoDwg, nextName);
     setFormData(prev => ({
@@ -1145,7 +1161,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       startDate: autoStart,
       endDate: autoEnd,
       jo: autoJo,
-      release: autoRelease || prev.release,
+      release: autoRelease || (matchedInDc ? '' : prev.release),
       rev: autoRev,
     }));
   };
@@ -1153,26 +1169,38 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const handleDrawingNameChange = (selectedName: string) => {
     const cleanProj = cleanText(formData.kodeProyek || '');
     const rowsForThisProj = drawingControlMap[cleanProj] || [];
+    const prevWasDc = Boolean(
+      formData.drawingNumber &&
+      rowsForThisProj.some(r => cleanText(r.noDwg) === cleanText(formData.drawingNumber))
+    );
+    const prevDcPlan = prevWasDc
+      ? findDrawingPlanInfo(rowsForThisProj, formData.drawingNumber, formData.drawingName, formData.rev)
+      : null;
+
     let nextNo = formData.drawingNumber;
     let autoRelease = '';
     let autoRev = formData.rev || '0';
-    let autoStart = formData.startDate;
-    let autoEnd = formData.endDate;
-    let autoJo = formData.jo;
+    let autoStart = prevDcPlan?.planStart ? '' : formData.startDate;
+    let autoEnd = prevWasDc ? '' : formData.endDate;
+    let autoJo = prevDcPlan?.jo ? '' : formData.jo;
+    let matchedInDc = false;
+    let dcPlanFinish = '';
+
     const cName = cleanText(selectedName);
     if (cName && rowsForThisProj.length > 0) {
       const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
       if (matchingRows.length > 0) {
+        matchedInDc = true;
         // Ambil revisi terakhir apabila nama/nomor drawing muncul lebih dari 1 kali di Drawing Control
         const matchAny = matchingRows[matchingRows.length - 1];
         if (matchAny) {
           if (matchAny.noDwg) nextNo = matchAny.noDwg;
           if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
-          if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
+          autoRev = (matchAny.rev !== undefined && matchAny.rev !== '') ? matchAny.rev : '0';
           const plan = findDrawingPlanInfo(rowsForThisProj, nextNo, selectedName, autoRev);
           if (plan.planStart) autoStart = plan.planStart;
-          if (plan.planFinish) autoEnd = plan.planFinish;
           if (plan.jo) autoJo = plan.jo;
+          if (plan.planFinish) dcPlanFinish = plan.planFinish;
         }
       }
     } else if (selectedName && !nextNo) {
@@ -1182,11 +1210,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
         selectedName = parts.drawingName;
       }
     }
-    // Jika Plan Finish belum terisi dari Drawing Control, hitung otomatis dari Plan Start + Plan JO
-    const effectiveStart = autoStart || formData.startDate;
-    if (!autoEnd && effectiveStart && autoJo) {
-      const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
-      if (calcFinish) autoEnd = calcFinish;
+    // Jika di Drawing Control ada Plan Finish, gunakan Plan Finish dari Drawing Control.
+    // Jika di Drawing Control Plan Finish kosong tapi ada Plan JO & Plan Start, hitung otomatis Plan Finish.
+    if (dcPlanFinish) {
+      autoEnd = dcPlanFinish;
+    } else {
+      const effectiveStart = autoStart;
+      const calcFinish = effectiveStart && autoJo ? calculatePlanFinish(effectiveStart, autoJo) : '';
+      autoEnd = calcFinish || (matchedInDc ? '' : autoEnd);
     }
     const combined = combineDrawingParts(nextNo, selectedName);
     setFormData(prev => ({
@@ -1197,7 +1228,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       startDate: autoStart,
       endDate: autoEnd,
       jo: autoJo,
-      release: autoRelease || prev.release,
+      release: autoRelease || (matchedInDc ? '' : prev.release),
       rev: autoRev,
     }));
   };
@@ -1731,22 +1762,41 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     [buildDrawingNumberAndNameOptions, editFormData.project]
   );
 
-  // Ketika nomor drawing nya sudah ada di data Drawing Control, kolom Plan JO, Drawing Name, dan Revisi dibuat tidak bisa diedit
-  const isDrawingNumberExisting = useMemo(() => {
-    if (!formData.drawingNumber || !formData.drawingNumber.trim()) return false;
-    const cNo = cleanText(formData.drawingNumber);
+  // Info Plan dari Drawing Control untuk gambar yang sedang dipilih di Form & Modal Edit.
+  // Kolom Drawing Name / Plan JO hanya dikunci jika nilainya memang tersedia di Drawing Control (bila kosong di sheet, tetap bisa diisi manual).
+  const formDrawingPlanInfo = useMemo(() => {
+    if (!formData.drawingNumber || !formData.drawingNumber.trim()) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
     const cleanProj = cleanText(formData.kodeProyek || '');
     const rows = drawingControlMap[cleanProj] || [];
-    return rows.some(r => cleanText(r.noDwg) === cNo);
-  }, [formData.drawingNumber, formData.kodeProyek, drawingControlMap]);
+    const cNo = cleanText(formData.drawingNumber);
+    if (!rows.some(r => cleanText(r.noDwg) === cNo)) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
+    return findDrawingPlanInfo(rows, formData.drawingNumber, formData.drawingName, formData.rev);
+  }, [formData.drawingNumber, formData.drawingName, formData.rev, formData.kodeProyek, drawingControlMap]);
 
-  const isEditDrawingNumberExisting = useMemo(() => {
-    if (!editFormData.drawingNumber || !editFormData.drawingNumber.trim()) return false;
-    const cNo = cleanText(editFormData.drawingNumber);
+  const isDrawingNumberExisting = Boolean(formDrawingPlanInfo.row);
+  const isDrawingNameLocked = isDrawingNumberExisting && Boolean(formDrawingPlanInfo.row?.drawingName);
+  const isDrawingJoLocked = isDrawingNumberExisting && Boolean(formDrawingPlanInfo.jo);
+
+  const editDrawingPlanInfo = useMemo(() => {
+    if (!editFormData.drawingNumber || !editFormData.drawingNumber.trim()) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
     const cleanProj = cleanText(editFormData.project || '');
     const rows = drawingControlMap[cleanProj] || [];
-    return rows.some(r => cleanText(r.noDwg) === cNo);
-  }, [editFormData.drawingNumber, editFormData.project, drawingControlMap]);
+    const cNo = cleanText(editFormData.drawingNumber);
+    if (!rows.some(r => cleanText(r.noDwg) === cNo)) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
+    return findDrawingPlanInfo(rows, editFormData.drawingNumber, editFormData.drawingName, editFormData.rev);
+  }, [editFormData.drawingNumber, editFormData.drawingName, editFormData.rev, editFormData.project, drawingControlMap]);
+
+  const isEditDrawingNumberExisting = Boolean(editDrawingPlanInfo.row);
+  const isEditDrawingNameLocked = isEditDrawingNumberExisting && Boolean(editDrawingPlanInfo.row?.drawingName);
+  const isEditDrawingJoLocked = isEditDrawingNumberExisting && Boolean(editDrawingPlanInfo.jo);
 
   // Halaman Dashboard KPI Individual (dibuka dari tombol di portal Organik)
   if (showKpi) {
@@ -2171,9 +2221,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         <div className="md:col-span-2">
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-slate-400">Drawing Name</label>
-                            {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                            {isDrawingNameLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
                           </div>
-                          {isDrawingNumberExisting ? (
+                          {isDrawingNameLocked ? (
                             <input
                               type="text"
                               readOnly
@@ -2212,18 +2262,23 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         <div>
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-slate-400">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
-                            {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                            {isDrawingJoLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
                           </div>
                           <input type="text" inputMode="decimal" value={formData.jo}
                             onChange={(e) => {
-                              const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                              const newJo = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                              const dcFinish = formDrawingPlanInfo.planFinish;
                               const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                              setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                              setFormData(prev => ({
+                                ...prev,
+                                jo: newJo,
+                                endDate: dcFinish ? dcFinish : (newJo ? (calcFinish || prev.endDate) : ''),
+                              }));
                             }}
                             placeholder="Contoh: 24" required
-                            readOnly={isDrawingNumberExisting}
+                            readOnly={isDrawingJoLocked}
                             className={`w-full px-3 py-2 rounded-lg font-mono ${
-                              isDrawingNumberExisting
+                              isDrawingJoLocked
                                 ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
                                 : 'bg-slate-950 border border-slate-700 text-white'
                             }`} />
@@ -2275,8 +2330,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                             value={formData.startDate}
                             onChange={(e) => {
                               const newStart = e.target.value;
+                              const dcFinish = formDrawingPlanInfo.planFinish;
+                              const useDcFinish = Boolean(dcFinish) && (newStart === formDrawingPlanInfo.planStart || !formData.jo);
                               const calcFinish = calculatePlanFinish(newStart, formData.jo);
-                              setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                              setFormData(prev => ({
+                                ...prev,
+                                startDate: newStart,
+                                endDate: useDcFinish ? dcFinish : (calcFinish || prev.endDate),
+                              }));
                             }}
                             required
                             style={{ colorScheme: 'dark' }}
@@ -2286,9 +2347,11 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         <div>
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
-                            {formData.jo && formData.startDate && (
+                            {formDrawingPlanInfo.planFinish && formData.endDate === formDrawingPlanInfo.planFinish ? (
+                              <span className="text-[10px] text-amber-400/80 font-mono">Otomatis dari Drawing Control · Bisa diedit</span>
+                            ) : formData.jo && formData.startDate ? (
                               <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
-                            )}
+                            ) : null}
                           </div>
                           <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
                             required style={{ colorScheme: 'dark' }}
@@ -3022,9 +3085,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       <div className="md:col-span-2">
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-slate-400">Drawing Name</label>
-                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                          {isDrawingNameLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
                         </div>
-                        {isDrawingNumberExisting ? (
+                        {isDrawingNameLocked ? (
                           <input
                             type="text"
                             readOnly
@@ -3065,18 +3128,23 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-slate-400">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
-                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                          {isDrawingJoLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
                         </div>
                         <input type="text" inputMode="decimal" value={formData.jo}
                           onChange={(e) => {
-                            const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                            const newJo = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                            const dcFinish = formDrawingPlanInfo.planFinish;
                             const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                            setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                            setFormData(prev => ({
+                              ...prev,
+                              jo: newJo,
+                              endDate: dcFinish ? dcFinish : (newJo ? (calcFinish || prev.endDate) : ''),
+                            }));
                           }}
                           placeholder="Contoh: 24" required
-                          readOnly={isDrawingNumberExisting}
+                          readOnly={isDrawingJoLocked}
                           className={`w-full px-3 py-2 rounded-lg font-mono ${
-                            isDrawingNumberExisting
+                            isDrawingJoLocked
                               ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
                               : 'bg-slate-950 border border-slate-700 text-white'
                           }`} />
@@ -3126,8 +3194,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         <input type="date" value={formData.startDate}
                           onChange={(e) => {
                             const newStart = e.target.value;
+                            const dcFinish = formDrawingPlanInfo.planFinish;
+                            const useDcFinish = Boolean(dcFinish) && (newStart === formDrawingPlanInfo.planStart || !formData.jo);
                             const calcFinish = calculatePlanFinish(newStart, formData.jo);
-                            setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                            setFormData(prev => ({
+                              ...prev,
+                              startDate: newStart,
+                              endDate: useDcFinish ? dcFinish : (calcFinish || prev.endDate),
+                            }));
                           }}
                           required style={{ colorScheme: 'dark' }}
                           className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
@@ -3135,9 +3209,11 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
-                          {formData.jo && formData.startDate && (
+                          {formDrawingPlanInfo.planFinish && formData.endDate === formDrawingPlanInfo.planFinish ? (
+                            <span className="text-[10px] text-amber-400/80 font-mono">Otomatis dari Drawing Control · Bisa diedit</span>
+                          ) : formData.jo && formData.startDate ? (
                             <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
-                          )}
+                          ) : null}
                         </div>
                         <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
                           required style={{ colorScheme: 'dark' }}
@@ -3237,10 +3313,12 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       }
                       const combined = combineDrawingParts(val, nextName);
                       const plan = findDrawingPlanInfo(rows, val, nextName, newRev);
-                      const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
+                      const resolvedJo = plan.jo ? plan.jo : (isEditDrawingJoLocked ? '' : editFormData.jo);
                       const effectiveStart = plan.planStart || editFormData.startDate;
-                      let autoEnd = plan.planFinish || editFormData.endDate;
-                      if (effectiveStart && resolvedJo) {
+                      let autoEnd = editFormData.endDate;
+                      if (plan.planFinish) {
+                        autoEnd = plan.planFinish;
+                      } else if (effectiveStart && resolvedJo) {
                         const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
                         if (calcFinish) autoEnd = calcFinish;
                       }
@@ -3265,9 +3343,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-slate-400">Drawing Name</label>
-                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                    {isEditDrawingNameLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
                   </div>
-                  {isEditDrawingNumberExisting ? (
+                  {isEditDrawingNameLocked ? (
                     <input
                       type="text"
                       readOnly
@@ -3299,10 +3377,12 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         }
                         const combined = combineDrawingParts(nextNo, val);
                         const plan = findDrawingPlanInfo(rows, nextNo, val, newRev);
-                        const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
+                        const resolvedJo = plan.jo ? plan.jo : (isEditDrawingJoLocked ? '' : editFormData.jo);
                         const effectiveStart = plan.planStart || editFormData.startDate;
-                        let autoEnd = plan.planFinish || editFormData.endDate;
-                        if (effectiveStart && resolvedJo) {
+                        let autoEnd = editFormData.endDate;
+                        if (plan.planFinish) {
+                          autoEnd = plan.planFinish;
+                        } else if (effectiveStart && resolvedJo) {
                           const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
                           if (calcFinish) autoEnd = calcFinish;
                         }
@@ -3373,24 +3453,29 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-slate-400">
-                      {accessMode === 'organik' ? 'Plan JO' : 'Nomor JO'}
+                      {accessMode === 'organik' ? 'Plan JO' : 'Plan JO (Jam Kerja)'}
                     </label>
-                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                    {isEditDrawingJoLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
                   </div>
                   <input
                     type="text"
                     inputMode="decimal"
                     value={editFormData.jo}
                     onChange={(e) => {
-                      const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                      const newJo = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                      const dcFinish = editDrawingPlanInfo.planFinish;
                       const calcFinish = calculatePlanFinish(editFormData.startDate, newJo);
-                      setEditFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                      setEditFormData(prev => ({
+                        ...prev,
+                        jo: newJo,
+                        endDate: dcFinish ? dcFinish : (newJo ? (calcFinish || prev.endDate) : prev.endDate),
+                      }));
                     }}
-                    readOnly={isEditDrawingNumberExisting}
+                    readOnly={isEditDrawingJoLocked}
                     required={accessMode !== 'organik'}
-                    placeholder={accessMode === 'organik' ? 'Contoh: 300426' : ''}
+                    placeholder={accessMode === 'organik' ? 'Contoh: 24' : 'Contoh: 24'}
                     className={`w-full px-3 py-2 rounded-lg font-mono ${
-                      isEditDrawingNumberExisting
+                      isEditDrawingJoLocked
                         ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
                         : 'bg-slate-950 border border-slate-700 text-white'
                     }`}
@@ -3436,8 +3521,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                     value={editFormData.startDate}
                     onChange={(e) => {
                       const newStart = e.target.value;
+                      const dcFinish = editDrawingPlanInfo.planFinish;
+                      const useDcFinish = Boolean(dcFinish) && (newStart === editDrawingPlanInfo.planStart || !editFormData.jo);
                       const calcFinish = calculatePlanFinish(newStart, editFormData.jo);
-                      setEditFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                      setEditFormData(prev => ({
+                        ...prev,
+                        startDate: newStart,
+                        endDate: useDcFinish ? dcFinish : (calcFinish || prev.endDate),
+                      }));
                     }}
                     required
                     style={{ colorScheme: 'dark' }}
