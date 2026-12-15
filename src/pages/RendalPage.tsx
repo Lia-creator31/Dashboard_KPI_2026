@@ -658,11 +658,56 @@ async function loadHourPlanner(): Promise<HourPlannerMap> {
 }
 
 async function saveHourPlanner(map: HourPlannerMap) {
+  try {
+    sessionStorage.removeItem('kpi_hp_v1');
+    sessionStorage.removeItem('kpi_realisasi_v1');
+  } catch {}
   const blob = new Blob([JSON.stringify(map)], { type: 'application/octet-stream' });
   const { error } = await supabase.storage
     .from(MASTER_BUCKET)
     .upload(HOUR_PLANNER_FILE, blob, { upsert: true, contentType: 'application/octet-stream' });
   return error;
+}
+
+function normalizeColHeader(raw: any): string {
+  return String(raw ?? '')
+    .replace(/\s*\/\s*/g, '/')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function parsePlannedHourValue(raw: any): number {
+  if (raw === null || raw === undefined || raw === '') return NaN;
+  if (typeof raw === 'number') return isNaN(raw) ? NaN : raw;
+  const s = String(raw).trim();
+  if (!s || s === '-' || s.toLowerCase() === 'nan') return NaN;
+  const hm = s.match(/^(\d+)\s*:\s*(\d{1,2})(?::\d{1,2})?$/);
+  if (hm) {
+    return parseInt(hm[1], 10) + parseInt(hm[2], 10) / 60;
+  }
+  const n = parseFloat(s.replace(',', '.'));
+  return isNaN(n) ? NaN : n;
+}
+
+function findWorkOrderHourPlannedCol(headers: string[]): number {
+  const hn = headers.map(normalizeColHeader);
+  const exactWo = hn.findIndex(c =>
+    c === 'work order/hour planned' ||
+    c === 'work order/hours planned' ||
+    c === 'work order/planned hour' ||
+    c === 'work order/planned hours' ||
+    c === 'wo/hour planned'
+  );
+  if (exactWo !== -1) return exactWo;
+  const partialWo = hn.findIndex(c => c.includes('work order/') && c.includes('hour') && c.includes('plan'));
+  if (partialWo !== -1) return partialWo;
+  return hn.findIndex(c =>
+    c === 'hour planned' ||
+    c === 'plan jo' ||
+    c === 'planned hour' ||
+    (c.includes('plan') && c.includes('hour'))
+  );
 }
 
 function parseHourPlannerWorkbook(wb: XLSX.WorkBook): { entries: HourPlannerMap; rowCount: number; error?: string } {
@@ -674,34 +719,46 @@ function parseHourPlannerWorkbook(wb: XLSX.WorkBook): { entries: HourPlannerMap;
   let headerIdx = -1, nameCol = -1, hourCol = -1, plannerCol = -1, startCol = -1, endCol = -1;
   for (let r = 0; r < Math.min(10, rows.length); r++) {
     const h = (rows[r] || []).map(v => String(v).trim().toLowerCase());
-    const n = h.findIndex(c => c === 'name' || c === 'jobcard' || c === 'kode jobcard');
-    const hr = h.findIndex(c => c.includes('hour') && c.includes('plan'));
-    if (n !== -1 && hr !== -1) {
-      headerIdx = r; nameCol = n; hourCol = hr;
-      plannerCol = h.findIndex(c => c === 'planner');
-      startCol = h.findIndex(c => c.includes('start'));
-      endCol = h.findIndex(c => c.includes('end'));
+    const hn = h.map(normalizeColHeader);
+    const nExact = hn.findIndex(c =>
+      c === 'work order/job card/display name' ||
+      c === 'job card/display name' ||
+      c === 'jobcard/display name' ||
+      c === 'name' ||
+      c === 'jobcard' ||
+      c === 'kode jobcard'
+    );
+    const hr = findWorkOrderHourPlannedCol(h);
+    if (nExact !== -1 && hr !== -1) {
+      headerIdx = r; nameCol = nExact; hourCol = hr;
+      plannerCol = hn.findIndex(c => c === 'planner');
+      startCol = hn.findIndex(c => c.includes('start'));
+      endCol = hn.findIndex(c => c.includes('end'));
       break;
     }
   }
-  if (headerIdx === -1) return { entries, rowCount, error: 'Kolom "Name" dan "Hour Planned" tidak ditemukan di baris judul.' };
+  if (headerIdx === -1) return { entries, rowCount, error: 'Kolom "Name"/"Jobcard" dan "Work Order/Hour Planned" ("Hour Planned") tidak ditemukan di baris judul.' };
   for (let r = headerIdx + 1; r < rows.length; r++) {
     const row = rows[r]; if (!row) continue;
     const kode = String(row[nameCol] ?? '').replace(/\s+/g, ' ').trim();
     if (!kode || kode.toLowerCase() === 'nan') continue;
-    const hourRaw = String(row[hourCol] ?? '').trim().replace(',', '.');
-    const hour = parseFloat(hourRaw);
+    const hour = parsePlannedHourValue(row[hourCol]);
     if (isNaN(hour)) continue;
     const key = cleanText(kode);
     if (!key) continue;
     rowCount++;
-    entries[key] = {
-      kode,
-      hour,
-      planner: plannerCol !== -1 ? String(row[plannerCol] ?? '').trim() : '',
-      start: startCol !== -1 ? parseToStandardDate(row[startCol]) : '',
-      end: endCol !== -1 ? parseToStandardDate(row[endCol]) : '',
-    };
+    const prev = entries[key];
+    const startVal = startCol !== -1 ? parseToStandardDate(row[startCol]) : '';
+    const endVal = endCol !== -1 ? parseToStandardDate(row[endCol]) : '';
+    if (!prev || hour > prev.hour) {
+      entries[key] = {
+        kode,
+        hour,
+        planner: plannerCol !== -1 ? String(row[plannerCol] ?? '').trim() : (prev?.planner || ''),
+        start: startVal || prev?.start || '',
+        end: endVal || prev?.end || '',
+      };
+    }
   }
   return { entries, rowCount };
 }
@@ -2350,7 +2407,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             cDate = startExact !== -1 ? startExact : h.findIndex(c => c === 'date' || c === 'tanggal' || c.includes('start'));
             const endExact = h.findIndex(c => c === 'work order/job card/schedule end date' || c === 'job card/schedule end date' || c === 'work order/schedule end date');
             cEnd = endExact !== -1 ? endExact : h.findIndex(c => c.includes('end') || c.includes('finish') || c.includes('selesai'));
-            cPlan = h.findIndex(c => (c.includes('plan') && c.includes('hour')) || c === 'plan jo' || c === 'planned hour');
+            cPlan = findWorkOrderHourPlannedCol(h);
             cEff = h.findIndex(c => c.includes('effective'));
             cOt = h.findIndex(c => c.includes('overtime'));
             cQty = h.findIndex(c => c === 'quantity' || c === 'qty');
@@ -2391,8 +2448,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
           const parsedEndDate = cEnd !== -1 ? parseToStandardDate(row[cEnd]) : '';
           const rowEndDate = /^\d{4}-\d{2}-\d{2}$/.test(parsedEndDate) ? parsedEndDate : '';
 
-          const planValRaw = cPlan !== -1 ? String(row[cPlan] ?? '').trim().replace(',', '.') : '';
-          const planNum = planValRaw !== '' ? parseFloat(planValRaw) : NaN;
+          const planNum = cPlan !== -1 ? parsePlannedHourValue(row[cPlan]) : NaN;
           const hasValidPlan = !isNaN(planNum);
 
           const eff = cEff !== -1 ? absNum(row[cEff]) : 0;
@@ -2466,7 +2522,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       });
 
       if (totalRowsRead === 0 || taskGroups.size === 0) {
-        alert(`Tidak ditemukan baris data Jobcard terpadu yang valid di "${file.name}". Pastikan terdapat kolom User, Jobcard, Planned Hour, Effective Hours, Overtime Hours, Project, dan Description.`);
+        alert(`Tidak ditemukan baris data Jobcard terpadu yang valid di "${file.name}". Pastikan terdapat kolom User, Jobcard, Work Order/Hour Planned, Effective Hours, Overtime Hours, Project, dan Description.`);
         return;
       }
 
@@ -3050,27 +3106,37 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const handleDrawingNumberChange = (selectedNoDwg: string) => {
     const cleanProj = cleanText(formData.kodeProyek || '');
     const rowsForThisProj = drawingControlMap[cleanProj] || [];
+    const prevWasDc = Boolean(
+      formData.drawingNumber &&
+      rowsForThisProj.some(r => cleanText(r.noDwg) === cleanText(formData.drawingNumber))
+    );
+    const prevDcPlan = prevWasDc
+      ? findDrawingPlanInfo(rowsForThisProj, formData.drawingNumber, formData.drawingName, formData.rev)
+      : null;
+
     let nextName = formData.drawingName;
     let autoRelease = '';
     let autoRev = formData.rev || '0';
-    let autoStart = formData.startDate;
-    let autoEnd = formData.endDate;
-    let autoJo = formData.jo;
+    let autoStart = prevDcPlan?.planStart ? '' : formData.startDate;
+    let autoEnd = prevWasDc ? '' : formData.endDate;
+    let autoJo = prevDcPlan?.jo ? '' : formData.jo;
+    let matchedInDc = false;
+    let dcPlanFinish = '';
+
     const cNo = cleanText(selectedNoDwg);
     if (cNo && rowsForThisProj.length > 0) {
       const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
       const matchAny = matchingRows.length > 0 ? matchingRows[matchingRows.length - 1] : undefined;
       if (matchAny) {
+        matchedInDc = true;
         if (matchAny.drawingName) nextName = matchAny.drawingName;
+        else if (prevWasDc) nextName = '';
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
-        if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        const revMatchingRows = [...matchingRows].reverse();
-        const planRowStart = revMatchingRows.find(r => r.planStart);
-        const planRowFinish = revMatchingRows.find(r => r.planFinish);
-        const planRowJo = revMatchingRows.find(r => r.jo);
-        if (matchAny.planStart || planRowStart?.planStart) autoStart = matchAny.planStart || planRowStart?.planStart || autoStart;
-        if (matchAny.planFinish || planRowFinish?.planFinish) autoEnd = matchAny.planFinish || planRowFinish?.planFinish || autoEnd;
-        if (matchAny.jo || planRowJo?.jo) autoJo = matchAny.jo || planRowJo?.jo || autoJo;
+        autoRev = (matchAny.rev !== undefined && matchAny.rev !== '') ? matchAny.rev : '0';
+        const plan = findDrawingPlanInfo(rowsForThisProj, selectedNoDwg, nextName, autoRev);
+        if (plan.planStart) autoStart = plan.planStart;
+        if (plan.jo) autoJo = plan.jo;
+        if (plan.planFinish) dcPlanFinish = plan.planFinish;
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
       const parts = splitTaskToDrawingParts(selectedNoDwg);
@@ -3079,10 +3145,12 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         nextName = parts.drawingName;
       }
     }
-    const effectiveStart = autoStart || formData.startDate;
-    if (!autoEnd && effectiveStart && autoJo) {
-      const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
-      if (calcFinish) autoEnd = calcFinish;
+    if (dcPlanFinish) {
+      autoEnd = dcPlanFinish;
+    } else {
+      const effectiveStart = autoStart;
+      const calcFinish = effectiveStart && autoJo ? calculatePlanFinish(effectiveStart, autoJo) : '';
+      autoEnd = calcFinish || (matchedInDc ? '' : autoEnd);
     }
     const combined = combineDrawingParts(selectedNoDwg, nextName);
     setFormData(prev => ({
@@ -3093,7 +3161,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       startDate: autoStart,
       endDate: autoEnd,
       jo: autoJo,
-      release: autoRelease || prev.release,
+      release: autoRelease || (matchedInDc ? '' : prev.release),
       rev: autoRev,
     }));
   };
@@ -3101,27 +3169,36 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const handleDrawingNameChange = (selectedName: string) => {
     const cleanProj = cleanText(formData.kodeProyek || '');
     const rowsForThisProj = drawingControlMap[cleanProj] || [];
+    const prevWasDc = Boolean(
+      formData.drawingNumber &&
+      rowsForThisProj.some(r => cleanText(r.noDwg) === cleanText(formData.drawingNumber))
+    );
+    const prevDcPlan = prevWasDc
+      ? findDrawingPlanInfo(rowsForThisProj, formData.drawingNumber, formData.drawingName, formData.rev)
+      : null;
+
     let nextNo = formData.drawingNumber;
     let autoRelease = '';
     let autoRev = formData.rev || '0';
-    let autoStart = formData.startDate;
-    let autoEnd = formData.endDate;
-    let autoJo = formData.jo;
+    let autoStart = prevDcPlan?.planStart ? '' : formData.startDate;
+    let autoEnd = prevWasDc ? '' : formData.endDate;
+    let autoJo = prevDcPlan?.jo ? '' : formData.jo;
+    let matchedInDc = false;
+    let dcPlanFinish = '';
+
     const cName = cleanText(selectedName);
     if (cName && rowsForThisProj.length > 0) {
       const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
       const matchAny = matchingRows.length > 0 ? matchingRows[matchingRows.length - 1] : undefined;
       if (matchAny) {
+        matchedInDc = true;
         if (matchAny.noDwg) nextNo = matchAny.noDwg;
         if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
-        if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
-        const revMatchingRows = [...matchingRows].reverse();
-        const planRowStart = revMatchingRows.find(r => r.planStart);
-        const planRowFinish = revMatchingRows.find(r => r.planFinish);
-        const planRowJo = revMatchingRows.find(r => r.jo);
-        if (matchAny.planStart || planRowStart?.planStart) autoStart = matchAny.planStart || planRowStart?.planStart || autoStart;
-        if (matchAny.planFinish || planRowFinish?.planFinish) autoEnd = matchAny.planFinish || planRowFinish?.planFinish || autoEnd;
-        if (matchAny.jo || planRowJo?.jo) autoJo = matchAny.jo || planRowJo?.jo || autoJo;
+        autoRev = (matchAny.rev !== undefined && matchAny.rev !== '') ? matchAny.rev : '0';
+        const plan = findDrawingPlanInfo(rowsForThisProj, nextNo, selectedName, autoRev);
+        if (plan.planStart) autoStart = plan.planStart;
+        if (plan.jo) autoJo = plan.jo;
+        if (plan.planFinish) dcPlanFinish = plan.planFinish;
       }
     } else if (selectedName && !nextNo) {
       const parts = splitTaskToDrawingParts(selectedName);
@@ -3130,10 +3207,12 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         selectedName = parts.drawingName;
       }
     }
-    const effectiveStart = autoStart || formData.startDate;
-    if (!autoEnd && effectiveStart && autoJo) {
-      const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
-      if (calcFinish) autoEnd = calcFinish;
+    if (dcPlanFinish) {
+      autoEnd = dcPlanFinish;
+    } else {
+      const effectiveStart = autoStart;
+      const calcFinish = effectiveStart && autoJo ? calculatePlanFinish(effectiveStart, autoJo) : '';
+      autoEnd = calcFinish || (matchedInDc ? '' : autoEnd);
     }
     const combined = combineDrawingParts(nextNo, selectedName);
     setFormData(prev => ({
@@ -3144,7 +3223,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       startDate: autoStart,
       endDate: autoEnd,
       jo: autoJo,
-      release: autoRelease || prev.release,
+      release: autoRelease || (matchedInDc ? '' : prev.release),
       rev: autoRev,
     }));
   };
@@ -4101,21 +4180,39 @@ const drivePlanFetchingRef = useRef<Set<string>>(new Set());
   
   
 
-  const isDrawingNumberExisting = useMemo(() => {
-    if (!formData.drawingNumber || !formData.drawingNumber.trim()) return false;
-    const cNo = cleanText(formData.drawingNumber);
+  const formDrawingPlanInfo = useMemo(() => {
+    if (!formData.drawingNumber || !formData.drawingNumber.trim()) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
     const cleanProj = cleanText(formData.kodeProyek || '');
     const rows = drawingControlMap[cleanProj] || [];
-    return rows.some(r => cleanText(r.noDwg) === cNo);
-  }, [formData.drawingNumber, formData.kodeProyek, drawingControlMap]);
+    const cNo = cleanText(formData.drawingNumber);
+    if (!rows.some(r => cleanText(r.noDwg) === cNo)) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
+    return findDrawingPlanInfo(rows, formData.drawingNumber, formData.drawingName, formData.rev);
+  }, [formData.drawingNumber, formData.drawingName, formData.rev, formData.kodeProyek, drawingControlMap]);
 
-const isEditDrawingNumberExisting = useMemo(() => {
-    if (!editFormData.drawingNumber || !editFormData.drawingNumber.trim()) return false;
-    const cNo = cleanText(editFormData.drawingNumber);
+  const isDrawingNumberExisting = Boolean(formDrawingPlanInfo.row);
+  const isDrawingNameLocked = isDrawingNumberExisting && Boolean(formDrawingPlanInfo.row?.drawingName);
+  const isDrawingJoLocked = isDrawingNumberExisting && Boolean(formDrawingPlanInfo.jo);
+
+  const editDrawingPlanInfo = useMemo(() => {
+    if (!editFormData.drawingNumber || !editFormData.drawingNumber.trim()) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
     const cleanProj = cleanText(editFormData.project || '');
     const rows = drawingControlMap[cleanProj] || [];
-    return rows.some(r => cleanText(r.noDwg) === cNo);
-  }, [editFormData.drawingNumber, editFormData.project, drawingControlMap]);
+    const cNo = cleanText(editFormData.drawingNumber);
+    if (!rows.some(r => cleanText(r.noDwg) === cNo)) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
+    return findDrawingPlanInfo(rows, editFormData.drawingNumber, editFormData.drawingName, editFormData.rev);
+  }, [editFormData.drawingNumber, editFormData.drawingName, editFormData.rev, editFormData.project, drawingControlMap]);
+
+  const isEditDrawingNumberExisting = Boolean(editDrawingPlanInfo.row);
+  const isEditDrawingNameLocked = isEditDrawingNumberExisting && Boolean(editDrawingPlanInfo.row?.drawingName);
+  const isEditDrawingJoLocked = isEditDrawingNumberExisting && Boolean(editDrawingPlanInfo.jo);
 
 
   if (showKpi) {
@@ -4462,17 +4559,30 @@ const isEditDrawingNumberExisting = useMemo(() => {
                         </div>
 
                         <div className="md:col-span-2">
-                          <label className="block text-slate-400 mb-1">Drawing Name</label>
-                          <SearchableSelect
-                            options={formDrawingOpts.nameOptions}
-                            value={formData.drawingName}
-                            onChange={handleDrawingNameChange}
-                            allowCustom
-                            customAddLabel="+ Tambah Drawing Name"
-                            onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
-                            placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
-                            required={!formData.drawingNumber}
-                          />
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">Drawing Name</label>
+                            {isDrawingNameLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                          </div>
+                          {isDrawingNameLocked ? (
+                            <input
+                              type="text"
+                              readOnly
+                              value={formData.drawingName}
+                              title="Otomatis terkunci dari data Drawing Control"
+                              className="w-full px-3 py-2 bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 cursor-not-allowed font-medium"
+                            />
+                          ) : (
+                            <SearchableSelect
+                              options={formDrawingOpts.nameOptions}
+                              value={formData.drawingName}
+                              onChange={handleDrawingNameChange}
+                              allowCustom
+                              customAddLabel="+ Tambah Drawing Name"
+                              onAddCustom={(val) => setCustomDrawingNames(addCustomListByKey(CUSTOM_DWG_NAME_KEY, val))}
+                              placeholder="Ketik / pilih nama gambar (misal: Shaft Protection)..."
+                              required={!formData.drawingNumber}
+                            />
+                          )}
                         </div>
 
                         <div className="md:col-span-2">
@@ -4490,19 +4600,35 @@ const isEditDrawingNumberExisting = useMemo(() => {
                         </div>
 
                         <div>
-                          <label className="block text-slate-400 mb-1">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
+                            {isDrawingJoLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                          </div>
                           <input type="text" inputMode="decimal" value={formData.jo}
                             onChange={(e) => {
-                              const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                              const newJo = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                              const dcFinish = formDrawingPlanInfo.planFinish;
                               const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                              setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                              setFormData(prev => ({
+                                ...prev,
+                                jo: newJo,
+                                endDate: dcFinish ? dcFinish : (newJo ? (calcFinish || prev.endDate) : ''),
+                              }));
                             }}
                             placeholder="Contoh: 24" required
-                            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
+                            readOnly={isDrawingJoLocked}
+                            className={`w-full px-3 py-2 rounded-lg font-mono ${
+                              isDrawingJoLocked
+                                ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                                : 'bg-slate-950 border border-slate-700 text-white'
+                            }`} />
                         </div>
 
                         <div>
-                          <label className="block text-slate-400 mb-1">Rev (Revisi)</label>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-400">Rev (Revisi)</label>
+                            {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari kolom rev</span>}
+                          </div>
                           <input type="text" value={formData.rev}
                             onChange={(e) => {
                               const newRev = e.target.value;
@@ -4519,7 +4645,13 @@ const isEditDrawingNumberExisting = useMemo(() => {
                               else autoRel = '';
                               setFormData(prev => ({ ...prev, rev: newRev, release: autoRel }));
                             }}
-                            placeholder="0" className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono" />
+                            readOnly={isDrawingNumberExisting}
+                            placeholder="0"
+                            className={`w-full px-3 py-2 rounded-lg font-mono ${
+                              isDrawingNumberExisting
+                                ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
+                                : 'bg-slate-950 border border-slate-700 text-white'
+                            }`} />
                         </div>
                       </div>
                     </div>
@@ -4535,8 +4667,14 @@ const isEditDrawingNumberExisting = useMemo(() => {
                           <label className="block text-slate-400 mb-1">Plan Start <span className="text-rose-400">*</span></label>
                           <input type="date" value={formData.startDate} onChange={(e) => {
                             const newStart = e.target.value;
+                            const dcFinish = formDrawingPlanInfo.planFinish;
+                            const useDcFinish = Boolean(dcFinish) && (newStart === formDrawingPlanInfo.planStart || !formData.jo);
                             const calcFinish = calculatePlanFinish(newStart, formData.jo);
-                            setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                            setFormData(prev => ({
+                              ...prev,
+                              startDate: newStart,
+                              endDate: useDcFinish ? dcFinish : (calcFinish || prev.endDate),
+                            }));
                           }}
                             required style={{ colorScheme: 'dark' }}
                             className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
@@ -4544,9 +4682,11 @@ const isEditDrawingNumberExisting = useMemo(() => {
                         <div>
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
-                            {formData.jo && formData.startDate && (
+                            {formDrawingPlanInfo.planFinish && formData.endDate === formDrawingPlanInfo.planFinish ? (
+                              <span className="text-[10px] text-amber-400/80 font-mono">Otomatis dari Drawing Control · Bisa diedit</span>
+                            ) : formData.jo && formData.startDate ? (
                               <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
-                            )}
+                            ) : null}
                           </div>
                           <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
                             required style={{ colorScheme: 'dark' }}
@@ -4758,7 +4898,7 @@ const isEditDrawingNumberExisting = useMemo(() => {
                 </label>
                 <label
                   className="px-3 py-1.5 bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-300 border border-emerald-500/30 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
-                  title="Impor 1 file gabungan (TARIKAN_TIMESHEET.xlsx: Hour Planner + Realisasi JO + Jobcard + Deskripsi). Otomatis menghapus data lama & mengganti dengan data baru."
+                  title="Impor 1 file gabungan (TARIKAN_TIMESHEET.xlsx: Work Order/Hour Planned + Realisasi JO + Jobcard + Deskripsi). Otomatis menghapus data lama & mengganti dengan data baru."
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   <span>{isImportingUnified ? 'Memproses Data Terpadu...' : 'Import Data Terpadu (Reset)'}</span>
@@ -5076,18 +5216,23 @@ const isEditDrawingNumberExisting = useMemo(() => {
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-slate-400">Plan JO</label>
-                        {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                        {isDrawingJoLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
                       </div>
                       <input type="text" inputMode="decimal" value={formData.jo}
                         onChange={(e) => {
-                          const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                          const newJo = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                          const dcFinish = formDrawingPlanInfo.planFinish;
                           const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                          setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                          setFormData(prev => ({
+                            ...prev,
+                            jo: newJo,
+                            endDate: dcFinish ? dcFinish : (newJo ? (calcFinish || prev.endDate) : ''),
+                          }));
                         }}
-                        placeholder="Contoh: 300426" required
-                        readOnly={isDrawingNumberExisting}
+                        placeholder="Contoh: 24" required
+                        readOnly={isDrawingJoLocked}
                         className={`w-full px-3 py-2 rounded-lg font-mono ${
-                          isDrawingNumberExisting
+                          isDrawingJoLocked
                             ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
                             : 'bg-slate-950 border border-slate-700 text-white'
                         }`} />
@@ -5110,9 +5255,9 @@ const isEditDrawingNumberExisting = useMemo(() => {
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-slate-400">Drawing Name</label>
-                        {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                        {isDrawingNameLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
                       </div>
-                      {isDrawingNumberExisting ? (
+                      {isDrawingNameLocked ? (
                         <input
                           type="text"
                           readOnly
@@ -5181,8 +5326,14 @@ const isEditDrawingNumberExisting = useMemo(() => {
                       <input type="date" value={formData.startDate}
                         onChange={(e) => {
                           const newStart = e.target.value;
+                          const dcFinish = formDrawingPlanInfo.planFinish;
+                          const useDcFinish = Boolean(dcFinish) && (newStart === formDrawingPlanInfo.planStart || !formData.jo);
                           const calcFinish = calculatePlanFinish(newStart, formData.jo);
-                          setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                          setFormData(prev => ({
+                            ...prev,
+                            startDate: newStart,
+                            endDate: useDcFinish ? dcFinish : (calcFinish || prev.endDate),
+                          }));
                         }}
                         required style={{ colorScheme: 'dark' }}
                         className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
@@ -5190,9 +5341,11 @@ const isEditDrawingNumberExisting = useMemo(() => {
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-slate-400">Plan Finish</label>
-                        {formData.jo && formData.startDate && (
+                        {formDrawingPlanInfo.planFinish && formData.endDate === formDrawingPlanInfo.planFinish ? (
+                          <span className="text-[10px] text-amber-400/80 font-mono">Otomatis dari Drawing Control · Bisa diedit</span>
+                        ) : formData.jo && formData.startDate ? (
                           <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
-                        )}
+                        ) : null}
                       </div>
                       <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
                         required style={{ colorScheme: 'dark' }}
@@ -5265,24 +5418,29 @@ const isEditDrawingNumberExisting = useMemo(() => {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-slate-400">
-                      {accessMode === 'organik' ? 'Plan JO' : 'Nomor JO'}
+                      {accessMode === 'organik' ? 'Plan JO' : 'Plan JO (Jam Kerja)'}
                     </label>
-                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                    {isEditDrawingJoLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
                   </div>
                   <input
                     type="text"
                     inputMode="decimal"
                     value={editFormData.jo}
                     onChange={(e) => {
-                      const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                      const newJo = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                      const dcFinish = editDrawingPlanInfo.planFinish;
                       const calcFinish = calculatePlanFinish(editFormData.startDate, newJo);
-                      setEditFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                      setEditFormData(prev => ({
+                        ...prev,
+                        jo: newJo,
+                        endDate: dcFinish ? dcFinish : (newJo ? (calcFinish || prev.endDate) : prev.endDate),
+                      }));
                     }}
-                    readOnly={isEditDrawingNumberExisting}
+                    readOnly={isEditDrawingJoLocked}
                     required={accessMode !== 'organik'}
-                    placeholder={accessMode === 'organik' ? 'Otomatis dari Hour Planner / ketik manual' : ''}
+                    placeholder={accessMode === 'organik' ? 'Otomatis dari Hour Planner / ketik manual' : 'Contoh: 24'}
                     className={`w-full px-3 py-2 rounded-lg font-mono ${
-                      isEditDrawingNumberExisting
+                      isEditDrawingJoLocked
                         ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
                         : 'bg-slate-950 border border-slate-700 text-white'
                     }`}
@@ -5337,10 +5495,12 @@ const isEditDrawingNumberExisting = useMemo(() => {
                       }
                       const combined = combineDrawingParts(val, nextName);
                       const plan = findDrawingPlanInfo(rows, val, nextName, newRev);
-                      const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
+                      const resolvedJo = plan.jo ? plan.jo : (isEditDrawingJoLocked ? '' : editFormData.jo);
                       const effectiveStart = plan.planStart || editFormData.startDate;
-                      let autoEnd = plan.planFinish || editFormData.endDate;
-                      if (effectiveStart && resolvedJo) {
+                      let autoEnd = editFormData.endDate;
+                      if (plan.planFinish) {
+                        autoEnd = plan.planFinish;
+                      } else if (effectiveStart && resolvedJo) {
                         const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
                         if (calcFinish) autoEnd = calcFinish;
                       }
@@ -5365,9 +5525,9 @@ const isEditDrawingNumberExisting = useMemo(() => {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-slate-400">Drawing Name</label>
-                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                    {isEditDrawingNameLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
                   </div>
-                  {isEditDrawingNumberExisting ? (
+                  {isEditDrawingNameLocked ? (
                     <input
                       type="text"
                       readOnly
@@ -5401,10 +5561,12 @@ const isEditDrawingNumberExisting = useMemo(() => {
                         }
                         const combined = combineDrawingParts(nextNo, val);
                         const plan = findDrawingPlanInfo(rows, nextNo, val, newRev);
-                        const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
+                        const resolvedJo = plan.jo ? plan.jo : (isEditDrawingJoLocked ? '' : editFormData.jo);
                         const effectiveStart = plan.planStart || editFormData.startDate;
-                        let autoEnd = plan.planFinish || editFormData.endDate;
-                        if (effectiveStart && resolvedJo) {
+                        let autoEnd = editFormData.endDate;
+                        if (plan.planFinish) {
+                          autoEnd = plan.planFinish;
+                        } else if (effectiveStart && resolvedJo) {
                           const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
                           if (calcFinish) autoEnd = calcFinish;
                         }
@@ -5491,8 +5653,14 @@ const isEditDrawingNumberExisting = useMemo(() => {
                     value={editFormData.startDate}
                     onChange={(e) => {
                       const newStart = e.target.value;
+                      const dcFinish = editDrawingPlanInfo.planFinish;
+                      const useDcFinish = Boolean(dcFinish) && (newStart === editDrawingPlanInfo.planStart || !editFormData.jo);
                       const calcFinish = calculatePlanFinish(newStart, editFormData.jo);
-                      setEditFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                      setEditFormData(prev => ({
+                        ...prev,
+                        startDate: newStart,
+                        endDate: useDcFinish ? dcFinish : (calcFinish || prev.endDate),
+                      }));
                     }}
                     required
                     style={{ colorScheme: 'dark' }}
