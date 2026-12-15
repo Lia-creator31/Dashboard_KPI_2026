@@ -619,14 +619,43 @@ function findReleaseInRows(rows: DrawingControlRow[], taskName: string, rev: str
 const MASTER_BUCKET = 'master-files';
 type MasterKey = 'jobcard' | 'im4' | 'realisasi' | 'timeoff';
 
+function bustKpiMasterCaches() {
+  try {
+    localStorage.setItem('kpi_master_cache_bust_ts', String(Date.now()));
+  } catch {}
+  try {
+    sessionStorage.removeItem('kpi_im4_parsed_v1');
+    sessionStorage.removeItem('kpi_hp_v1');
+    sessionStorage.removeItem('kpi_hp_v2');
+    sessionStorage.removeItem('kpi_realisasi_v1');
+    sessionStorage.removeItem('kpi_realisasi_v2');
+    sessionStorage.removeItem('kpi_last_drive_sync_ts');
+  } catch {}
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('kpi-master-cache-clear'));
+    }
+  } catch {}
+}
+
 async function saveMasterFile(key: MasterKey, file: File) {
+  bustKpiMasterCaches();
   const { error } = await supabase.storage
     .from(MASTER_BUCKET)
     .upload(`${key}.xlsx`, file, { upsert: true, contentType: file.type || 'application/octet-stream' });
   if (!error && (key === 'im4' || key === 'realisasi')) {
-    // Hapus cache JSON ter-parse agar semua PC otomatis membangun ulang dari file Excel baru
+    // Timpa & hapus cache JSON ter-parse agar semua halaman/PC otomatis membangun ulang dari file Excel baru
+    // (menggunakan upsert agar tetap ter-reset walau RLS Supabase tidak mengizinkan DELETE di storage.objects)
+    try {
+      const invBlob = new Blob([JSON.stringify({ invalidated: true, ts: Date.now() })], { type: 'application/json' });
+      await supabase.storage.from(MASTER_BUCKET).upload(`${key}_parsed.json`, invBlob, {
+        upsert: true,
+        contentType: 'application/json',
+      });
+    } catch {}
     try { await supabase.storage.from(MASTER_BUCKET).remove([`${key}_parsed.json`]); } catch {}
   }
+  bustKpiMasterCaches();
   return error;
 }
 
@@ -658,14 +687,12 @@ async function loadHourPlanner(): Promise<HourPlannerMap> {
 }
 
 async function saveHourPlanner(map: HourPlannerMap) {
-  try {
-    sessionStorage.removeItem('kpi_hp_v1');
-    sessionStorage.removeItem('kpi_realisasi_v1');
-  } catch {}
+  bustKpiMasterCaches();
   const blob = new Blob([JSON.stringify(map)], { type: 'application/octet-stream' });
   const { error } = await supabase.storage
     .from(MASTER_BUCKET)
     .upload(HOUR_PLANNER_FILE, blob, { upsert: true, contentType: 'application/octet-stream' });
+  bustKpiMasterCaches();
   return error;
 }
 
@@ -675,6 +702,29 @@ function normalizeColHeader(raw: any): string {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+}
+
+function findTimesheetStateCols(headers: any[]): { cState: number; cTsState: number } {
+  const hn = (headers || []).map(normalizeColHeader);
+  return {
+    cState: hn.findIndex(c => c === 'state'),
+    cTsState: hn.findIndex(c => c === 'project timesheet/state' || c === 'timesheet/state'),
+  };
+}
+
+function isAllowedTimesheetRowState(row: any[], cState: number, cTsState: number): boolean {
+  if (cState === -1 && cTsState === -1) return true;
+  const vals: string[] = [];
+  if (cState !== -1) {
+    const v = String(row[cState] ?? '').trim().toLowerCase();
+    if (v && v !== 'nan') vals.push(v);
+  }
+  if (cTsState !== -1) {
+    const v = String(row[cTsState] ?? '').trim().toLowerCase();
+    if (v && v !== 'nan') vals.push(v);
+  }
+  if (vals.length === 0) return true;
+  return vals.every(s => s === 'approved' || s === 'draft');
 }
 
 function parsePlannedHourValue(raw: any): number {
@@ -716,7 +766,7 @@ function parseHourPlannerWorkbook(wb: XLSX.WorkBook): { entries: HourPlannerMap;
   const sheet = wb.Sheets[wb.SheetNames[0]];
   if (!sheet) return { entries, rowCount, error: 'Sheet tidak ditemukan.' };
   const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
-  let headerIdx = -1, nameCol = -1, hourCol = -1, plannerCol = -1, startCol = -1, endCol = -1;
+  let headerIdx = -1, nameCol = -1, hourCol = -1, plannerCol = -1, startCol = -1, endCol = -1, cState = -1, cTsState = -1;
   for (let r = 0; r < Math.min(10, rows.length); r++) {
     const h = (rows[r] || []).map(v => String(v).trim().toLowerCase());
     const hn = h.map(normalizeColHeader);
@@ -734,12 +784,16 @@ function parseHourPlannerWorkbook(wb: XLSX.WorkBook): { entries: HourPlannerMap;
       plannerCol = hn.findIndex(c => c === 'planner');
       startCol = hn.findIndex(c => c.includes('start'));
       endCol = hn.findIndex(c => c.includes('end'));
+      const stCols = findTimesheetStateCols(rows[r] || []);
+      cState = stCols.cState;
+      cTsState = stCols.cTsState;
       break;
     }
   }
   if (headerIdx === -1) return { entries, rowCount, error: 'Kolom "Name"/"Jobcard" dan "Work Order/Hour Planned" ("Hour Planned") tidak ditemukan di baris judul.' };
   for (let r = headerIdx + 1; r < rows.length; r++) {
     const row = rows[r]; if (!row) continue;
+    if (!isAllowedTimesheetRowState(row, cState, cTsState)) continue;
     const kode = String(row[nameCol] ?? '').replace(/\s+/g, ' ').trim();
     if (!kode || kode.toLowerCase() === 'nan') continue;
     const hour = parsePlannedHourValue(row[hourCol]);
@@ -1347,7 +1401,7 @@ function parseRealisasiRows(wb: XLSX.WorkBook | null): RealisasiRow[] {
     const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
     if (rows.length === 0) return;
     let headerIdx = -1;
-    let cNip = -1, cName = 1, cProj = 5, cJc = 16, cEff = 11, cOt = 12, cTask = 22, cDwgCtrl = -1;
+    let cNip = -1, cName = 1, cProj = 5, cJc = 16, cEff = 11, cOt = 12, cTask = 22, cDwgCtrl = -1, cState = -1, cTsState = -1;
     for (let r = 0; r < Math.min(10, rows.length); r++) {
       const h = (rows[r] || []).map(v => String(v).trim().toLowerCase());
       const jcExact = h.findIndex(c => c === 'work order/job card/display name' || c === 'job card/display name' || c === 'jobcard/display name');
@@ -1366,12 +1420,16 @@ function parseRealisasiRows(wb: XLSX.WorkBook | null): RealisasiRow[] {
         if (tk !== -1) cTask = tk;
         // Deskripsi utama: Jobcard/Drawing Control (fallback ke Work Order/Description per baris)
         cDwgCtrl = h.findIndex(c => c === 'jobcard/drawing control' || c === 'work order/job card/drawing control' || c === 'job card/drawing control' || c === 'drawing control');
+        const stCols = findTimesheetStateCols(rows[r] || []);
+        cState = stCols.cState;
+        cTsState = stCols.cTsState;
         break;
       }
     }
     if (headerIdx === -1) return;
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r]; if (!row) continue;
+      if (!isAllowedTimesheetRowState(row, cState, cTsState)) continue;
       const userParsed = splitUserCell(row[cName]);
       const nama = userParsed.nama;
       if (!nama) continue;
@@ -2103,7 +2161,9 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       return;
     }
     const all = ([] as TaskItem[]).concat(...Object.values(manualTasks));
+    // Khusus proyek CORP2026: kolom Release dibiarkan kosong dan tidak diisi otomatis dari Google Drive
     const todo = all.filter(t =>
+      !isCorpProject(t.project) &&
       (t.project || t.taskName) && t.taskName &&
       !/^\d{4}-\d{2}-\d{2}$/.test(parseToStandardDate(t.release)) &&
       (retryAll || !autoTried.current.has(`${t.id}|${t.rev || '0'}`)));
@@ -2112,9 +2172,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     let totalFound = 0;
     try {
       const targetProjOf = (t: TaskItem) => resolveDrawingProject(t.project, t.taskName);
-      const needsAllDriveSearch = todo.some(t => isCorpProject(targetProjOf(t)) && !!extractDrawingNumber(t.taskName));
       const baseProjs = todo.map(targetProjOf).filter(p => p && !isCorpProject(p));
-      const projects = Array.from(new Set(needsAllDriveSearch ? [...baseProjs, ...ALL_DRIVE_PROJECT_KEYS] : baseProjs)).sort((a, b) =>
+      const projects = Array.from(new Set(baseProjs)).sort((a, b) =>
         (isKnownDriveProject(b) ? 1 : 0) - (isKnownDriveProject(a) ? 1 : 0)
       );
       const rowsByProject = new Map<string, DrawingControlRow[]>();
@@ -2133,11 +2192,6 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             autoTried.current.add(`${t.id}|${t.rev || '0'}`);
             const rel = findReleaseInRows(rowsByProject.get(effProj) || [], t.taskName, t.rev || '0');
             if (rel) { batchFound.set(t.id, rel); foundSoFar.add(t.id); }
-          } else if (extractDrawingNumber(t.taskName)) {
-            for (const p of batchProjs) {
-              const rel = findReleaseInRows(rowsByProject.get(p) || [], t.taskName, t.rev || '0');
-              if (rel) { batchFound.set(t.id, rel); foundSoFar.add(t.id); break; }
-            }
           }
         });
         if (batchFound.size > 0) {
@@ -2393,29 +2447,35 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         if (rows.length === 0) return;
 
         let headerIdx = -1;
-        let cDate = -1, cUser = -1, cJc = -1, cPlan = -1, cEff = -1, cOt = -1, cQty = -1, cProj = -1, cDesc = -1, cWc = -1, cEnd = -1, cDwgCtrl = -1;
+        let cDate = -1, cUser = -1, cNip = -1, cJc = -1, cPlan = -1, cEff = -1, cOt = -1, cQty = -1, cProj = -1, cDesc = -1, cWc = -1, cEnd = -1, cDwgCtrl = -1, cState = -1, cTsState = -1;
         for (let r = 0; r < Math.min(10, rows.length); r++) {
           const h = (rows[r] || []).map(v => String(v).trim().toLowerCase());
-          const jcExact = h.findIndex(c => c === 'work order/job card/display name' || c === 'job card/display name' || c === 'jobcard/display name');
-      const jc = jcExact !== -1 ? jcExact : h.findIndex(c => c.includes('jobcard') && !c.includes('task') && !c.includes('state') && !c.includes('drawing'));
-          const us = h.findIndex(c => c === 'user' || c === 'employee/name' || c === 'nama' || c === 'name' || c === 'employee' || c === 'pegawai');
+          const hn = (rows[r] || []).map(normalizeColHeader);
+          const jcExact = hn.findIndex(c => c === 'work order/job card/display name' || c === 'job card/display name' || c === 'jobcard/display name');
+          const jc = jcExact !== -1 ? jcExact : h.findIndex(c => c.includes('jobcard') && !c.includes('task') && !c.includes('state') && !c.includes('drawing'));
+          const us = hn.findIndex(c => c === 'user' || c === 'employee/name' || c === 'nama' || c === 'name' || c === 'employee' || c === 'pegawai');
           if (jc !== -1 && us !== -1) {
             headerIdx = r;
             cJc = jc;
             cUser = us;
-            const startExact = h.findIndex(c => c === 'work order/job card/schedule start date' || c === 'job card/schedule start date' || c === 'work order/schedule start date');
+            cNip = hn.findIndex(c => c === 'employee/nip' || c === 'nip');
+            const startExact = hn.findIndex(c => c === 'work order/job card/schedule start date' || c === 'job card/schedule start date' || c === 'work order/schedule start date');
             cDate = startExact !== -1 ? startExact : h.findIndex(c => c === 'date' || c === 'tanggal' || c.includes('start'));
-            const endExact = h.findIndex(c => c === 'work order/job card/schedule end date' || c === 'job card/schedule end date' || c === 'work order/schedule end date');
+            const endExact = hn.findIndex(c => c === 'work order/job card/schedule end date' || c === 'job card/schedule end date' || c === 'work order/schedule end date');
             cEnd = endExact !== -1 ? endExact : h.findIndex(c => c.includes('end') || c.includes('finish') || c.includes('selesai'));
             cPlan = findWorkOrderHourPlannedCol(h);
             cEff = h.findIndex(c => c.includes('effective'));
             cOt = h.findIndex(c => c.includes('overtime'));
             cQty = h.findIndex(c => c === 'quantity' || c === 'qty');
-            cProj = h.findIndex(c => c === 'project' || c === 'project/code' || c === 'proyek');
-            cDesc = h.findIndex(c => c === 'work order/description' || c === 'description' || c === 'deskripsi' || c === 'jobcard/task name' || c === 'task name');
+            cProj = hn.findIndex(c => c === 'project' || c === 'project/code' || c === 'proyek');
+            cDesc = hn.findIndex(c => c === 'work order/description' || c === 'description' || c === 'deskripsi' || c === 'jobcard/task name' || c === 'task name');
             // Deskripsi utama: Jobcard/Drawing Control (fallback ke Work Order/Description per baris)
-            cDwgCtrl = h.findIndex(c => c === 'jobcard/drawing control' || c === 'work order/job card/drawing control' || c === 'job card/drawing control' || c === 'drawing control');
-            cWc = h.findIndex(c => c === 'work center' || c === 'biro' || c.includes('work center'));
+            cDwgCtrl = hn.findIndex(c => c === 'jobcard/drawing control' || c === 'work order/job card/drawing control' || c === 'job card/drawing control' || c === 'drawing control');
+            const wcExact = hn.findIndex(c => c === 'work center/name' || c === 'work center' || c === 'biro');
+            cWc = wcExact !== -1 ? wcExact : h.findIndex(c => c.includes('work center'));
+            const stCols = findTimesheetStateCols(rows[r] || []);
+            cState = stCols.cState;
+            cTsState = stCols.cTsState;
             break;
           }
         }
@@ -2424,6 +2484,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         for (let r = headerIdx + 1; r < rows.length; r++) {
           const row = rows[r];
           if (!row) continue;
+          if (!isAllowedTimesheetRowState(row, cState, cTsState)) continue;
           const userParsed = splitUserCell(row[cUser]);
           if (!userParsed.nama) continue;
           totalRowsRead++;
@@ -2432,7 +2493,8 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
           const kodeJc = (!jcRaw || jcRaw.toLowerCase() === 'nan' || jcRaw.toLowerCase().includes('jobcard')) ? '' : jcRaw.toUpperCase();
           if (!kodeJc) continue; // baris tanpa kode Jobcard tetap dihitung di ringkasan "Realisasi tanpa Jobcard"
 
-          const matchedMember = resolveIm4Member(userParsed.nip, userParsed.nama);
+          const rowNip = userParsed.nip || (cNip !== -1 ? String(row[cNip] ?? '').trim() : '');
+          const matchedMember = resolveIm4Member(rowNip, userParsed.nama);
           const pic = matchedMember ? matchedMember.nama : userParsed.nama;
           const rawWc = cWc !== -1 ? String(row[cWc] ?? '').trim() : '';
           const biroName = resolveBiroName(rawWc, matchedMember?.biro);
@@ -2552,14 +2614,14 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         if (pKey && dKey) prevReleaseByDwg.set(`${pKey}|${dKey}|${rv}`, rel);
       });
 
-      // Ambil juga Release dari Drawing Control (Google Drive) untuk proyek yang ada
-      // Jika proyek adalah CORP2026:
-      // - bila ada kode proyek di deskripsi, baca proyek tersebut
-      // - bila tidak ada kode proyek di deskripsi tapi ada nomor gambar, baca semua proyek Drive agar bisa dicari satu per satu
+      // Ambil juga Release dari Drawing Control (Google Drive) untuk proyek non-CORP2026
+      // (Khusus proyek CORP2026: kolom Release dikosongkan dan tidak dicari ke proyek lain di Google Drive)
       const groupsArr = Array.from(taskGroups.values());
-      const needsAllDriveSearch = groupsArr.some(g => isCorpProject(resolveDrawingProject(g.project, g.taskName)) && !!extractDrawingNumber(g.taskName));
-      const baseProjs = groupsArr.map(g => resolveDrawingProject(g.project, g.taskName)).filter(p => p && !isCorpProject(p));
-      const uniqueProjs = Array.from(new Set(needsAllDriveSearch ? [...baseProjs, ...ALL_DRIVE_PROJECT_KEYS] : baseProjs)).sort((a, b) =>
+      const baseProjs = groupsArr
+        .filter(g => !isCorpProject(g.project))
+        .map(g => resolveDrawingProject(g.project, g.taskName))
+        .filter(p => p && !isCorpProject(p));
+      const uniqueProjs = Array.from(new Set(baseProjs)).sort((a, b) =>
         (isKnownDriveProject(b) ? 1 : 0) - (isKnownDriveProject(a) ? 1 : 0)
       );
       const driveRowsByProj = new Map<string, DrawingControlRow[]>();
@@ -2606,21 +2668,22 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         return found ? found.id : biroList[0].id;
       };
 
-      // 3. Insert data baru ke job_cards (beserta tanggal Release dari Drive / data sebelumnya)
+      // 3. Insert data baru ke job_cards (beserta tanggal Release dari Drive / data sebelumnya, kecuali CORP2026 selalu dikosongkan)
       const payloads = Array.from(taskGroups.values()).map(g => {
         const joStr = g.hasPlanJo && g.maxPlanJo > 0 ? String(fmtNum(g.maxPlanJo)) : (g.hasPlanJo ? String(fmtNum(g.maxPlanJo)) : '');
-        const effProj = resolveDrawingProject(g.project, g.taskName);
-        let driveRel = '';
-        if (!isCorpProject(effProj)) {
-          driveRel = findReleaseInRows(driveRowsByProj.get(effProj) || [], g.taskName, g.rev);
-        } else if (extractDrawingNumber(g.taskName)) {
-          for (const p of ALL_DRIVE_PROJECT_KEYS) {
-            const hit = findReleaseInRows(driveRowsByProj.get(p) || [], g.taskName, g.rev);
-            if (hit) { driveRel = hit; break; }
-          }
+        let releaseVal = '';
+        if (!isCorpProject(g.project)) {
+          const effProj = resolveDrawingProject(g.project, g.taskName);
+          const driveRel = !isCorpProject(effProj)
+            ? findReleaseInRows(driveRowsByProj.get(effProj) || [], g.taskName, g.rev)
+            : '';
+          const fallbackRel =
+            prevReleaseByJc.get(cleanText(g.kodeJc)) ||
+            prevReleaseByDwg.get(`${cleanText(g.project)}|${drawingKey(g.taskName)}|${g.rev}`) ||
+            prevReleaseByDwg.get(`${cleanText(effProj)}|${drawingKey(g.taskName)}|${g.rev}`) ||
+            '';
+          releaseVal = driveRel || fallbackRel;
         }
-        const fallbackRel = prevReleaseByJc.get(cleanText(g.kodeJc)) || prevReleaseByDwg.get(`${cleanText(g.project)}|${drawingKey(g.taskName)}|${g.rev}`) || prevReleaseByDwg.get(`${cleanText(effProj)}|${drawingKey(g.taskName)}|${g.rev}`) || '';
-        const releaseVal = driveRel || fallbackRel;
         return {
           biro_id: getBiroId(g.biroName),
           biro_name: g.biroName,
@@ -2660,27 +2723,37 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         insertedCount += batch.length;
       }
 
-      // 4. Simpan Hour Planner baru & file Realisasi baru (menggantikan yang lama)
+      // 4. Simpan Hour Planner baru & file Realisasi baru (menggantikan yang lama) + reset bersih seluruh cache memori
+      bustKpiMasterCaches();
       setHourPlannerMap(newHpMap);
-      await saveHourPlanner(newHpMap);
+      const hpErr = await saveHourPlanner(newHpMap);
 
       setRealisasiWorkbook(wb);
-      const xlsxOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-      const realisasiFile = new File([xlsxOut], 'realisasi.xlsx', {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-      await saveMasterFile('realisasi', realisasiFile);
+      let realErr = await saveMasterFile('realisasi', file);
+      if (realErr) {
+        const xlsxOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array', compression: true });
+        const realisasiFile = new File([xlsxOut], 'realisasi.xlsx', {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+        realErr = await saveMasterFile('realisasi', realisasiFile);
+      }
+      bustKpiMasterCaches();
 
       // 5. Muat ulang daftar job_cards
       autoTried.current.clear();
       await loadAllJobCards();
+
+      const storageWarn = (hpErr || realErr)
+        ? `\n\n⚠️ Peringatan penyimpanan file master ke Storage: ${(realErr || hpErr)?.message || 'Gagal upload'}`
+        : '';
 
       alert(
         `Data Terpadu "${file.name}" berhasil diimpor!\n\n` +
         `• Data lama dihapus: ${oldIds.length} tugas\n` +
         `• Tugas Jobcard baru tersimpan: ${insertedCount} tugas\n` +
         `• Plan JO (nilai tertinggi) tercatat untuk ${Object.keys(newHpMap).length} kode Jobcard\n` +
-        `• Real JO langsung terhitung dari seluruh baris (${totalRowsRead} baris log harian)`
+        `• Real JO langsung terhitung dari baris Approved & Draft (${totalRowsRead} baris log harian)` +
+        storageWarn
       );
     } catch (err: any) {
       alert('Gagal membaca atau memproses file Data Terpadu: ' + (err?.message || 'Error tidak diketahui'));
@@ -2790,7 +2863,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       realisasiWorkbook.SheetNames.forEach(sheetName => {
         const sheet = realisasiWorkbook.Sheets[sheetName]; if (!sheet) return;
         const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }); if (rawRows.length === 0) return;
-        let headerIdx = -1, jobcardCol = -1, effCol = -1, otCol = -1;
+        let headerIdx = -1, jobcardCol = -1, effCol = -1, otCol = -1, cState = -1, cTsState = -1;
         for (let r = 0; r < Math.min(5, rawRows.length); r++) {
           const row = (rawRows[r] || []).map(v => String(v).trim().toLowerCase());
           let jcIdx = row.findIndex(c => c === 'work order/job card/display name' || c === 'job card/display name' || c === 'jobcard/display name');
@@ -2798,11 +2871,18 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
           if (jcIdx === -1) jcIdx = row.findIndex(c => c.includes('jobcard'));
           const eIdx = row.findIndex(c => c.includes('effective'));
           const oIdx = row.findIndex(c => c.includes('overtime'));
-          if (jcIdx !== -1 && (eIdx !== -1 || oIdx !== -1)) { headerIdx = r; jobcardCol = jcIdx; effCol = eIdx; otCol = oIdx; break; }
+          if (jcIdx !== -1 && (eIdx !== -1 || oIdx !== -1)) {
+            headerIdx = r; jobcardCol = jcIdx; effCol = eIdx; otCol = oIdx;
+            const stCols = findTimesheetStateCols(rawRows[r] || []);
+            cState = stCols.cState;
+            cTsState = stCols.cTsState;
+            break;
+          }
         }
         if (jobcardCol === -1) jobcardCol = 16; if (effCol === -1) effCol = 11; if (otCol === -1) otCol = 12;
         for (let r = Math.max(headerIdx + 1, 1); r < rawRows.length; r++) {
           const row = rawRows[r]; if (!row) continue;
+          if (!isAllowedTimesheetRowState(row, cState, cTsState)) continue;
           const rawJc = String(row[jobcardCol] || '').trim();
           if (!rawJc || rawJc.toLowerCase() === 'nan' || rawJc.toLowerCase().includes('jobcard')) continue;
           const eff = effCol !== -1 ? parseValToNumber(row[effCol]) : 0;
