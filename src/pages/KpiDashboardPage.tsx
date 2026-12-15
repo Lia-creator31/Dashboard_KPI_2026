@@ -293,6 +293,31 @@ function getCategory(score: number | null): { label: string; color: string } {
 
 const fmt = (v: number | null, digits = 1) => (v === null ? '—' : v.toFixed(digits).replace(/\.0$/, ''));
 
+function findTimesheetStateCols(headers: any[]): { cState: number; cTsState: number } {
+  const hn = (headers || []).map(v =>
+    String(v ?? '').replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ').trim().toLowerCase()
+  );
+  return {
+    cState: hn.findIndex(c => c === 'state'),
+    cTsState: hn.findIndex(c => c === 'project timesheet/state' || c === 'timesheet/state'),
+  };
+}
+
+function isAllowedTimesheetRowState(row: any[], cState: number, cTsState: number): boolean {
+  if (cState === -1 && cTsState === -1) return true;
+  const vals: string[] = [];
+  if (cState !== -1) {
+    const v = String(row[cState] ?? '').trim().toLowerCase();
+    if (v && v !== 'nan') vals.push(v);
+  }
+  if (cTsState !== -1) {
+    const v = String(row[cTsState] ?? '').trim().toLowerCase();
+    if (v && v !== 'nan') vals.push(v);
+  }
+  if (vals.length === 0) return true;
+  return vals.every(s => s === 'approved' || s === 'draft');
+}
+
 /* Real JO dari file Realisasi JO.xlsx, kunci = kode jobcard */
 function buildRealisasiMap(wb: XLSX.WorkBook | null): Map<string, number> {
   const map = new Map<string, number>();
@@ -301,7 +326,7 @@ function buildRealisasiMap(wb: XLSX.WorkBook | null): Map<string, number> {
     const sheet = wb.Sheets[sheetName]; if (!sheet) return;
     const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
     if (!rows.length) return;
-    let headerIdx = -1, jcCol = -1, effCol = -1, otCol = -1;
+    let headerIdx = -1, jcCol = -1, effCol = -1, otCol = -1, cState = -1, cTsState = -1;
     for (let r = 0; r < Math.min(5, rows.length); r++) {
       const row = (rows[r] || []).map(v => String(v).trim().toLowerCase());
       let j = row.findIndex(c => c === 'work order/job card/display name' || c === 'job card/display name' || c === 'jobcard/display name');
@@ -309,13 +334,20 @@ function buildRealisasiMap(wb: XLSX.WorkBook | null): Map<string, number> {
       if (j === -1) j = row.findIndex(c => c.includes('jobcard'));
       const e = row.findIndex(c => c.includes('effective'));
       const o = row.findIndex(c => c.includes('overtime'));
-      if (j !== -1 && (e !== -1 || o !== -1)) { headerIdx = r; jcCol = j; effCol = e; otCol = o; break; }
+      if (j !== -1 && (e !== -1 || o !== -1)) {
+        headerIdx = r; jcCol = j; effCol = e; otCol = o;
+        const stCols = findTimesheetStateCols(rows[r] || []);
+        cState = stCols.cState;
+        cTsState = stCols.cTsState;
+        break;
+      }
     }
     if (jcCol === -1) jcCol = 16;
     if (effCol === -1) effCol = 11;
     if (otCol === -1) otCol = 12;
     for (let r = Math.max(headerIdx + 1, 1); r < rows.length; r++) {
       const row = rows[r]; if (!row) continue;
+      if (!isAllowedTimesheetRowState(row, cState, cTsState)) continue;
       const rawJc = String(row[jcCol] || '').trim();
       if (!rawJc || rawJc.toLowerCase() === 'nan' || rawJc.toLowerCase().includes('jobcard')) continue;
       const total = parseNumber(row[effCol]) + parseNumber(row[otCol]);
@@ -405,18 +437,23 @@ function parseRealisasiRows(wb: XLSX.WorkBook | null): RealisasiRow[] {
     }
     if (headerIdx === -1 || cName === -1) return;   // tanpa kolom nama -> tidak bisa per pegawai
 
-    // Cari kolom Work Order/Description untuk deskripsi fallback (terutama saat tanpa jobcard)
+    // Cari kolom Work Order/Description & State untuk filter Approved/Draft
     let cWoDesc = -1;
+    let cState = -1;
+    let cTsState = -1;
     if (headerIdx !== -1) {
       const h = (rows[headerIdx] || []).map(v => String(v).trim().toLowerCase());
       cWoDesc = h.findIndex(c => c === 'work order/description' || c === 'wo/description' || c === 'description');
-      // Jangan bentrok dengan cTask yang mungkin sudah diset ke kolom yang sama
+      const stCols = findTimesheetStateCols(rows[headerIdx] || []);
+      cState = stCols.cState;
+      cTsState = stCols.cTsState;
     }
 
     // Kelompokkan jam per (nama, jobcard) untuk baris DENGAN jobcard
     // Untuk baris TANPA jobcard, kumpulkan deskripsi unik per (nama, project)
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r]; if (!row) continue;
+      if (!isAllowedTimesheetRowState(row, cState, cTsState)) continue;
       const nama = splitUserCell(row[cName]);
       if (!nama) continue;
       const jcRaw = String(row[cJc] ?? '').trim();
@@ -532,17 +569,53 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
 const KPI_CACHE_TTL_MS = 5 * 60 * 1000;
 const DRIVE_SYNC_THROTTLE_MS = 10 * 60 * 1000;
 const DRIVE_SYNC_KEY = 'kpi_last_drive_sync_ts';
+const KPI_REALISASI_PARSER_VERSION = 2;
+const KPI_MASTER_CACHE_BUST_KEY = 'kpi_master_cache_bust_ts';
 
 let memIm4Cache: { ts: number; organic: string[]; outsourcing: string[]; members: MemberRow[] } | null = null;
-let memRealisasiCache: { ts: number; excelEntries: [string, number][]; realRows: RealisasiRow[] } | null = null;
+let memRealisasiCache: { ts: number; version?: number; excelEntries: [string, number][]; realRows: RealisasiRow[] } | null = null;
 let memHourPlannerCache: { ts: number; data: Record<string, { hour: number; start?: string; end?: string }> } | null = null;
+
+function getMasterCacheBustTs(): number {
+  try {
+    return Number(localStorage.getItem(KPI_MASTER_CACHE_BUST_KEY) || '0') || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function clearKpiMasterCaches() {
+  memIm4Cache = null;
+  memRealisasiCache = null;
+  memHourPlannerCache = null;
+  try {
+    localStorage.setItem(KPI_MASTER_CACHE_BUST_KEY, String(Date.now()));
+  } catch { /* abaikan */ }
+  try {
+    sessionStorage.removeItem('kpi_im4_parsed_v1');
+    sessionStorage.removeItem('kpi_hp_v1');
+    sessionStorage.removeItem('kpi_hp_v2');
+    sessionStorage.removeItem('kpi_realisasi_v1');
+    sessionStorage.removeItem('kpi_realisasi_v2');
+    sessionStorage.removeItem(DRIVE_SYNC_KEY);
+  } catch { /* abaikan */ }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('kpi-master-cache-clear', () => {
+    memIm4Cache = null;
+    memRealisasiCache = null;
+    memHourPlannerCache = null;
+  });
+}
 
 function readSessionCache<T>(key: string, ttlMs: number): T | null {
   try {
     const raw = sessionStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed.ts !== 'number' || Date.now() - parsed.ts > ttlMs) return null;
+    const bustTs = getMasterCacheBustTs();
+    if (!parsed || typeof parsed.ts !== 'number' || Date.now() - parsed.ts > ttlMs || parsed.ts < bustTs) return null;
     return parsed as T;
   } catch {
     return null;
@@ -580,7 +653,8 @@ async function downloadParsedJsonFromStorage<T>(fileName: string): Promise<T | n
 
 async function loadIm4MembersCached(force = false): Promise<{ organic: Set<string>; outsourcing: Set<string>; members: MemberRow[] }> {
   const now = Date.now();
-  if (!force && memIm4Cache && now - memIm4Cache.ts < KPI_CACHE_TTL_MS) {
+  const bustTs = getMasterCacheBustTs();
+  if (!force && memIm4Cache && now - memIm4Cache.ts < KPI_CACHE_TTL_MS && memIm4Cache.ts >= bustTs) {
     return {
       organic: new Set(memIm4Cache.organic),
       outsourcing: new Set(memIm4Cache.outsourcing),
@@ -614,11 +688,12 @@ async function loadIm4MembersCached(force = false): Promise<{ organic: Set<strin
 
 async function loadHourPlannerCached(force = false): Promise<Record<string, { hour: number; start?: string; end?: string }>> {
   const now = Date.now();
-  if (!force && memHourPlannerCache && now - memHourPlannerCache.ts < KPI_CACHE_TTL_MS) {
+  const bustTs = getMasterCacheBustTs();
+  if (!force && memHourPlannerCache && now - memHourPlannerCache.ts < KPI_CACHE_TTL_MS && memHourPlannerCache.ts >= bustTs) {
     return memHourPlannerCache.data;
   }
   if (!force) {
-    const sc = readSessionCache<{ ts: number; data: Record<string, { hour: number; start?: string; end?: string }> }>('kpi_hp_v1', KPI_CACHE_TTL_MS);
+    const sc = readSessionCache<{ ts: number; data: Record<string, { hour: number; start?: string; end?: string }> }>('kpi_hp_v2', KPI_CACHE_TTL_MS);
     if (sc && sc.data) {
       memHourPlannerCache = sc;
       return sc.data;
@@ -627,26 +702,40 @@ async function loadHourPlannerCached(force = false): Promise<Record<string, { ho
   const data = await loadHourPlanner();
   const entry = { ts: now, data };
   memHourPlannerCache = entry;
-  writeSessionCache('kpi_hp_v1', entry);
+  writeSessionCache('kpi_hp_v2', entry);
   return data;
 }
 
 async function loadRealisasiCached(force = false): Promise<{ excelMap: Map<string, number>; realRows: RealisasiRow[] }> {
   const now = Date.now();
-  if (!force && memRealisasiCache && now - memRealisasiCache.ts < KPI_CACHE_TTL_MS) {
+  const bustTs = getMasterCacheBustTs();
+  if (
+    !force &&
+    memRealisasiCache &&
+    memRealisasiCache.version === KPI_REALISASI_PARSER_VERSION &&
+    now - memRealisasiCache.ts < KPI_CACHE_TTL_MS &&
+    memRealisasiCache.ts >= bustTs
+  ) {
     return { excelMap: new Map(memRealisasiCache.excelEntries), realRows: memRealisasiCache.realRows };
   }
   if (!force) {
-    const sc = readSessionCache<{ ts: number; excelEntries: [string, number][]; realRows: RealisasiRow[] }>('kpi_realisasi_v1', KPI_CACHE_TTL_MS);
-    if (sc && Array.isArray(sc.excelEntries) && Array.isArray(sc.realRows)) {
+    const sc = readSessionCache<{ ts: number; version?: number; excelEntries: [string, number][]; realRows: RealisasiRow[] }>('kpi_realisasi_v2', KPI_CACHE_TTL_MS);
+    if (sc && sc.version === KPI_REALISASI_PARSER_VERSION && Array.isArray(sc.excelEntries) && Array.isArray(sc.realRows)) {
       memRealisasiCache = sc;
       return { excelMap: new Map(sc.excelEntries), realRows: sc.realRows };
     }
-    const remote = await downloadParsedJsonFromStorage<{ excelEntries: [string, number][]; realRows: RealisasiRow[] }>(REALISASI_PARSED_FILE);
-    if (remote && Array.isArray(remote.excelEntries) && Array.isArray(remote.realRows)) {
-      const entry = { ts: now, excelEntries: remote.excelEntries, realRows: remote.realRows };
+    const remote = await downloadParsedJsonFromStorage<{ invalidated?: boolean; version?: number; ts?: number; excelEntries: [string, number][]; realRows: RealisasiRow[] }>(REALISASI_PARSED_FILE);
+    if (
+      remote &&
+      !remote.invalidated &&
+      remote.version === KPI_REALISASI_PARSER_VERSION &&
+      (!remote.ts || remote.ts >= bustTs) &&
+      Array.isArray(remote.excelEntries) &&
+      Array.isArray(remote.realRows)
+    ) {
+      const entry = { ts: now, version: KPI_REALISASI_PARSER_VERSION, excelEntries: remote.excelEntries, realRows: remote.realRows };
       memRealisasiCache = entry;
-      writeSessionCache('kpi_realisasi_v1', entry);
+      writeSessionCache('kpi_realisasi_v2', entry);
       return { excelMap: new Map(entry.excelEntries), realRows: entry.realRows };
     }
   }
@@ -658,10 +747,15 @@ async function loadRealisasiCached(force = false): Promise<{ excelMap: Map<strin
       const realWb = XLSX.read(await wbRes.data.arrayBuffer(), { type: 'array' });
       excelMap = buildRealisasiMap(realWb);
       realRows = parseRealisasiRows(realWb);
-      const entry = { ts: now, excelEntries: Array.from(excelMap.entries()), realRows };
+      const entry = { ts: now, version: KPI_REALISASI_PARSER_VERSION, excelEntries: Array.from(excelMap.entries()), realRows };
       memRealisasiCache = entry;
-      writeSessionCache('kpi_realisasi_v1', entry);
-      uploadParsedJsonToStorage(REALISASI_PARSED_FILE, { excelEntries: entry.excelEntries, realRows: entry.realRows });
+      writeSessionCache('kpi_realisasi_v2', entry);
+      uploadParsedJsonToStorage(REALISASI_PARSED_FILE, {
+        version: KPI_REALISASI_PARSER_VERSION,
+        ts: now,
+        excelEntries: entry.excelEntries,
+        realRows: entry.realRows,
+      });
     } catch { /* abaikan */ }
   }
   return { excelMap, realRows };
@@ -1633,11 +1727,10 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       }
 
       // Sinkronisasi otomatis tanggal Release dari Google Drive untuk kartu Drawing yang belum punya release
-      // 1) Jika proyek adalah CORP2026 dan di deskripsi ada nama proyek (mis. W000314), cari di proyek tsb.
-      // 2) Khusus CORP2026 yang tidak menulis kode proyek di deskripsi tapi punya nomor gambar (mis. "E90961.92009 - LIGHTWEIGHT ESTIMATION"),
-      //    cari satu per satu di seluruh proyek Drawing Control yang ada di link Google Drive.
+      // (Khusus proyek CORP2026: kolom Release dibiarkan kosong dan tidak disinkronkan dari Google Drive)
       const missingRelease = rows.filter(r =>
         (r.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing' &&
+        !isCorpProject(r.project) &&
         (r.project || r.taskName) &&
         r.taskName &&
         !r.release
@@ -1647,9 +1740,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       if (missingRelease.length > 0 && shouldSyncDrive) {
         sessionStorage.setItem(DRIVE_SYNC_KEY, String(Date.now()));
         const targetProjOf = (r: JobCardRow) => resolveDrawingProject(r.project, r.taskName);
-        const needsAllDriveSearch = missingRelease.some(r => isCorpProject(targetProjOf(r)) && !!extractDrawingNumber(r.taskName));
         const baseProjs = missingRelease.map(targetProjOf).filter(p => p && !isCorpProject(p));
-        const projects = Array.from(new Set(needsAllDriveSearch ? [...baseProjs, ...ALL_DRIVE_PROJECT_KEYS] : baseProjs)).sort((a, b) =>
+        const projects = Array.from(new Set(baseProjs)).sort((a, b) =>
           (isKnownDriveProject(b) ? 1 : 0) - (isKnownDriveProject(a) ? 1 : 0)
         );
         setTimeout(() => {
@@ -1668,11 +1760,6 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   if (!batchProjs.includes(effProj)) return;
                   const rel = findReleaseInRows(rowsByProj.get(effProj) || [], r.taskName, r.rev || '0');
                   if (rel) batchFound.set(r.id, rel);
-                } else if (extractDrawingNumber(r.taskName)) {
-                  for (const p of batchProjs) {
-                    const rel = findReleaseInRows(rowsByProj.get(p) || [], r.taskName, r.rev || '0');
-                    if (rel) { batchFound.set(r.id, rel); break; }
-                  }
                 }
               });
               if (batchFound.size > 0) {
