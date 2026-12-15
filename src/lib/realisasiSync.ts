@@ -92,6 +92,18 @@ interface RealisasiSyncRow {
   taskName: string;
   woDesc: string;
   noJobcard: boolean;
+  plannedHour?: number;
+}
+
+function parsePlannedHourCell(v: any): number | undefined {
+  if (v === null || v === undefined || v === '') return undefined;
+  if (typeof v === 'number') return isNaN(v) ? undefined : v;
+  const s = String(v).trim();
+  if (!s || s === '-' || s.toLowerCase() === 'nan') return undefined;
+  const hm = s.match(/^(\d+)\s*:\s*(\d{1,2})(?::\d{1,2})?$/);
+  if (hm) return parseInt(hm[1], 10) + parseInt(hm[2], 10) / 60;
+  const n = parseFloat(s.replace(',', '.'));
+  return isNaN(n) ? undefined : n;
 }
 
 function parseRealisasiSyncRows(wb: XLSX.WorkBook | null): RealisasiSyncRow[] {
@@ -102,9 +114,9 @@ function parseRealisasiSyncRows(wb: XLSX.WorkBook | null): RealisasiSyncRow[] {
     if (!sheet) return;
     const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
     if (!rows.length) return;
-    let headerIdx = -1, cName = -1, cProj = -1, cJc = -1, cEff = -1, cOt = -1, cTask = -1, cDwgCtrl = -1;
+    let headerIdx = -1, cName = -1, cProj = -1, cJc = -1, cEff = -1, cOt = -1, cTask = -1, cDwgCtrl = -1, cWoPlan = -1;
     for (let r = 0; r < Math.min(10, rows.length); r++) {
-      const h = (rows[r] || []).map(v => String(v).trim().toLowerCase());
+      const h = (rows[r] || []).map(v => String(v).replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ').trim().toLowerCase());
       const jcExact = h.findIndex(c => c === 'work order/job card/display name' || c === 'job card/display name' || c === 'jobcard/display name');
       const jc = jcExact !== -1 ? jcExact : h.findIndex(c => c.includes('jobcard') && !c.includes('task') && !c.includes('state') && !c.includes('drawing'));
       const ef = h.findIndex(c => c.includes('effective'));
@@ -115,11 +127,21 @@ function parseRealisasiSyncRows(wb: XLSX.WorkBook | null): RealisasiSyncRow[] {
         cProj = h.findIndex(c => c === 'project/code' || c === 'project' || c === 'proyek');
         cTask = h.findIndex(c => c === 'work order/description' || c === 'jobcard/task name' || c === 'description' || c === 'deskripsi' || c === 'task name');
         cDwgCtrl = h.findIndex(c => c === 'jobcard/drawing control' || c === 'work order/job card/drawing control' || c === 'job card/drawing control' || c === 'drawing control');
+        const woPlanExact = h.findIndex(c =>
+          c === 'work order/hour planned' ||
+          c === 'work order/hours planned' ||
+          c === 'work order/planned hour' ||
+          c === 'work order/planned hours' ||
+          c === 'wo/hour planned'
+        );
+        cWoPlan = woPlanExact !== -1
+          ? woPlanExact
+          : h.findIndex(c => c.includes('work order/') && c.includes('hour') && c.includes('plan'));
         break;
       }
     }
     if (headerIdx === -1 || cName === -1) return;
-    const hRow = (rows[headerIdx] || []).map(v => String(v).trim().toLowerCase());
+    const hRow = (rows[headerIdx] || []).map(v => String(v).replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ').trim().toLowerCase());
     const cWoDesc = hRow.findIndex(c => c === 'work order/description' || c === 'wo/description' || c === 'description');
 
     for (let r = headerIdx + 1; r < rows.length; r++) {
@@ -130,11 +152,12 @@ function parseRealisasiSyncRows(wb: XLSX.WorkBook | null): RealisasiSyncRow[] {
       const jcRaw = String(row[cJc] ?? '').trim();
       const woDesc = (cWoDesc !== -1 ? String(row[cWoDesc] ?? '').trim() : '') ||
                      (cTask !== -1 ? String(row[cTask] ?? '').trim() : '');
+      const plannedHour = cWoPlan !== -1 ? parsePlannedHourCell(row[cWoPlan]) : undefined;
       const isEmptyJc = !jcRaw || jcRaw.toLowerCase() === 'nan' || jcRaw.toLowerCase().includes('jobcard');
       if (isEmptyJc) {
         const proj = cProj !== -1 ? extractProjectCodeFromCell(row[cProj]) : '';
         if (!woDesc) continue;
-        out.push({ nama, project: proj, jobcard: '', taskName: woDesc, woDesc, noJobcard: true });
+        out.push({ nama, project: proj, jobcard: '', taskName: woDesc, woDesc, noJobcard: true, plannedHour });
         continue;
       }
       out.push({
@@ -144,6 +167,7 @@ function parseRealisasiSyncRows(wb: XLSX.WorkBook | null): RealisasiSyncRow[] {
         taskName: (cDwgCtrl !== -1 ? String(row[cDwgCtrl] ?? '').trim() : '') || woDesc,
         woDesc,
         noJobcard: false,
+        plannedHour,
       });
     }
   });
@@ -244,6 +268,13 @@ export async function syncRealisasiToJobCards(params: {
         rev: string;
       }>();
 
+      const maxWoPlannedByJc = new Map<string, number>();
+      realRows.filter(r => !r.noJobcard && r.plannedHour !== undefined && r.plannedHour > 0).forEach(r => {
+        const jcKey = cleanText(r.jobcard);
+        const cur = maxWoPlannedByJc.get(jcKey) ?? 0;
+        if (r.plannedHour! > cur) maxWoPlannedByJc.set(jcKey, r.plannedHour!);
+      });
+
       realRows.filter(r => !r.noJobcard).forEach(r => {
         const m = resolveMember(r.nama);
         if (!m) return;
@@ -251,6 +282,8 @@ export async function syncRealisasiToJobCards(params: {
         const k = `${cleanText(m.nama)}|${jcKey}`;
         if (existingJcKeys.has(k) || toInsertMap.has(k)) return;
         const hp = hourPlanner[jcKey];
+        const woPlan = maxWoPlannedByJc.get(jcKey);
+        const finalPlanHour = woPlan !== undefined ? woPlan : hp?.hour;
         const revMatch = (r.taskName || '').match(/(?:^|[\s_-])R(?:EV)?\.?\s*(\d{1,2})(?:$|[\s_-])/i);
         toInsertMap.set(k, {
           biro: m.biro || 'Tanpa Biro',
@@ -259,7 +292,7 @@ export async function syncRealisasiToJobCards(params: {
           taskName: r.taskName || '-',
           startDate: normalizeDateStr(hp?.start),
           endDate: normalizeDateStr(hp?.end),
-          plannedJo: hp?.hour ? String(hp.hour) : '',
+          plannedJo: finalPlanHour ? String(Math.round(finalPlanHour * 100) / 100) : '',
           kodeJc: r.jobcard,
           rev: revMatch ? String(parseInt(revMatch[1], 10)) : '0',
         });
