@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, findDrawingPlanInfo, calculatePlanFinish, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
 import { syncRealisasiToJobCards, sameNameFuzzy } from '../lib/realisasiSync';
-import KpiDashboardPage from './KpiDashboardPage';
+const KpiDashboardPage = React.lazy(() => import('./KpiDashboardPage')); 
 import { DeptWeeklyTimeOffPanel, CutiSakitPanel, fetchSisaCuti, SisaCutiData, getKadepForDept, isPimpinanDivDept } from './RendalPage';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
@@ -1111,10 +1111,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     if (cNo && rowsForThisProj.length > 0) {
       const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
       if (matchingRows.length > 0) {
-        // Ambil revisi dari kolom rev pada Drawing Control
-        const currentFormRev = String(formData.rev || '0').trim();
-        const matchWithRev = matchingRows.find(r => String(r.rev || '0').trim() === currentFormRev);
-        const matchAny = matchWithRev || matchingRows[matchingRows.length - 1];
+        // Ambil revisi terakhir apabila nomor drawing muncul lebih dari 1 kali di Drawing Control
+        const matchAny = matchingRows[matchingRows.length - 1];
         if (matchAny) {
           if (matchAny.drawingName) nextName = matchAny.drawingName;
           if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
@@ -1123,7 +1121,6 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
           if (plan.planStart) autoStart = plan.planStart;
           if (plan.planFinish) autoEnd = plan.planFinish;
           if (plan.jo) autoJo = plan.jo;
-          if (plan.rev) autoRev = plan.rev;
         }
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
@@ -1133,9 +1130,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
         nextName = parts.drawingName;
       }
     }
-    // Jika ada Plan Start dan Plan JO, hitung Plan Finish otomatis (1 hari = 8 jam kerja)
+    // Jika Plan Finish belum terisi dari Drawing Control, hitung otomatis dari Plan Start + Plan JO
     const effectiveStart = autoStart || formData.startDate;
-    if (effectiveStart && autoJo) {
+    if (!autoEnd && effectiveStart && autoJo) {
       const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
       if (calcFinish) autoEnd = calcFinish;
     }
@@ -1166,9 +1163,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     if (cName && rowsForThisProj.length > 0) {
       const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
       if (matchingRows.length > 0) {
-        const currentFormRev = String(formData.rev || '0').trim();
-        const matchWithRev = matchingRows.find(r => String(r.rev || '0').trim() === currentFormRev);
-        const matchAny = matchWithRev || matchingRows[matchingRows.length - 1];
+        // Ambil revisi terakhir apabila nama/nomor drawing muncul lebih dari 1 kali di Drawing Control
+        const matchAny = matchingRows[matchingRows.length - 1];
         if (matchAny) {
           if (matchAny.noDwg) nextNo = matchAny.noDwg;
           if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
@@ -1177,7 +1173,6 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
           if (plan.planStart) autoStart = plan.planStart;
           if (plan.planFinish) autoEnd = plan.planFinish;
           if (plan.jo) autoJo = plan.jo;
-          if (plan.rev) autoRev = plan.rev;
         }
       }
     } else if (selectedName && !nextNo) {
@@ -1187,9 +1182,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
         selectedName = parts.drawingName;
       }
     }
-    // Jika ada Plan Start dan Plan JO, hitung Plan Finish otomatis (1 hari = 8 jam kerja)
+    // Jika Plan Finish belum terisi dari Drawing Control, hitung otomatis dari Plan Start + Plan JO
     const effectiveStart = autoStart || formData.startDate;
-    if (effectiveStart && autoJo) {
+    if (!autoEnd && effectiveStart && autoJo) {
       const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
       if (calcFinish) autoEnd = calcFinish;
     }
@@ -1755,13 +1750,17 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
 
   // Halaman Dashboard KPI Individual (dibuka dari tombol di portal Organik)
   if (showKpi) {
-    return <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />;
+    return (
+      <React.Suspense fallback={<div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">Memuat Dashboard KPI...</div>}>
+        <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />
+      </React.Suspense>
+    );
   }
 
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen font-sans">
       {/* Header */}
-      <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
+      <header className="kabiro-header sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
         <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 cursor-pointer" onClick={() => { setAccessMode('landing'); setSelectedDept(null); setSelectedFormBiro(null); setSubconSelectedBiro(null); setSubconSelectedDept(null); }}>
             <div className="p-1.5 bg-blue-600/15 border border-blue-500/30 rounded-md text-blue-400">
@@ -1824,7 +1823,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                   setSelectedDept(null);
                   setSelectedFormBiro(null);
                 }}
-                className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
+                className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between kabiro-portal-card"
               >
                 <div className="h-1.5 w-full bg-gradient-to-r from-blue-500 via-indigo-500 to-sky-400" />
                 <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
@@ -1866,7 +1865,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                   setSubconSelectedDept(null);
                   setSubconSelectedBiro(null);
                 }}
-                className="bg-slate-900 border border-slate-800 hover:border-amber-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between"
+                className="bg-slate-900 border border-slate-800 hover:border-amber-500 rounded-2xl overflow-hidden cursor-pointer text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-xl group flex flex-col justify-between kabiro-portal-card"
               >
                 <div className="h-1.5 w-full bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-400" />
                 <div className="p-6 flex-1 flex flex-col justify-between space-y-6">
@@ -3228,9 +3227,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       if (cNo && rows.length > 0) {
                         const matchingRows = rows.filter(r => cleanText(r.noDwg) === cNo);
                         if (matchingRows.length > 0) {
-                          const currentEditRev = String(editFormData.rev || '0').trim();
-                          const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
-                          const matchAny = matchRev || matchingRows[matchingRows.length - 1];
+                          const matchAny = matchingRows[matchingRows.length - 1];
                           if (matchAny) {
                             if (matchAny.drawingName) nextName = matchAny.drawingName;
                             if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
@@ -3292,9 +3289,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         if (cName && rows.length > 0) {
                           const matchingRows = rows.filter(r => cleanText(r.drawingName) === cName);
                           if (matchingRows.length > 0) {
-                            const currentEditRev = String(editFormData.rev || '0').trim();
-                            const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
-                            const matchAny = matchRev || matchingRows[matchingRows.length - 1];
+                            const matchAny = matchingRows[matchingRows.length - 1];
                             if (matchAny) {
                               if (matchAny.noDwg) nextNo = matchAny.noDwg;
                               if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
