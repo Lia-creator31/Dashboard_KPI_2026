@@ -6,7 +6,7 @@ import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
 import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
-import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check, Lock } from 'lucide-react';
+import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check, Lock, Unlock } from 'lucide-react';
 import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
 interface KpiDashboardPageProps {
@@ -1420,6 +1420,10 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   }, [isKabiro, kabiroLocks, cleanUserNip, cleanUserNama, myKabiroBiroName]);
 
   const isMyKabiroLocked = !!myKabiroLockEntry;
+  const lockedKabiroCount = useMemo(
+    () => Object.values(kabiroLocks).filter(e => e && e.isLocked).length,
+    [kabiroLocks]
+  );
 
   // Aturan izin edit di halaman KPI Dashboard:
   // 1) Jika Rendal sudah klik Final -> Rendal maupun Kabiro TIDAK bisa edit apapun
@@ -2199,6 +2203,65 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     } catch {}
   };
 
+  const handleUnlockFinalLock = async () => {
+    if (!isRendal || !isFinalLocked) return;
+    if (!window.confirm('Buka kunci FINAL KPI Dashboard (Unlock)?')) {
+      return;
+    }
+    const nextLock = {
+      isFinal: false,
+      lockedBy: '',
+      lockedAt: '',
+    };
+    setFinalLock(nextLock);
+    try { localStorage.setItem(FINAL_LOCK_STORAGE_KEY, JSON.stringify(nextLock)); } catch {}
+    try {
+      const blob = new Blob([JSON.stringify(nextLock)], { type: 'application/json' });
+      await supabase.storage.from(MASTER_BUCKET).upload(FINAL_LOCK_FILE, blob, {
+        upsert: true,
+        contentType: 'application/json',
+      });
+    } catch {}
+  };
+
+  const handleUnlockKabiroBiro = async (biroName?: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (!isRendal) return;
+    const targetMsg = biroName
+      ? `Buka kunci Kabiro untuk "${biroName}" agar Kabiro dapat mengedit kembali?`
+      : 'Buka seluruh kunci Kabiro agar semua Kabiro dapat mengedit kembali?';
+    if (!window.confirm(targetMsg)) return;
+
+    let latestMap: KabiroLocksMap = { ...kabiroLocks };
+    try {
+      const { data, error } = await supabase.storage.from(MASTER_BUCKET).download(KABIRO_LOCKS_FILE);
+      if (!error && data) {
+        const remote = JSON.parse(await data.text());
+        if (remote && typeof remote === 'object') {
+          latestMap = { ...remote, ...latestMap };
+        }
+      }
+    } catch {}
+
+    const nextMap: KabiroLocksMap = {};
+    if (biroName) {
+      for (const [k, entry] of Object.entries(latestMap)) {
+        if (!entry || !entry.isLocked) continue;
+        if (entry.biroName && isBiroMatch(entry.biroName, biroName)) continue;
+        nextMap[k] = entry;
+      }
+    }
+    setKabiroLocks(nextMap);
+    try { localStorage.setItem(KABIRO_LOCKS_STORAGE_KEY, JSON.stringify(nextMap)); } catch {}
+    try {
+      const blob = new Blob([JSON.stringify(nextMap)], { type: 'application/json' });
+      await supabase.storage.from(MASTER_BUCKET).upload(KABIRO_LOCKS_FILE, blob, {
+        upsert: true,
+        contentType: 'application/json',
+      });
+    } catch {}
+  };
+
   const handleLockKabiro = async () => {
     if (!isKabiro || isFinalLocked || isMyKabiroLocked) return;
     const labelBiro = myKabiroBiroName ? ` (${myKabiroBiroName})` : '';
@@ -2464,23 +2527,45 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               </button>
             )}
             {isRendal && (
-              <button
-                onClick={handleToggleFinalLock}
-                disabled={isFinalLocked}
-                title={
-                  isFinalLocked
-                    ? `KPI sudah Final${finalLock.lockedBy ? ` oleh ${finalLock.lockedBy}` : ''} — Rendal & Kabiro tidak bisa mengedit`
-                    : 'Tandai KPI sebagai Final (kunci edit untuk Rendal & seluruh Kabiro)'
-                }
-                className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
-                  isFinalLocked
-                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
-                    : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
-                }`}
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
-              </button>
+              <>
+                <button
+                  onClick={handleToggleFinalLock}
+                  disabled={isFinalLocked}
+                  title={
+                    isFinalLocked
+                      ? `KPI sudah Final${finalLock.lockedBy ? ` oleh ${finalLock.lockedBy}` : ''} — Rendal & Kabiro tidak bisa mengedit`
+                      : 'Tandai KPI sebagai Final (kunci edit untuk Rendal & seluruh Kabiro)'
+                  }
+                  className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
+                    isFinalLocked
+                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
+                      : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
+                </button>
+                {isFinalLocked && (
+                  <button
+                    onClick={handleUnlockFinalLock}
+                    title="Buka kembali kunci FINAL (Unlock untuk testing / revisi)"
+                    className="px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition bg-sky-600 hover:bg-sky-500 text-white border-sky-500 cursor-pointer shadow"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span>Unlock</span>
+                  </button>
+                )}
+                {!isFinalLocked && lockedKabiroCount > 0 && (
+                  <button
+                    onClick={() => handleUnlockKabiroBiro()}
+                    title="Buka seluruh kunci Kabiro (untuk testing)"
+                    className="px-2.5 py-1.5 text-xs font-semibold rounded-md border flex items-center gap-1.5 transition bg-slate-800 hover:bg-slate-700 text-amber-300 border-amber-500/40 cursor-pointer"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span>Unlock Kabiro ({lockedKabiroCount})</span>
+                  </button>
+                )}
+              </>
             )}
             {isKabiro && (
               <button
@@ -2777,12 +2862,25 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-sm text-white">{b.name}</span>
                         {bLock && (
-                          <span
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                            title={`Dikunci oleh Kabiro ${bLock.lockedBy}`}
-                          >
-                            <Lock className="w-2.5 h-2.5" />
-                            Dikunci Kabiro
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                              title={`Dikunci oleh Kabiro ${bLock.lockedBy}`}
+                            >
+                              <Lock className="w-2.5 h-2.5" />
+                              Dikunci Kabiro
+                            </span>
+                            {isRendal && !isFinalLocked && (
+                              <button
+                                type="button"
+                                onClick={(e) => handleUnlockKabiroBiro(b.name, e)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 cursor-pointer transition"
+                                title={`Buka kunci Kabiro untuk ${b.name}`}
+                              >
+                                <Unlock className="w-2.5 h-2.5" />
+                                Unlock
+                              </button>
+                            )}
                           </span>
                         )}
                       </div>
@@ -3296,12 +3394,25 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     FINAL — Terkunci untuk Rendal &amp; Kabiro
                   </span>
                 ) : getKabiroLockForBiro(activePerson.biro) ? (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                    <Lock className="w-3 h-3" />
-                    {isRendal
-                      ? `Dikunci Kabiro (${getKabiroLockForBiro(activePerson.biro)?.lockedBy}) — Rendal tetap dapat mengedit`
-                      : `Terkunci oleh Kabiro (${getKabiroLockForBiro(activePerson.biro)?.lockedBy})`}
-                  </span>
+                  <div className="inline-flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                      <Lock className="w-3 h-3" />
+                      {isRendal
+                        ? `Dikunci Kabiro (${getKabiroLockForBiro(activePerson.biro)?.lockedBy}) — Rendal tetap dapat mengedit`
+                        : `Terkunci oleh Kabiro (${getKabiroLockForBiro(activePerson.biro)?.lockedBy})`}
+                    </span>
+                    {isRendal && (
+                      <button
+                        type="button"
+                        onClick={() => handleUnlockKabiroBiro(activePerson.biro)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 cursor-pointer transition"
+                        title={`Buka kunci Kabiro untuk ${activePerson.biro}`}
+                      >
+                        <Unlock className="w-3 h-3" />
+                        Unlock Kabiro
+                      </button>
+                    )}
+                  </div>
                 ) : isKabiro && isMyKabiroLocked ? (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                     <Lock className="w-3 h-3" />
