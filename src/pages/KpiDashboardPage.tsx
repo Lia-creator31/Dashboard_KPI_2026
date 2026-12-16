@@ -6,7 +6,7 @@ import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
 import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
-import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check } from 'lucide-react';
+import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check, Lock } from 'lucide-react';
 import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
 interface KpiDashboardPageProps {
@@ -31,6 +31,19 @@ const HOUR_PLANNER_FILE = 'hourplanner.json';
 
 const MASTER_BUCKET = 'master-files';
 const OTHER_DEPT_ID = '__other__';
+const FINAL_LOCK_FILE = 'kpi_final_lock.json';
+const FINAL_LOCK_STORAGE_KEY = 'kpi_final_lock_v1';
+const KABIRO_LOCKS_FILE = 'kpi_kabiro_locks.json';
+const KABIRO_LOCKS_STORAGE_KEY = 'kpi_kabiro_locks_v1';
+
+interface KabiroLockEntry {
+  isLocked: boolean;
+  biroName?: string;
+  lockedBy: string;
+  lockedNip: string;
+  lockedAt: string;
+}
+type KabiroLocksMap = Record<string, KabiroLockEntry>;
 let isSyncingKpiCardsToDb = false;
 
 interface JobCardRow {
@@ -59,6 +72,7 @@ interface JobCardRow {
 // Anggota organik dari master IM4 (dipakai agar semua anggota biro tampil walau belum punya job card)
 interface MemberRow {
   nama: string;
+  nip?: string;
   biro: string;
   dept: string;
 }
@@ -98,6 +112,26 @@ interface PersonScore {
   nonReleaseDrawingReleased: number;
   nonReleaseDrawingTotal: number;
   monthlyEfisiensi: MonthlyEfisiensiDetail[];
+  efisiensiDrawingPct: number | null;
+  efisiensiDrawingCount: number;
+  efisiensiNonDrawingPct: number | null;
+  efisiensiNonDrawingCount: number;
+  efisiensiCardDetails: {
+    id: string;
+    kodeJc: string;
+    type: string;
+    isDrawing: boolean;
+    project: string;
+    taskName: string;
+    month: string;
+    plannedJo: number;
+    realJo: number;
+    releaseDate: string;
+    isHeld: boolean;
+    baseScore: number | null;
+    tsScore: number | null;
+    finalScore: number | null;
+  }[];
 }
 
 interface BiroScore {
@@ -263,13 +297,38 @@ function avg(values: (number | null)[]): number | null {
 
 function getCategory(score: number | null): { label: string; color: string } {
   if (score === null) return { label: 'Belum Lengkap', color: '#64748b' };
-  if (score >= 90) return { label: 'Excellent', color: '#10B981' };
-  if (score >= 80) return { label: 'Good', color: '#2563EB' };
-  if (score >= 70) return { label: 'Fair', color: '#F59E0B' };
-  return { label: 'Poor', color: '#EF4444' };
+  if (score >= 90) return { label: 'Excellent', color: '#34d399' };
+  if (score >= 80) return { label: 'Good', color: '#4cc2ff' };
+  if (score >= 70) return { label: 'Fair', color: '#fbbf24' };
+  return { label: 'Poor', color: '#fb7185' };
 }
 
 const fmt = (v: number | null, digits = 1) => (v === null ? '—' : v.toFixed(digits).replace(/\.0$/, ''));
+
+function findTimesheetStateCols(headers: any[]): { cState: number; cTsState: number } {
+  const hn = (headers || []).map(v =>
+    String(v ?? '').replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ').trim().toLowerCase()
+  );
+  return {
+    cState: hn.findIndex(c => c === 'state'),
+    cTsState: hn.findIndex(c => c === 'project timesheet/state' || c === 'timesheet/state'),
+  };
+}
+
+function isAllowedTimesheetRowState(row: any[], cState: number, cTsState: number): boolean {
+  if (cState === -1 && cTsState === -1) return true;
+  const vals: string[] = [];
+  if (cState !== -1) {
+    const v = String(row[cState] ?? '').trim().toLowerCase();
+    if (v && v !== 'nan') vals.push(v);
+  }
+  if (cTsState !== -1) {
+    const v = String(row[cTsState] ?? '').trim().toLowerCase();
+    if (v && v !== 'nan') vals.push(v);
+  }
+  if (vals.length === 0) return true;
+  return vals.every(s => s === 'approved' || s === 'draft');
+}
 
 /* Real JO dari file Realisasi JO.xlsx, kunci = kode jobcard */
 function buildRealisasiMap(wb: XLSX.WorkBook | null): Map<string, number> {
@@ -279,7 +338,7 @@ function buildRealisasiMap(wb: XLSX.WorkBook | null): Map<string, number> {
     const sheet = wb.Sheets[sheetName]; if (!sheet) return;
     const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
     if (!rows.length) return;
-    let headerIdx = -1, jcCol = -1, effCol = -1, otCol = -1;
+    let headerIdx = -1, jcCol = -1, effCol = -1, otCol = -1, cState = -1, cTsState = -1;
     for (let r = 0; r < Math.min(5, rows.length); r++) {
       const row = (rows[r] || []).map(v => String(v).trim().toLowerCase());
       let j = row.findIndex(c => c === 'work order/job card/display name' || c === 'job card/display name' || c === 'jobcard/display name');
@@ -287,13 +346,20 @@ function buildRealisasiMap(wb: XLSX.WorkBook | null): Map<string, number> {
       if (j === -1) j = row.findIndex(c => c.includes('jobcard'));
       const e = row.findIndex(c => c.includes('effective'));
       const o = row.findIndex(c => c.includes('overtime'));
-      if (j !== -1 && (e !== -1 || o !== -1)) { headerIdx = r; jcCol = j; effCol = e; otCol = o; break; }
+      if (j !== -1 && (e !== -1 || o !== -1)) {
+        headerIdx = r; jcCol = j; effCol = e; otCol = o;
+        const stCols = findTimesheetStateCols(rows[r] || []);
+        cState = stCols.cState;
+        cTsState = stCols.cTsState;
+        break;
+      }
     }
     if (jcCol === -1) jcCol = 16;
     if (effCol === -1) effCol = 11;
     if (otCol === -1) otCol = 12;
     for (let r = Math.max(headerIdx + 1, 1); r < rows.length; r++) {
       const row = rows[r]; if (!row) continue;
+      if (!isAllowedTimesheetRowState(row, cState, cTsState)) continue;
       const rawJc = String(row[jcCol] || '').trim();
       if (!rawJc || rawJc.toLowerCase() === 'nan' || rawJc.toLowerCase().includes('jobcard')) continue;
       const total = parseNumber(row[effCol]) + parseNumber(row[otCol]);
@@ -383,18 +449,23 @@ function parseRealisasiRows(wb: XLSX.WorkBook | null): RealisasiRow[] {
     }
     if (headerIdx === -1 || cName === -1) return;   // tanpa kolom nama -> tidak bisa per pegawai
 
-    // Cari kolom Work Order/Description untuk deskripsi fallback (terutama saat tanpa jobcard)
+    // Cari kolom Work Order/Description & State untuk filter Approved/Draft
     let cWoDesc = -1;
+    let cState = -1;
+    let cTsState = -1;
     if (headerIdx !== -1) {
       const h = (rows[headerIdx] || []).map(v => String(v).trim().toLowerCase());
       cWoDesc = h.findIndex(c => c === 'work order/description' || c === 'wo/description' || c === 'description');
-      // Jangan bentrok dengan cTask yang mungkin sudah diset ke kolom yang sama
+      const stCols = findTimesheetStateCols(rows[headerIdx] || []);
+      cState = stCols.cState;
+      cTsState = stCols.cTsState;
     }
 
     // Kelompokkan jam per (nama, jobcard) untuk baris DENGAN jobcard
     // Untuk baris TANPA jobcard, kumpulkan deskripsi unik per (nama, project)
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r]; if (!row) continue;
+      if (!isAllowedTimesheetRowState(row, cState, cTsState)) continue;
       const nama = splitUserCell(row[cName]);
       if (!nama) continue;
       const jcRaw = String(row[cJc] ?? '').trim();
@@ -471,6 +542,7 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
     if (headerIdx === -1) return { organic, outsourcing, members };
     const headers = rows[headerIdx].map(v => String(v).trim().toLowerCase());
     const namaCol = headers.findIndex(h => h === 'nama');
+    const nipCol = headers.findIndex(h => h === 'nip');
     const statusCol = headers.findIndex(h => h === 'status');
     const unitCol = headers.findIndex(h => h.includes('unit'));
     const jabatanCol = headers.findIndex(h => h.includes('jabatan'));
@@ -480,6 +552,7 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
       const row = rows[r]; if (!row) continue;
       const nama = String(row[namaCol] || '').trim();
       if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') continue;
+      const nip = nipCol !== -1 ? String(row[nipCol] ?? '').trim().replace(/\s+/g, '').replace(/\.0+$/, '') : '';
       const unit = String(row[unitCol] || '').trim();
       const jabatan = String(row[jabatanCol] || '').trim();
       const jl = jabatan.toLowerCase();
@@ -500,11 +573,206 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
         outsourcing.add(key);
       } else {
         organic.add(key);
-        if (!seen.has(key)) { seen.add(key); members.push({ nama, biro: currentBiro, dept: currentDept }); }
+        if (!seen.has(key)) { seen.add(key); members.push({ nama, nip, biro: currentBiro, dept: currentDept }); }
       }
     }
   } catch { /* abaikan */ }
   return { organic, outsourcing, members };
+}
+
+const KPI_CACHE_TTL_MS = 5 * 60 * 1000;
+const DRIVE_SYNC_THROTTLE_MS = 10 * 60 * 1000;
+const DRIVE_SYNC_KEY = 'kpi_last_drive_sync_ts';
+const KPI_REALISASI_PARSER_VERSION = 2;
+const KPI_MASTER_CACHE_BUST_KEY = 'kpi_master_cache_bust_ts';
+
+let memIm4Cache: { ts: number; organic: string[]; outsourcing: string[]; members: MemberRow[] } | null = null;
+let memRealisasiCache: { ts: number; version?: number; excelEntries: [string, number][]; realRows: RealisasiRow[] } | null = null;
+let memHourPlannerCache: { ts: number; data: Record<string, { hour: number; start?: string; end?: string }> } | null = null;
+
+function getMasterCacheBustTs(): number {
+  try {
+    return Number(localStorage.getItem(KPI_MASTER_CACHE_BUST_KEY) || '0') || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function clearKpiMasterCaches() {
+  memIm4Cache = null;
+  memRealisasiCache = null;
+  memHourPlannerCache = null;
+  try {
+    localStorage.setItem(KPI_MASTER_CACHE_BUST_KEY, String(Date.now()));
+  } catch { /* abaikan */ }
+  try {
+    sessionStorage.removeItem('kpi_im4_parsed_v1');
+    sessionStorage.removeItem('kpi_hp_v1');
+    sessionStorage.removeItem('kpi_hp_v2');
+    sessionStorage.removeItem('kpi_realisasi_v1');
+    sessionStorage.removeItem('kpi_realisasi_v2');
+    sessionStorage.removeItem(DRIVE_SYNC_KEY);
+  } catch { /* abaikan */ }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('kpi-master-cache-clear', () => {
+    memIm4Cache = null;
+    memRealisasiCache = null;
+    memHourPlannerCache = null;
+  });
+}
+
+function readSessionCache<T>(key: string, ttlMs: number): T | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const bustTs = getMasterCacheBustTs();
+    if (!parsed || typeof parsed.ts !== 'number' || Date.now() - parsed.ts > ttlMs || parsed.ts < bustTs) return null;
+    return parsed as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionCache(key: string, payload: unknown) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(payload));
+  } catch { /* abaikan jika kuota penuh */ }
+}
+
+const IM4_PARSED_FILE = 'im4_parsed.json';
+const REALISASI_PARSED_FILE = 'realisasi_parsed.json';
+
+async function uploadParsedJsonToStorage(fileName: string, data: unknown) {
+  try {
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    await supabase.storage.from(MASTER_BUCKET).upload(fileName, blob, {
+      upsert: true,
+      contentType: 'application/json',
+    });
+  } catch { /* abaikan jika gagal simpan cache bersama */ }
+}
+
+async function downloadParsedJsonFromStorage<T>(fileName: string): Promise<T | null> {
+  try {
+    const { data, error } = await supabase.storage.from(MASTER_BUCKET).download(fileName);
+    if (error || !data) return null;
+    return JSON.parse(await data.text()) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function loadIm4MembersCached(force = false): Promise<{ organic: Set<string>; outsourcing: Set<string>; members: MemberRow[] }> {
+  const now = Date.now();
+  const bustTs = getMasterCacheBustTs();
+  if (!force && memIm4Cache && now - memIm4Cache.ts < KPI_CACHE_TTL_MS && memIm4Cache.ts >= bustTs) {
+    return {
+      organic: new Set(memIm4Cache.organic),
+      outsourcing: new Set(memIm4Cache.outsourcing),
+      members: memIm4Cache.members,
+    };
+  }
+  if (!force) {
+    const sc = readSessionCache<{ ts: number; organic: string[]; outsourcing: string[]; members: MemberRow[] }>('kpi_im4_parsed_v1', KPI_CACHE_TTL_MS);
+    if (sc && sc.organic.length > 0) {
+      memIm4Cache = sc;
+      return { organic: new Set(sc.organic), outsourcing: new Set(sc.outsourcing), members: sc.members };
+    }
+    const remote = await downloadParsedJsonFromStorage<{ organic: string[]; outsourcing: string[]; members: MemberRow[] }>(IM4_PARSED_FILE);
+    if (remote && Array.isArray(remote.organic) && remote.organic.length > 0) {
+      const entry = { ts: now, organic: remote.organic, outsourcing: remote.outsourcing || [], members: remote.members || [] };
+      memIm4Cache = entry;
+      writeSessionCache('kpi_im4_parsed_v1', entry);
+      return { organic: new Set(entry.organic), outsourcing: new Set(entry.outsourcing), members: entry.members };
+    }
+  }
+  const wb = await loadIm4Workbook();
+  const parsed = parseMemberNames(wb);
+  if (parsed.organic.size > 0) {
+    const entry = { ts: now, organic: Array.from(parsed.organic), outsourcing: Array.from(parsed.outsourcing), members: parsed.members };
+    memIm4Cache = entry;
+    writeSessionCache('kpi_im4_parsed_v1', entry);
+    uploadParsedJsonToStorage(IM4_PARSED_FILE, { organic: entry.organic, outsourcing: entry.outsourcing, members: entry.members });
+  }
+  return parsed;
+}
+
+async function loadHourPlannerCached(force = false): Promise<Record<string, { hour: number; start?: string; end?: string }>> {
+  const now = Date.now();
+  const bustTs = getMasterCacheBustTs();
+  if (!force && memHourPlannerCache && now - memHourPlannerCache.ts < KPI_CACHE_TTL_MS && memHourPlannerCache.ts >= bustTs) {
+    return memHourPlannerCache.data;
+  }
+  if (!force) {
+    const sc = readSessionCache<{ ts: number; data: Record<string, { hour: number; start?: string; end?: string }> }>('kpi_hp_v2', KPI_CACHE_TTL_MS);
+    if (sc && sc.data) {
+      memHourPlannerCache = sc;
+      return sc.data;
+    }
+  }
+  const data = await loadHourPlanner();
+  const entry = { ts: now, data };
+  memHourPlannerCache = entry;
+  writeSessionCache('kpi_hp_v2', entry);
+  return data;
+}
+
+async function loadRealisasiCached(force = false): Promise<{ excelMap: Map<string, number>; realRows: RealisasiRow[] }> {
+  const now = Date.now();
+  const bustTs = getMasterCacheBustTs();
+  if (
+    !force &&
+    memRealisasiCache &&
+    memRealisasiCache.version === KPI_REALISASI_PARSER_VERSION &&
+    now - memRealisasiCache.ts < KPI_CACHE_TTL_MS &&
+    memRealisasiCache.ts >= bustTs
+  ) {
+    return { excelMap: new Map(memRealisasiCache.excelEntries), realRows: memRealisasiCache.realRows };
+  }
+  if (!force) {
+    const sc = readSessionCache<{ ts: number; version?: number; excelEntries: [string, number][]; realRows: RealisasiRow[] }>('kpi_realisasi_v2', KPI_CACHE_TTL_MS);
+    if (sc && sc.version === KPI_REALISASI_PARSER_VERSION && Array.isArray(sc.excelEntries) && Array.isArray(sc.realRows)) {
+      memRealisasiCache = sc;
+      return { excelMap: new Map(sc.excelEntries), realRows: sc.realRows };
+    }
+    const remote = await downloadParsedJsonFromStorage<{ invalidated?: boolean; version?: number; ts?: number; excelEntries: [string, number][]; realRows: RealisasiRow[] }>(REALISASI_PARSED_FILE);
+    if (
+      remote &&
+      !remote.invalidated &&
+      remote.version === KPI_REALISASI_PARSER_VERSION &&
+      (!remote.ts || remote.ts >= bustTs) &&
+      Array.isArray(remote.excelEntries) &&
+      Array.isArray(remote.realRows)
+    ) {
+      const entry = { ts: now, version: KPI_REALISASI_PARSER_VERSION, excelEntries: remote.excelEntries, realRows: remote.realRows };
+      memRealisasiCache = entry;
+      writeSessionCache('kpi_realisasi_v2', entry);
+      return { excelMap: new Map(entry.excelEntries), realRows: entry.realRows };
+    }
+  }
+  const wbRes = await supabase.storage.from(MASTER_BUCKET).download('realisasi.xlsx');
+  let excelMap = new Map<string, number>();
+  let realRows: RealisasiRow[] = [];
+  if (!wbRes.error && wbRes.data) {
+    try {
+      const realWb = XLSX.read(await wbRes.data.arrayBuffer(), { type: 'array' });
+      excelMap = buildRealisasiMap(realWb);
+      realRows = parseRealisasiRows(realWb);
+      const entry = { ts: now, version: KPI_REALISASI_PARSER_VERSION, excelEntries: Array.from(excelMap.entries()), realRows };
+      memRealisasiCache = entry;
+      writeSessionCache('kpi_realisasi_v2', entry);
+      uploadParsedJsonToStorage(REALISASI_PARSED_FILE, {
+        version: KPI_REALISASI_PARSER_VERSION,
+        ts: now,
+        excelEntries: entry.excelEntries,
+        realRows: entry.realRows,
+      });
+    } catch { /* abaikan */ }
+  }
+  return { excelMap, realRows };
 }
 
 async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
@@ -602,6 +870,20 @@ function scorePerson(
   const byMonthDrawing = new Map<string, number[]>();
   const byMonthNonDrawing = new Map<string, number[]>();
   const byMonthCards = new Map<string, JobCardRow[]>();
+  const rawCardDetails: {
+    id: string;
+    kodeJc: string;
+    type: string;
+    isDrawing: boolean;
+    project: string;
+    taskName: string;
+    month: string;
+    plannedJo: number;
+    realJo: number;
+    releaseDate: string;
+    isHeld: boolean;
+    baseScore: number | null;
+  }[] = [];
   valid.forEach(c => {
     if ((c as any).noJobcardDesc) return;
     if (A_ONLY_REV0 && Number(c.rev) !== 0) return;
@@ -613,6 +895,20 @@ function scorePerson(
       byMonthCards.get(mName)!.push(c);
     }
     const score = calcEfisiensiJoScore(c.plannedJo, c.realJo, effectiveReleaseDate, c.isExcluded, c.holdScore);
+    rawCardDetails.push({
+      id: c.id,
+      kodeJc: c.kodeJc,
+      type: c.typeDrawing || 'Drawing',
+      isDrawing: isDwg,
+      project: c.project,
+      taskName: c.taskName,
+      month: mName || '-',
+      plannedJo: c.plannedJo,
+      realJo: c.realJo,
+      releaseDate: effectiveReleaseDate,
+      isHeld: !!c.isExcluded,
+      baseScore: score,
+    });
     if (score === null || !mName) return;
     if (!byMonth.has(mName)) byMonth.set(mName, []);
     byMonth.get(mName)!.push(score);
@@ -654,7 +950,7 @@ function scorePerson(
       ? (tsScore !== null ? (nonDwgPlanScore / 100) * (tsScore / 100) * 100 : nonDwgPlanScore)
       : null;
 
-    const mCards = byMonthCards.get(month) || [];
+    const mCards = (byMonthCards.get(month) || []).filter(c => !c.isExcluded);
     const dwgCards = mCards.filter(isDrawingType);
     const nonDwgCards = mCards.filter(c => !isDrawingType(c));
     const dwgRel = dwgCards.filter(c => c.release !== '').length;
@@ -687,10 +983,23 @@ function scorePerson(
       )
     : null;
 
-  // B = Release Drawing = rata-rata dari Drawing dan Non Drawing:
+  const efisiensiDrawingPct = avg(monthlyEfisiensi.map(d => d.drawingFinalScore));
+  const efisiensiNonDrawingPct = avg(monthlyEfisiensi.map(d => d.nonDrawingFinalScore));
+  const efisiensiCardDetails = rawCardDetails.map(d => {
+    const tsInfo = d.month !== '-' ? tsByMonth.get(d.month) : undefined;
+    const tsScore = tsInfo?.ts ?? null;
+    const finalScore = d.baseScore !== null
+      ? (tsScore !== null ? (d.baseScore / 100) * (tsScore / 100) * 100 : d.baseScore)
+      : null;
+    return { ...d, tsScore, finalScore };
+  });
+  const efisiensiDrawingCount = efisiensiCardDetails.filter(d => d.isDrawing).length;
+  const efisiensiNonDrawingCount = efisiensiCardDetails.filter(d => !d.isDrawing).length;
+
+  // B = Release Drawing = rata-rata dari Drawing dan Non Drawing (item Hold tidak ikut dihitung):
   // - Drawing       -> (jumlah Drawing sudah release / total Drawing) x 100%
   // - Non Drawing   -> (jumlah Non Drawing sudah release finish / total Non Drawing) x 100%
-  const targets = valid.filter(c => !(c as any).noJobcardDesc);
+  const targets = valid.filter(c => !(c as any).noJobcardDesc && !c.isExcluded);
   const onTime = targets.filter(c => isDrawingType(c) ? c.release !== '' : isNonDrawingReleased(c));
   const drawingTargets = targets.filter(isDrawingType);
   const drawingReleased = drawingTargets.filter(c => c.release !== '').length;
@@ -717,6 +1026,11 @@ function scorePerson(
     nonReleaseDrawingReleased: nonDrawingReleased,
     nonReleaseDrawingTotal: nonDrawingTargets.length,
     monthlyEfisiensi,
+    efisiensiDrawingPct,
+    efisiensiDrawingCount,
+    efisiensiNonDrawingPct,
+    efisiensiNonDrawingCount,
+    efisiensiCardDetails,
   };
 }
 
@@ -845,16 +1159,8 @@ function sumJo(cards: JobCardRow[]) {
 const round2 = (v: number) => Math.round(v * 100) / 100;
 
 function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]; title: string; className?: string }) {
-  const H = 250;
+  const H = 180;
   const [selected, setSelected] = useState<string | null>(null);
-
-  // Skala Y otomatis: maks 125, atau jika ada > 125 kelipatan 25 berikutnya
-  const maxVal = Math.max(100, ...rows.map(r => r.kpi ?? 0));
-  const step = 25;
-  const rawTop = Math.max(100, Math.ceil(maxVal / 25) * 25);
-  const yMax = Math.min(125, rawTop); // Dibatasi maksimal 125 sesuai permintaan
-  const ticks = [0, 25, 50, 75, 100, ...(yMax > 100 ? [125] : [])];
-  const pctOfMax = (v: number) => (yMax > 0 ? Math.max(0, Math.min(100, (v / yMax) * 100)) : 0);
 
   const detail = useMemo(() => {
     const r = rows.find(x => x.project === selected);
@@ -870,36 +1176,35 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
   const pctOf = (plan: number, real: number) => (plan > 0 ? (real / plan) * 100 : null);
 
   return (
-    <div className={`bg-white border border-slate-200 rounded-2xl p-5 space-y-3 min-w-0 flex flex-col shadow-sm ${className}`}>
+    <div className={`bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 min-w-0 ${className}`}>
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-          <Layers className="w-4 h-4 text-blue-600" /> {title} ({rows.length} proyek)
+        <h2 className="text-sm font-bold text-white flex items-center gap-2">
+          <Layers className="w-4 h-4 text-blue-400" /> {title} ({rows.length} proyek)
         </h2>
         <span className="text-[10px] text-slate-500">Rata-rata KPI individu per proyek · klik batang untuk detail Plan JO &amp; Real JO</span>
       </div>
       {rows.length === 0 ? (
         <div className="text-xs text-slate-500 italic py-10 text-center">Belum ada data proyek pada periode ini.</div>
       ) : (
-        <div className="overflow-x-auto pb-1 flex-1 flex flex-col justify-center">
-          <div className="flex" style={{ minWidth: rows.length * 64 + 36 }}>
+        <div className="overflow-x-auto pb-1">
+          <div className="flex gap-2" style={{ minWidth: rows.length * 64 + 36 }}>
             {/* Sumbu Y */}
-            <div className="relative shrink-0 w-8 pr-2" style={{ height: H }}>
-              {ticks.slice().reverse().map(t => (
-                <span key={t} className="absolute right-0 text-[11px] font-semibold text-slate-500 -translate-y-1/2" style={{ top: `${((yMax - t) * (H - 12) / yMax) + 6}px` }}>{t}</span>
+            <div className="relative shrink-0 w-8" style={{ height: H }}>
+              {[100, 75, 50, 25, 0].map(t => (
+                <span key={t} className="absolute right-0 text-[11px] font-semibold text-slate-500 -translate-y-1/2" style={{ top: `${100 - t}%` }}>{t}</span>
               ))}
             </div>
             <div className="flex-1 min-w-0">
               {/* Area batang */}
-              <div className="kpi-chart-plot relative flex gap-3 pt-2 pb-1" style={{ height: H }}>
-                {ticks.map(t => (
-                  <div key={t} className={`absolute left-0 right-0 border-t border-slate-200 dark:border-slate-800 pointer-events-none`} style={{ top: `${((yMax - t) * (H - 12) / yMax) + 6}px` }} />
+              <div className="relative flex gap-3" style={{ height: H }}>
+                {[0, 25, 50, 75, 100].map(t => (
+                  <div key={t} className="absolute left-0 right-0 border-t border-slate-800 pointer-events-none" style={{ top: `${100 - t}%` }} />
                 ))}
                 {rows.map(r => {
                   const cat = getCategory(r.kpi);
                   const isSel = selected === r.project;
                   const dim = selected !== null && !isSel;
                   const tip = `${r.project}\nKPI ${fmt(r.kpi)} (${cat.label})\nA ${fmt(r.a)}${r.a !== null ? '%' : ''} · B ${fmt(r.b)}${r.b !== null ? '%' : ''}\n${r.released}/${r.total} drawing release\n${r.scored}/${r.persons.length} personel terhitung\n(klik untuk detail Plan JO & Real JO)`;
-                  const barPct = pctOfMax(r.kpi ?? 0);
                   return (
                     <div key={r.project} title={tip}
                       onClick={() => setSelected(prev => (prev === r.project ? null : r.project))}
@@ -908,13 +1213,9 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                       {r.kpi !== null ? (
                         <>
                           <div className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[44px] rounded-t-md ${isSel ? 'ring-2 ring-blue-600' : ''}`}
-                            style={{ height: `${barPct}%`, background: '#10B981' }} />
-                          <div className="absolute left-0 right-0 flex justify-center pointer-events-none"
-                            style={{ bottom: `calc(${barPct}% + 4px)` }}>
-                            <span className="kpi-bar-value text-[11px] font-extrabold px-1">
-                              {fmt(r.kpi, 0)}
-                            </span>
-                          </div>
+                            style={{ height: `${Math.max(0, Math.min(100, r.kpi))}%`, background: cat.color }} />
+                          <span className="absolute left-0 right-0 text-center text-xs font-extrabold text-slate-100"
+                            style={{ bottom: `calc(${Math.max(0, Math.min(100, r.kpi))}% + 2px)` }}>{fmt(r.kpi, 0)}</span>
                         </>
                       ) : (
                         <span className="absolute left-0 right-0 bottom-1 text-center text-xs text-slate-500">—</span>
@@ -928,7 +1229,7 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
                 {rows.map(r => (
                   <div key={r.project} title={r.project}
                     onClick={() => setSelected(prev => (prev === r.project ? null : r.project))}
-                    className={`flex-1 min-w-[52px] text-center text-xs font-mono font-semibold truncate cursor-pointer ${selected === r.project ? 'text-slate-900 dark:text-white font-bold' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                    className={`flex-1 min-w-[52px] text-center text-xs font-mono font-semibold truncate cursor-pointer ${selected === r.project ? 'text-white font-bold' : 'text-emerald-400'}`}>
                     {r.project}
                   </div>
                 ))}
@@ -943,7 +1244,7 @@ function ProjectBarChart({ rows, title, className = '' }: { rows: ProjectScore[]
         const pct = pctOf(detail.plan, detail.real);
         const over = pct !== null && pct > 100;
         return (
-          <div className="kpi-table-card overflow-x-auto p-5 bg-slate-950 border border-slate-800 rounded-xl space-y-3 shadow-xs">
+          <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div className="font-mono font-bold text-emerald-400 text-sm">{detail.r.project}</div>
               <button onClick={() => setSelected(null)}
@@ -1042,46 +1343,180 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   const [holdingCard, setHoldingCard] = useState<JobCardRow | null>(null);
   const [holdScoreInput, setHoldScoreInput] = useState<string>('');
   const [holdCommentInput, setHoldCommentInput] = useState<string>('');
+  const [efisiensiDetailModal, setEfisiensiDetailModal] = useState<{
+    kind: 'drawing' | 'non-drawing';
+    personName: string;
+    items: PersonScore['efisiensiCardDetails'];
+  } | null>(null);
+  const [finalLock, setFinalLock] = useState<{ isFinal: boolean; lockedBy?: string; lockedAt?: string }>(() => {
+    try {
+      const saved = localStorage.getItem(FINAL_LOCK_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : { isFinal: false };
+    } catch { return { isFinal: false }; }
+  });
+  const [kabiroLocks, setKabiroLocks] = useState<KabiroLocksMap>(() => {
+    try {
+      const saved = localStorage.getItem(KABIRO_LOCKS_STORAGE_KEY);
+      const parsed = saved ? JSON.parse(saved) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch { return {}; }
+  });
+  const isFinalLocked = !!finalLock.isFinal;
+  const isRendal = user.role === 'admin';
+  const isKabiro = user.role === 'kabiro';
+
+  const cleanUserNip = useMemo(
+    () => String(user.nip || '').trim().replace(/\s+/g, '').replace(/\.0+$/, ''),
+    [user.nip]
+  );
+  const cleanUserNama = useMemo(() => cleanText(user.nama || ''), [user.nama]);
+
+  // Deteksi nama Biro milik Kabiro yang sedang login (dari master IM4)
+  const myKabiroBiroName = useMemo(() => {
+    if (!isKabiro) return '';
+    const found = members.find(m => {
+      const mNip = String(m.nip || '').trim().replace(/\s+/g, '').replace(/\.0+$/, '');
+      const mNama = cleanText(m.nama || '');
+      return (cleanUserNip && mNip && mNip === cleanUserNip) ||
+        (mNama && cleanUserNama && (mNama === cleanUserNama || sameNameFuzzy(m.nama, user.nama)));
+    });
+    if (found && found.biro) {
+      const deptMatch = (departmentsData || []).find(d =>
+        isBiroMatch(d.name, found.dept || '') || d.biros.some(b => isBiroMatch(b.name, found.biro))
+      );
+      const biroMatch = deptMatch?.biros.find(b => isBiroMatch(b.name, found.biro));
+      return biroMatch?.name || found.biro;
+    }
+    if (cleanUserNip === '105204676' || cleanUserNama.includes('diannuur')) {
+      const deptMatch = (departmentsData || []).find(d => d.name.toLowerCase().includes('perencanaan'));
+      const biroMatch = deptMatch?.biros.find(b => b.name.toLowerCase().includes('logistik'));
+      return biroMatch?.name || 'Biro Dukungan Logistik Terpadu';
+    }
+    return '';
+  }, [isKabiro, members, cleanUserNip, cleanUserNama, user.nama]);
+
+  const getKabiroLockForBiro = useCallback((biroName?: string): KabiroLockEntry | null => {
+    if (!biroName) return null;
+    for (const entry of Object.values(kabiroLocks)) {
+      if (!entry || !entry.isLocked) continue;
+      if (entry.biroName && isBiroMatch(entry.biroName, biroName)) {
+        return entry;
+      }
+    }
+    return null;
+  }, [kabiroLocks]);
+
+  const myKabiroLockEntry = useMemo<KabiroLockEntry | null>(() => {
+    if (!isKabiro) return null;
+    for (const [k, entry] of Object.entries(kabiroLocks)) {
+      if (!entry || !entry.isLocked) continue;
+      const eNip = String(entry.lockedNip || '').trim().replace(/\s+/g, '').replace(/\.0+$/, '');
+      const eNama = cleanText(entry.lockedBy || '');
+      if (cleanUserNip && (eNip === cleanUserNip || k === `nip:${cleanUserNip}`)) return entry;
+      if (cleanUserNama && (eNama === cleanUserNama || k === `nama:${cleanUserNama}`)) return entry;
+      if (myKabiroBiroName && entry.biroName && isBiroMatch(entry.biroName, myKabiroBiroName)) return entry;
+    }
+    return null;
+  }, [isKabiro, kabiroLocks, cleanUserNip, cleanUserNama, myKabiroBiroName]);
+
+  const isMyKabiroLocked = !!myKabiroLockEntry;
+
+  // Aturan izin edit di halaman KPI Dashboard:
+  // 1) Jika Rendal sudah klik Final -> Rendal maupun Kabiro TIDAK bisa edit apapun
+  // 2) Jika Rendal belum klik Final:
+  //    - Rendal TETAP bisa mengedit seluruh nilai walau Kabiro sudah mengunci
+  //    - Kabiro yang sudah mengunci (atau Biro yang sudah dikunci Kabiro-nya) TIDAK bisa mengedit
+  const canEditBiro = useCallback((biroName?: string): boolean => {
+    if (isFinalLocked) return false;
+    if (isRendal) return true;
+    if (isKabiro) {
+      if (isMyKabiroLocked) return false;
+      if (biroName && getKabiroLockForBiro(biroName)) return false;
+      return true;
+    }
+    return false;
+  }, [isFinalLocked, isRendal, isKabiro, isMyKabiroLocked, getKabiroLockForBiro]);
+
+  const refreshLockStatesFromStorage = useCallback(async () => {
+    await Promise.all([
+      supabase.storage.from(MASTER_BUCKET).download(FINAL_LOCK_FILE).then(async ({ data, error }) => {
+        if (!error && data) {
+          try {
+            const parsed = JSON.parse(await data.text());
+            if (parsed && typeof parsed.isFinal === 'boolean') {
+              setFinalLock(parsed);
+              localStorage.setItem(FINAL_LOCK_STORAGE_KEY, JSON.stringify(parsed));
+            }
+          } catch {}
+        }
+      }),
+      supabase.storage.from(MASTER_BUCKET).download(KABIRO_LOCKS_FILE).then(async ({ data, error }) => {
+        if (!error && data) {
+          try {
+            const parsed = JSON.parse(await data.text());
+            if (parsed && typeof parsed === 'object') {
+              setKabiroLocks(parsed);
+              localStorage.setItem(KABIRO_LOCKS_STORAGE_KEY, JSON.stringify(parsed));
+            }
+          } catch {}
+        }
+      }),
+    ]);
+  }, []);
 
   useEffect(() => {
-    loadTimesheetFromDatabase().then(data => {
-      if (data && Object.keys(data).length > 0) {
-        setTimesheetAllData(data);
-      }
-    });
+    void refreshLockStatesFromStorage();
     const handleStorage = (e: StorageEvent) => {
       if (e.key === TIMESHEET_STORAGE_KEY) {
         setTimesheetAllData(getAllTimesheetData());
+      } else if (e.key === FINAL_LOCK_STORAGE_KEY && e.newValue) {
+        try { setFinalLock(JSON.parse(e.newValue)); } catch {}
+      } else if (e.key === KABIRO_LOCKS_STORAGE_KEY && e.newValue) {
+        try { setKabiroLocks(JSON.parse(e.newValue)); } catch {}
       }
     };
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);
-  }, []);
+  }, [refreshLockStatesFromStorage]);
   const toggleProject = (k: string) => setExpandedProjects(prev => ({ ...prev, [k]: !prev[k] }));
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (forceArg?: boolean | React.MouseEvent) => {
+    const forceRefresh = forceArg === true || (typeof forceArg === 'object' && forceArg !== null);
     setIsLoading(true);
     setErrorMsg('');
+    void refreshLockStatesFromStorage();
     try {
-      // Ambil SELURUH baris job_cards dengan paginasi (karena Supabase membatasi 1000 baris per query jika tanpa range)
+      // Ambil seluruh baris job_cards: halaman pertama + count, lalu sisa halaman secara paralel
       const fetchAllJcRows = async () => {
-        const all: any[] = [];
-        for (let from = 0; ; from += 1000) {
-          const { data, error } = await supabase.from('job_cards').select('*').range(from, from + 999);
-          if (error) throw error;
-          all.push(...(data || []));
-          if (!data || data.length < 1000) break;
+        const first = await supabase.from('job_cards').select('*', { count: 'exact' }).range(0, 999);
+        if (first.error) throw first.error;
+        const all: any[] = [...(first.data || [])];
+        const total = first.count ?? all.length;
+        if (total > 1000 && all.length === 1000) {
+          const ranges: [number, number][] = [];
+          for (let from = 1000; from < total; from += 1000) {
+            ranges.push([from, from + 999]);
+          }
+          const rest = await Promise.all(
+            ranges.map(([s, e]) => supabase.from('job_cards').select('*').range(s, e))
+          );
+          for (const res of rest) {
+            if (res.error) throw res.error;
+            if (res.data) all.push(...res.data);
+          }
         }
         return all;
       };
 
-      const [jcAllData, tsRes, lineRes, wbRes, im4Wb, hourPlanner, dbTimesheet] = await Promise.all([
+      const [jcAllData, tsRes, lineRes, realisasiParsed, im4Parsed, hourPlanner, dbTimesheet] = await Promise.all([
         fetchAllJcRows(),
-        supabase.from('outsourcing_timesheets').select('id, status'),
+        COUNT_DRAFT_TIMESHEET
+          ? supabase.from('outsourcing_timesheets').select('id, status')
+          : supabase.from('outsourcing_timesheets').select('id, status').neq('status', 'Draft'),
         supabase.from('outsourcing_timesheet_lines').select('timesheet_id, work_order_code, effective_hours, overtime_hours'),
-        supabase.storage.from(MASTER_BUCKET).download('realisasi.xlsx'),
-        loadIm4Workbook(),
-        loadHourPlanner(),
+        loadRealisasiCached(forceRefresh),
+        loadIm4MembersCached(forceRefresh),
+        loadHourPlannerCached(forceRefresh),
         loadTimesheetFromDatabase(),
       ]);
       if (dbTimesheet && Object.keys(dbTimesheet).length > 0) {
@@ -1089,7 +1524,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       }
 
       // Daftar pegawai organik (dan anggota per biro) dari master IM4
-      const { organic, outsourcing, members: memberList } = parseMemberNames(im4Wb);
+      const { organic, outsourcing, members: memberList } = im4Parsed;
       setMembers(memberList);
       if (organic.size === 0) {
         setCards([]);
@@ -1097,26 +1532,25 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         return;
       }
 
-      // Real JO dari Excel Realisasi JO
-      let excelMap = new Map<string, number>();
-      let realRows: RealisasiRow[] = [];
-      if (!wbRes.error && wbRes.data) {
-        try {
-          const realWb = XLSX.read(await wbRes.data.arrayBuffer(), { type: 'array' });
-          excelMap = buildRealisasiMap(realWb);
-          realRows = parseRealisasiRows(realWb);
-        } catch { /* abaikan */ }
-      }
+      // Real JO dari Excel Realisasi JO (sudah ter-cache)
+      const { excelMap, realRows } = realisasiParsed;
 
-      // Cocokkan nama (job card / Realisasi) ke nama anggota organik IM4 (persis dulu, lalu longgar)
+      // Cocokkan nama (job card / Realisasi) ke nama anggota organik IM4 (persis dulu, lalu longgar + memoize)
       const memberByKey = new Map<string, MemberRow>(memberList.map(m => [cleanText(m.nama), m] as [string, MemberRow]));
+      const resolvedMemberCache = new Map<string, MemberRow | null>();
       const resolveMember = (name: string): MemberRow | null => {
         const k = cleanText(name);
         if (!k || outsourcing.has(k)) return null;
+        if (resolvedMemberCache.has(k)) return resolvedMemberCache.get(k)!;
         const direct = memberByKey.get(k);
-        if (direct) return direct;
+        if (direct) {
+          resolvedMemberCache.set(k, direct);
+          return direct;
+        }
         const cands = memberList.filter(m => sameNameFuzzy(m.nama, name));
-        return cands.length === 1 ? cands[0] : null;
+        const found = cands.length === 1 ? cands[0] : null;
+        resolvedMemberCache.set(k, found);
+        return found;
       };
 
       // Jam Realisasi per pegawai per Jobcard (kunci: nama IM4 | kode Jobcard)
@@ -1409,64 +1843,61 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       }
 
       // Sinkronisasi otomatis tanggal Release dari Google Drive untuk kartu Drawing yang belum punya release
-      // 1) Jika proyek adalah CORP2026 dan di deskripsi ada nama proyek (mis. W000314), cari di proyek tsb.
-      // 2) Khusus CORP2026 yang tidak menulis kode proyek di deskripsi tapi punya nomor gambar (mis. "E90961.92009 - LIGHTWEIGHT ESTIMATION"),
-      //    cari satu per satu di seluruh proyek Drawing Control yang ada di link Google Drive.
+      // (Khusus proyek CORP2026: kolom Release dibiarkan kosong dan tidak disinkronkan dari Google Drive)
       const missingRelease = rows.filter(r =>
         (r.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing' &&
+        !isCorpProject(r.project) &&
         (r.project || r.taskName) &&
         r.taskName &&
         !r.release
       );
-      if (missingRelease.length > 0) {
+      const lastSyncTs = Number(sessionStorage.getItem(DRIVE_SYNC_KEY) || '0');
+      const shouldSyncDrive = forceRefresh || (Date.now() - lastSyncTs > DRIVE_SYNC_THROTTLE_MS);
+      if (missingRelease.length > 0 && shouldSyncDrive) {
+        sessionStorage.setItem(DRIVE_SYNC_KEY, String(Date.now()));
         const targetProjOf = (r: JobCardRow) => resolveDrawingProject(r.project, r.taskName);
-        const needsAllDriveSearch = missingRelease.some(r => isCorpProject(targetProjOf(r)) && !!extractDrawingNumber(r.taskName));
         const baseProjs = missingRelease.map(targetProjOf).filter(p => p && !isCorpProject(p));
-        const projects = Array.from(new Set(needsAllDriveSearch ? [...baseProjs, ...ALL_DRIVE_PROJECT_KEYS] : baseProjs)).sort((a, b) =>
+        const projects = Array.from(new Set(baseProjs)).sort((a, b) =>
           (isKnownDriveProject(b) ? 1 : 0) - (isKnownDriveProject(a) ? 1 : 0)
         );
-        (async () => {
-          const rowsByProj = new Map<string, DrawingControlRow[]>();
-          for (let i = 0; i < projects.length; i += 4) {
-            const batchProjs = projects.slice(i, i + 4);
-            await Promise.all(batchProjs.map(async p => {
-              try { rowsByProj.set(p, await fetchDrawingRowsFor(p)); } catch { rowsByProj.set(p, []); }
-            }));
-            const batchFound = new Map<string, string>();
-            missingRelease.forEach(r => {
-              if (r.release || batchFound.has(r.id)) return;
-              const effProj = targetProjOf(r);
-              if (!isCorpProject(effProj)) {
-                if (!batchProjs.includes(effProj)) return;
-                const rel = findReleaseInRows(rowsByProj.get(effProj) || [], r.taskName, r.rev || '0');
-                if (rel) batchFound.set(r.id, rel);
-              } else if (extractDrawingNumber(r.taskName)) {
-                // Proyek masih CORP2026 tapi ada nomor gambar -> cek satu per satu di setiap proyek Drive yang sudah dimuat
-                for (const p of batchProjs) {
-                  const rel = findReleaseInRows(rowsByProj.get(p) || [], r.taskName, r.rev || '0');
-                  if (rel) { batchFound.set(r.id, rel); break; }
+        setTimeout(() => {
+          (async () => {
+            const rowsByProj = new Map<string, DrawingControlRow[]>();
+            for (let i = 0; i < projects.length; i += 2) {
+              const batchProjs = projects.slice(i, i + 2);
+              await Promise.all(batchProjs.map(async p => {
+                try { rowsByProj.set(p, await fetchDrawingRowsFor(p)); } catch { rowsByProj.set(p, []); }
+              }));
+              const batchFound = new Map<string, string>();
+              missingRelease.forEach(r => {
+                if (r.release || batchFound.has(r.id)) return;
+                const effProj = targetProjOf(r);
+                if (!isCorpProject(effProj)) {
+                  if (!batchProjs.includes(effProj)) return;
+                  const rel = findReleaseInRows(rowsByProj.get(effProj) || [], r.taskName, r.rev || '0');
+                  if (rel) batchFound.set(r.id, rel);
+                }
+              });
+              if (batchFound.size > 0) {
+                batchFound.forEach((rel, id) => {
+                  const card = missingRelease.find(x => x.id === id);
+                  if (card) card.release = rel;
+                });
+                setCards(prev => prev.map(c => batchFound.has(c.id) ? { ...c, release: batchFound.get(c.id)! } : c));
+                const ids = Array.from(batchFound.keys());
+                for (let j = 0; j < ids.length; j += 10) {
+                  await Promise.all(ids.slice(j, j + 10).map(async id => {
+                    const rel = batchFound.get(id)!;
+                    saveLocalRelease(id, rel);
+                    if (!id.startsWith('realisasi-') && !id.startsWith('nojc-')) {
+                      try { await supabase.from('job_cards').update({ release: rel }).eq('id', id); } catch {}
+                    }
+                  }));
                 }
               }
-            });
-            if (batchFound.size > 0) {
-              batchFound.forEach((rel, id) => {
-                const card = missingRelease.find(x => x.id === id);
-                if (card) card.release = rel;
-              });
-              setCards(prev => prev.map(c => batchFound.has(c.id) ? { ...c, release: batchFound.get(c.id)! } : c));
-              const ids = Array.from(batchFound.keys());
-              for (let j = 0; j < ids.length; j += 10) {
-                await Promise.all(ids.slice(j, j + 10).map(async id => {
-                  const rel = batchFound.get(id)!;
-                  saveLocalRelease(id, rel);
-                  if (!id.startsWith('realisasi-') && !id.startsWith('nojc-')) {
-                    try { await supabase.from('job_cards').update({ release: rel }).eq('id', id); } catch {}
-                  }
-                }));
-              }
             }
-          }
-        })();
+          })();
+        }, 1200);
       }
     } catch (err: any) {
       console.error('Gagal memuat data KPI:', err);
@@ -1721,10 +2152,10 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const legend = [
-    { label: 'Excellent', range: '≥ 90', color: '#10B981' },
-    { label: 'Good', range: '80–89', color: '#2563EB' },
-    { label: 'Fair', range: '70–79', color: '#F59E0B' },
-    { label: 'Poor', range: '< 70', color: '#EF4444' },
+    { label: 'Excellent', range: '≥ 90', color: '#34d399' },
+    { label: 'Good', range: '80–89', color: '#4cc2ff' },
+    { label: 'Fair', range: '70–79', color: '#fbbf24' },
+    { label: 'Poor', range: '< 70', color: '#fb7185' },
   ];
 
   const cardStatus = (c: JobCardRow): { text: string; cls: string } => {
@@ -1742,7 +2173,80 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     return { text: `Sudah release (Rev ${c.rev})`, cls: 'text-emerald-300' };
   };
 
+  const handleToggleFinalLock = async () => {
+    if (!isRendal || isFinalLocked) return;
+    if (!window.confirm('Tandai KPI Dashboard sebagai FINAL? Setelah Final, Rendal dan Kabiro tidak dapat mengedit data apapun di halaman KPI Dashboard.')) {
+      return;
+    }
+    setEditingScoreId(null);
+    setEditingScoreVal('');
+    setEditingReleaseFinishId(null);
+    setEditingReleaseFinishVal('');
+    setHoldingCard(null);
+    const nextLock = {
+      isFinal: true,
+      lockedBy: user.nama,
+      lockedAt: new Date().toISOString(),
+    };
+    setFinalLock(nextLock);
+    try { localStorage.setItem(FINAL_LOCK_STORAGE_KEY, JSON.stringify(nextLock)); } catch {}
+    try {
+      const blob = new Blob([JSON.stringify(nextLock)], { type: 'application/json' });
+      await supabase.storage.from(MASTER_BUCKET).upload(FINAL_LOCK_FILE, blob, {
+        upsert: true,
+        contentType: 'application/json',
+      });
+    } catch {}
+  };
+
+  const handleLockKabiro = async () => {
+    if (!isKabiro || isFinalLocked || isMyKabiroLocked) return;
+    const labelBiro = myKabiroBiroName ? ` (${myKabiroBiroName})` : '';
+    if (!window.confirm(`Kunci penilaian KPI untuk Kabiro ${user.nama}${labelBiro}?\n\nSetelah dikunci, Anda tidak dapat lagi mengedit nilai di halaman KPI Dashboard (Rendal masih dapat mengedit sebelum ditandai Final).`)) {
+      return;
+    }
+    setEditingScoreId(null);
+    setEditingScoreVal('');
+    setEditingReleaseFinishId(null);
+    setEditingReleaseFinishVal('');
+    setHoldingCard(null);
+
+    let latestMap: KabiroLocksMap = { ...kabiroLocks };
+    try {
+      const { data, error } = await supabase.storage.from(MASTER_BUCKET).download(KABIRO_LOCKS_FILE);
+      if (!error && data) {
+        const remote = JSON.parse(await data.text());
+        if (remote && typeof remote === 'object') {
+          latestMap = { ...remote, ...latestMap };
+        }
+      }
+    } catch {}
+
+    const lockKey = cleanUserNip ? `nip:${cleanUserNip}` : `nama:${cleanUserNama || cleanText(user.nama)}`;
+    const entry: KabiroLockEntry = {
+      isLocked: true,
+      biroName: myKabiroBiroName || '',
+      lockedBy: user.nama,
+      lockedNip: cleanUserNip,
+      lockedAt: new Date().toISOString(),
+    };
+    const nextMap: KabiroLocksMap = {
+      ...latestMap,
+      [lockKey]: entry,
+    };
+    setKabiroLocks(nextMap);
+    try { localStorage.setItem(KABIRO_LOCKS_STORAGE_KEY, JSON.stringify(nextMap)); } catch {}
+    try {
+      const blob = new Blob([JSON.stringify(nextMap)], { type: 'application/json' });
+      await supabase.storage.from(MASTER_BUCKET).upload(KABIRO_LOCKS_FILE, blob, {
+        upsert: true,
+        contentType: 'application/json',
+      });
+    } catch {}
+  };
+
   const handleChangeCardType = async (card: JobCardRow, newType: string) => {
+    if (!canEditBiro(card.biro)) return;
     const cleanT = newType || 'Drawing';
     try {
       const map = JSON.parse(localStorage.getItem('task_type_map') || '{}');
@@ -1779,6 +2283,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const handleQuickSaveReleaseFinish = async (card: JobCardRow, newVal: string) => {
+    if (!canEditBiro(card.biro)) return;
     const trimmed = newVal.trim();
     if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
       const { error } = await supabase.from('job_cards').update({ release_finish: trimmed }).eq('id', card.id);
@@ -1810,30 +2315,70 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const handleQuickSaveScore = async (card: JobCardRow, rawVal: string) => {
+    if (!canEditBiro(card.biro)) return;
     const trimmed = rawVal.trim();
     const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
-    if (numVal !== null && (isNaN(numVal) || numVal !== 100)) {
-      alert('Untuk Non-Drawing, nilai Score normal hanya boleh diisi 100. Untuk nilai 1–99, silakan gunakan tombol Hold.');
+    if (numVal !== null && (isNaN(numVal) || numVal < 1 || numVal > 100)) {
+      alert('Masukkan nilai Score antara 1 sampai 100.');
       return;
     }
-    if (numVal === 100 && !String(card.releaseFinish || '').trim()) {
-      alert('Wajib mengisi tanggal Release Finish terlebih dahulu sebelum mengisi Score 100.');
-      return;
-    }
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const autoReleaseFinish = numVal === 100
+      ? (String(card.releaseFinish || '').trim() || todayIso)
+      : card.releaseFinish;
+
     if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
-      const { error } = await supabase.from('job_cards').update({ score: numVal }).eq('id', card.id);
+      const updateObj: any = { score: numVal };
+      if (numVal === 100 && autoReleaseFinish) {
+        updateObj.release_finish = autoReleaseFinish;
+      }
+      const { error } = await supabase.from('job_cards').update(updateObj).eq('id', card.id);
       if (error) {
-        const { error: fallbackErr } = await supabase
-          .from('job_cards')
-          .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
-          .eq('id', card.id);
-        if (fallbackErr) {
-          alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
-          return;
+        const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+        if (msg.includes('release_finish')) {
+          delete updateObj.release_finish;
+          const retry = await supabase.from('job_cards').update(updateObj).eq('id', card.id);
+          if (retry.error) {
+            const { error: fallbackErr } = await supabase
+              .from('job_cards')
+              .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+              .eq('id', card.id);
+            if (fallbackErr) {
+              alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+              return;
+            }
+          }
+        } else {
+          const { error: fallbackErr } = await supabase
+            .from('job_cards')
+            .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+            .eq('id', card.id);
+          if (fallbackErr) {
+            alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+            return;
+          }
         }
       }
     }
-    setCards(prev => prev.map(c => c.id === card.id ? { ...c, score: numVal } : c));
+    if (numVal === 100 && autoReleaseFinish) {
+      try {
+        const map = JSON.parse(localStorage.getItem('task_release_finish_map') || '{}');
+        map[card.id] = autoReleaseFinish;
+        localStorage.setItem('task_release_finish_map', JSON.stringify(map));
+      } catch {}
+    }
+    setCards(prev => prev.map(c => {
+      if (c.id !== card.id) return c;
+      const nextRf = numVal === 100 && autoReleaseFinish ? autoReleaseFinish : c.releaseFinish;
+      const realFromRf = numVal === 100 && nextRf ? calculateRealJoFromReleaseFinish(c.startDate, nextRf) : null;
+      return {
+        ...c,
+        score: numVal,
+        releaseFinish: nextRf,
+        realJo: realFromRf !== null ? realFromRf : c.realJo,
+      };
+    }));
     setEditingScoreId(null);
     setEditingScoreVal('');
   };
@@ -1869,6 +2414,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const handleToggleHoldClick = async (card: JobCardRow) => {
+    if (!canEditBiro(card.biro)) return;
     if (card.isExcluded) {
       await applyHoldStatus(card, false, '', null);
     } else {
@@ -1880,7 +2426,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
   const handleConfirmHold = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!holdingCard) return;
+    if (!holdingCard || !canEditBiro(holdingCard.biro)) return;
     const numScore = Number(holdScoreInput.trim().replace(',', '.'));
     if (holdScoreInput.trim() === '' || isNaN(numScore) || numScore < 1 || numScore > 99) {
       alert('Masukkan nilai Score / Progress antara 1 sampai 99.');
@@ -1901,34 +2447,98 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen font-sans">
-      <header className="kpi-header sticky top-0 z-30 bg-[#0b111e]/95 backdrop-blur border-b border-slate-800 shadow-sm">
-        <div className="w-full px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-blue-600/15 border border-blue-500/30 rounded-lg text-blue-400"><Building2 className="w-4 h-4" /></div>
-            <span className="font-extrabold text-sm text-white tracking-wide">DIVISI DESAIN</span>
-            <span className="text-slate-600">/</span>
-            <span className="text-xs font-semibold text-slate-300">Dashboard KPI Individual</span>
-          </div>
+      <header className="sticky top-0 z-30 bg-[#0b111e]/95 backdrop-blur border-b border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="text-xs text-slate-400 hidden sm:inline mr-1 font-medium">{user.nama}</span>
+            <div className="p-1.5 bg-blue-600/15 border border-blue-500/30 rounded-md text-blue-400"><Building2 className="w-4 h-4" /></div>
+            <span className="font-bold text-sm text-white tracking-tight">DIVISI DESAIN</span>
+            <span className="text-slate-700">|</span>
+            <span className="text-xs font-medium text-slate-300">Dashboard KPI Individual</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-400 hidden sm:inline mr-1">{user.nama}</span>
             {onBack && (
               <button onClick={onBack}
-                className="kpi-portal-button px-3.5 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 cursor-pointer transition flex items-center gap-1.5 shadow-xs">
+                className="kpi-portal-button px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md border border-slate-700 cursor-pointer transition flex items-center gap-1">
                 <ArrowLeft className="w-3.5 h-3.5" /> Ke Portal
               </button>
             )}
+            {isRendal && (
+              <button
+                onClick={handleToggleFinalLock}
+                disabled={isFinalLocked}
+                title={
+                  isFinalLocked
+                    ? `KPI sudah Final${finalLock.lockedBy ? ` oleh ${finalLock.lockedBy}` : ''} — Rendal & Kabiro tidak bisa mengedit`
+                    : 'Tandai KPI sebagai Final (kunci edit untuk Rendal & seluruh Kabiro)'
+                }
+                className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
+                  isFinalLocked
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
+                    : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
+              </button>
+            )}
+            {isKabiro && (
+              <button
+                onClick={handleLockKabiro}
+                disabled={isFinalLocked || isMyKabiroLocked}
+                title={
+                  isFinalLocked
+                    ? `KPI sudah Final${finalLock.lockedBy ? ` oleh ${finalLock.lockedBy}` : ''} — Rendal & Kabiro tidak bisa mengedit`
+                    : isMyKabiroLocked
+                      ? `Sudah dikunci oleh ${myKabiroLockEntry?.lockedBy || user.nama} — Kabiro tidak bisa mengedit (Rendal masih dapat mengedit sebelum Final)`
+                      : `Kunci penilaian KPI Kabiro${myKabiroBiroName ? ` (${myKabiroBiroName})` : ''}`
+                }
+                className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
+                  isFinalLocked
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
+                    : isMyKabiroLocked
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 cursor-not-allowed'
+                      : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>
+                  {isFinalLocked ? 'FINAL (Terkunci)' : isMyKabiroLocked ? 'Terkunci' : 'Kunci'}
+                </span>
+              </button>
+            )}
+            <button
+              onClick={() => {
+                const next = !showAllPersonnel;
+                setShowAllPersonnel(next);
+                if (next) {
+                  setSelectedDept(null);
+                  setSelectedBiro(null);
+                  setSelectedPerson(null);
+                }
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold border cursor-pointer transition flex items-center gap-1.5 ${
+                showAllPersonnel
+                  ? 'bg-slate-700 hover:bg-slate-600 text-white border-slate-600'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
+              }`}
+              title="Tampilkan / sembunyikan peringkat KPI seluruh personel"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>{showAllPersonnel ? 'Tutup Personel' : `Lihat Semua Personel (${allPersons.length})`}</span>
+            </button>
             <button onClick={loadData} title="Muat ulang data"
-              className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700 cursor-pointer transition shadow-xs">
+              className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md border border-slate-700 cursor-pointer transition">
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             </button>
-            <button onClick={onLogout} className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-rose-600/20 text-slate-300 hover:text-rose-300 rounded-lg border border-slate-700 hover:border-rose-500/30 cursor-pointer transition shadow-xs">
+            <button onClick={onLogout} className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-rose-600/20 text-slate-300 hover:text-rose-300 rounded-md border border-slate-700 hover:border-rose-500/30 cursor-pointer transition">
               Keluar
             </button>
           </div>
         </div>
       </header>
 
-      <main className="w-full px-6 py-6 space-y-6">
+      <main className="max-w-6xl mx-auto px-4 py-8 space-y-6">
         {/* Judul + filter */}
         <div className="relative border-b border-slate-800 pb-7 flex items-end justify-between flex-wrap gap-5">
           <div className="kpi-title-mark absolute right-0 top-[-1.5rem] text-[8rem] leading-none font-black text-amber-400/20 select-none pointer-events-none">KPI</div>
@@ -1990,7 +2600,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         {!isLoading && !selectedDept && (
           <>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-4 kpi-hero-card bg-slate-900 border border-slate-800 rounded-2xl p-6 flex flex-col items-center text-center gap-5">
+            <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center text-center gap-4">
               <Donut value={divisionKpi} size={150} color={getCategory(divisionKpi).color} text={fmt(divisionKpi, 0)} />
               <div className="space-y-1">
                 <div className="text-xs text-slate-400">Rata-rata KPI seluruh divisi</div>
@@ -2003,7 +2613,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <ProjectBarChart key="division" className="lg:col-span-8" title="KPI per proyek — Divisi Desain" rows={divisionProjects} />
             </div>
 
-            {/* Tombol & Panel Peringkat KPI Seluruh Personel Divisi Desain */}
+            {/* Panel Peringkat KPI Seluruh Personel Divisi Desain */}
+            {showAllPersonnel && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-2.5">
@@ -2015,57 +2626,41 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  {showAllPersonnel && (
-                    <>
-                      <input
-                        type="text"
-                        value={personnelSearch}
-                        onChange={(e) => setPersonnelSearch(e.target.value)}
-                        placeholder="Cari nama, biro, departemen..."
-                        className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500 w-56"
-                      />
-                      <button
-                        onClick={() => setPersonnelSortOrder(prev => (prev === 'desc' ? 'asc' : 'desc'))}
-                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
-                        title="Balik urutan peringkat KPI"
-                      >
-                        <ArrowUpDown className="w-3.5 h-3.5" />
-                        {personnelSortOrder === 'desc' ? 'Tertinggi → Terendah' : 'Terendah → Tertinggi'}
-                      </button>
-                      <button
-                        onClick={exportPersonnelExcel}
-                        className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition shadow-xs"
-                        title="Download Peringkat KPI ke file Excel (.xlsx)"
-                      >
-                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                        Export Excel
-                      </button>
-                      <button
-                        onClick={exportPersonnelPdf}
-                        className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition shadow-xs"
-                        title="Download Peringkat KPI ke file PDF (.pdf)"
-                      >
-                        <FileText className="w-3.5 h-3.5 text-rose-600" />
-                        Export PDF
-                      </button>
-                    </>
-                  )}
+                  <input
+                    type="text"
+                    value={personnelSearch}
+                    onChange={(e) => setPersonnelSearch(e.target.value)}
+                    placeholder="Cari nama, biro, departemen..."
+                    className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500 w-56"
+                  />
                   <button
-                    onClick={() => setShowAllPersonnel(prev => !prev)}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition flex items-center gap-1.5 ${
-                      showAllPersonnel
-                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                        : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
-                    }`}
+                    onClick={() => setPersonnelSortOrder(prev => (prev === 'desc' ? 'asc' : 'desc'))}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Balik urutan peringkat KPI"
                   >
-                    <Users className="w-3.5 h-3.5" />
-                    {showAllPersonnel ? 'Sembunyikan Daftar Personel' : `Lihat Semua Personel (${allPersons.length})`}
+                    <ArrowUpDown className="w-3.5 h-3.5" />
+                    {personnelSortOrder === 'desc' ? 'Tertinggi → Terendah' : 'Terendah → Tertinggi'}
+                  </button>
+                  <button
+                    onClick={exportPersonnelExcel}
+                    className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Download Peringkat KPI ke file Excel (.xlsx)"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Export Excel
+                  </button>
+                  <button
+                    onClick={exportPersonnelPdf}
+                    className="px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer transition"
+                    title="Download Peringkat KPI ke file PDF (.pdf)"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Export PDF
                   </button>
                 </div>
               </div>
 
-              {showAllPersonnel && (
-                <div className="space-y-2 pt-2 border-t border-slate-800 max-h-[540px] overflow-y-auto pr-1">
+              <div className="space-y-2 pt-2 border-t border-slate-800 max-h-[540px] overflow-y-auto pr-1">
                   {sortedAllPersons.length === 0 ? (
                     <div className="text-xs text-slate-500 italic py-6 text-center">Tidak ada personel yang cocok dengan pencarian.</div>
                   ) : (
@@ -2102,8 +2697,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                               <ChevronRight className="w-4 h-4 text-slate-500" />
                             </div>
                           </div>
-                          <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                            <div className="h-2 rounded-full" style={{ width: `${Math.max(0, Math.min(100, p.kpi ?? 0))}%`, background: '#10B981' }} />
+                          <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+                            <div className="h-2 rounded-full" style={{ width: `${Math.max(0, Math.min(100, p.kpi ?? 0))}%`, background: cat.color }} />
                           </div>
                           <div className="text-[11px] text-slate-500">
                             A {fmt(p.a)}{p.a !== null && '%'} · B {fmt(p.b)}{p.b !== null && '%'}
@@ -2117,13 +2712,13 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     })
                   )}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {deptScores.map(d => (
                 <div key={d.id} onClick={() => setSelectedDept(d.id)}
-                                  className="kpi-dept-card bg-slate-900 border border-slate-800 rounded-2xl p-5 cursor-pointer transition-all duration-150 flex flex-col items-center gap-3">
+                  className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-2xl p-5 cursor-pointer transition flex flex-col items-center gap-3">
                   <div className="w-full flex items-center justify-between gap-2">
                     <h3 className="font-bold text-sm text-white">{d.name}</h3>
                     <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
@@ -2174,11 +2769,23 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               )}
               {activeDept.biros.map(b => {
                 const cat = getCategory(b.kpi);
+                const bLock = getKabiroLockForBiro(b.name);
                 return (
                   <div key={b.id} onClick={() => setSelectedBiro(b.id)}
-                                      className="kpi-biro-card p-4 bg-slate-950 border border-slate-800 rounded-xl cursor-pointer transition-all duration-150 space-y-2.5">
+                    className="p-3.5 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2.5 shadow-xs">
                     <div className="flex items-center justify-between gap-3">
-                      <span className="font-bold text-sm text-white">{b.name}</span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-sm text-white">{b.name}</span>
+                        {bLock && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                            title={`Dikunci oleh Kabiro ${bLock.lockedBy}`}
+                          >
+                            <Lock className="w-2.5 h-2.5" />
+                            Dikunci Kabiro
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-3">
                         <span className="font-extrabold text-sm text-white">{fmt(b.kpi)}</span>
                         <Pill score={b.kpi} />
@@ -2232,7 +2839,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 const realCardCount = p.cards.length - descOnlyCount;
                 return (
                   <div key={p.name} onClick={() => setSelectedPerson(p.name)}
-                                      className="kpi-person-card p-4 bg-slate-950 border border-slate-800 rounded-xl cursor-pointer transition-all duration-150 space-y-2.5">
+                    className="p-3.5 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2.5 shadow-xs">
                     <div className="flex items-center justify-between gap-3">
                       <span className="font-bold text-sm text-white">{p.name}</span>
                       <div className="flex items-center gap-3">
@@ -2266,9 +2873,49 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="text-xs font-bold text-white">A · Efisiensi JO</div>
                 <div className="text-[11px] text-slate-400">
                   {activePerson.a === null
-                    ? 'Belum ada jobcard dengan Plan Finish & Release Date'
-                    : 'Klasifikasi Plan Finish vs Release × Ts Bulanan'}
+                    ? 'Belum ada jobcard dengan Plan JO & Release Date'
+                    : 'Klik Drawing / Non Drawing untuk detail tiap jobcard'}
                 </div>
+                {(activePerson.efisiensiDrawingCount > 0 || activePerson.efisiensiNonDrawingCount > 0) && (
+                  <div className="w-full pt-2.5 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setEfisiensiDetailModal({
+                        kind: 'drawing',
+                        personName: activePerson.name,
+                        items: activePerson.efisiensiCardDetails.filter(d => d.isDrawing),
+                      })}
+                      className="bg-slate-950 border border-slate-800 hover:border-emerald-500/60 hover:bg-emerald-500/5 rounded-xl px-3 py-2.5 transition cursor-pointer text-center"
+                      title="Klik untuk melihat detail nilai Efisiensi JO tiap jobcard Drawing"
+                    >
+                      <div className="text-slate-400 text-xs font-semibold">Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-emerald-400 mt-0.5">
+                        {activePerson.efisiensiDrawingPct !== null ? `${Math.round(activePerson.efisiensiDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
+                        {activePerson.efisiensiDrawingCount} item · Detail
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEfisiensiDetailModal({
+                        kind: 'non-drawing',
+                        personName: activePerson.name,
+                        items: activePerson.efisiensiCardDetails.filter(d => !d.isDrawing),
+                      })}
+                      className="bg-slate-950 border border-slate-800 hover:border-teal-500/60 hover:bg-teal-500/5 rounded-xl px-3 py-2.5 transition cursor-pointer text-center"
+                      title="Klik untuk melihat detail nilai Efisiensi JO tiap jobcard Non Drawing"
+                    >
+                      <div className="text-slate-400 text-xs font-semibold">Non Drawing</div>
+                      <div className="font-mono text-xl font-extrabold text-teal-400 mt-0.5">
+                        {activePerson.efisiensiNonDrawingPct !== null ? `${Math.round(activePerson.efisiensiNonDrawingPct * 10) / 10}%` : '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono mt-0.5">
+                        {activePerson.efisiensiNonDrawingCount} item · Detail
+                      </div>
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
                 <Donut value={activePerson.b} size={130} color="#fbbf24" text={activePerson.b === null ? '—' : `${Math.round(activePerson.b)}%`} />
@@ -2419,7 +3066,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               if (rows.length === 0 && personTsMonths.length === 0) return null;
               const maxJo = Math.max(1, ...rows.flatMap(r => [r.plan, r.real]));
               return (
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 kpi-project-card">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <h2 className="text-sm font-bold text-white">Rincian per proyek ({rows.length})</h2>
                     <div className="flex items-center gap-4 text-xs font-semibold text-slate-300">
@@ -2437,7 +3084,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                         return (
                           <div key={r.project} className="space-y-2">
                           <div onClick={() => toggleProject(r.project)}
-                            className="grid grid-cols-12 gap-3 items-center text-xs cursor-pointer kpi-project-row-hover kpi-project-detail-row rounded-lg p-1.5 -m-1.5 transition">
+                            className="grid grid-cols-12 gap-3 items-center text-xs cursor-pointer hover:bg-slate-950/60 rounded-lg p-1.5 -m-1.5 transition">
                             <div className="col-span-12 sm:col-span-2 font-mono font-bold text-emerald-400 flex items-center gap-1">
                               <ChevronRight className={`w-3.5 h-3.5 text-slate-500 transition-transform ${expandedProjects[r.project] ? 'rotate-90 text-blue-400' : ''}`} />
                               {r.project}
@@ -2589,7 +3236,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               totalTs: reg.totalOfTimesheet,
                                             })}
                                             title={`${pm.month} · Tidak Overtime ${Math.round(reg.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" />
+                                            className="w-full h-full min-h-0 rounded-t bg-sky-500 hover:bg-sky-400 transition cursor-pointer" />
                                         </div>
                                       ) : (
                                         <span className="text-[11px] text-slate-500 font-mono pb-1">-</span>
@@ -2615,7 +3262,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                               tsHours: ot.totalTimesheetHours,
                                             })}
                                             title={`${pm.month} · Overtime ${Math.round(ot.accomplishment * 10) / 10}% — klik untuk detail`}
-                                            className="w-full h-full rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" />
+                                            className="w-full h-full min-h-0 rounded-t bg-purple-500 hover:bg-purple-400 transition cursor-pointer" />
                                         </div>
                                       ) : (
                                         <span className="text-[11px] text-slate-500 font-mono pb-1">-</span>
@@ -2641,10 +3288,31 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             })()}
 
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-              <h2 className="text-sm font-bold text-white">Data pekerjaan ({activePerson.cards.length})</h2>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <h2 className="text-sm font-bold text-white">Data pekerjaan ({activePerson.cards.length})</h2>
+                {isFinalLocked ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                    <Lock className="w-3 h-3" />
+                    FINAL — Terkunci untuk Rendal &amp; Kabiro
+                  </span>
+                ) : getKabiroLockForBiro(activePerson.biro) ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    <Lock className="w-3 h-3" />
+                    {isRendal
+                      ? `Dikunci Kabiro (${getKabiroLockForBiro(activePerson.biro)?.lockedBy}) — Rendal tetap dapat mengedit`
+                      : `Terkunci oleh Kabiro (${getKabiroLockForBiro(activePerson.biro)?.lockedBy})`}
+                  </span>
+                ) : isKabiro && isMyKabiroLocked ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    <Lock className="w-3 h-3" />
+                    Terkunci — Anda sudah mengunci penilaian KPI
+                  </span>
+                ) : null}
+              </div>
               {activePerson.cards.length === 0 ? (
                 <div className="py-6 text-center text-xs text-slate-500 italic">Belum ada penugasan pada periode terpilih.</div>
               ) : (() => {
+                const canEditPerson = canEditBiro(activePerson.biro);
                 const drawingCards = activePerson.cards.filter(c => !c.isExcluded && (c.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing');
                 const nonDrawingCards = activePerson.cards.filter(c => !c.isExcluded && (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing');
                 const heldCards = activePerson.cards.filter(c => c.isExcluded);
@@ -2671,7 +3339,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2.5 px-3 font-semibold">Plan Finish</th>
                                 <th className="py-2.5 px-3 font-semibold">Release</th>
                                 <th className="py-2.5 px-3 font-semibold">Status</th>
-                                <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>
+                                {canEditPerson && <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800">
@@ -2686,16 +3354,22 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2.5 px-3">
-                                      <select
-                                        value={c.typeDrawing || 'Drawing'}
-                                        onChange={(e) => handleChangeCardType(c, e.target.value)}
-                                        className="text-[11px] px-2 py-1 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30 cursor-pointer focus:outline-none"
-                                        title="Ubah Type Pekerjaan"
-                                      >
-                                        {TASK_TYPE_OPTIONS.map(opt => (
-                                          <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
-                                        ))}
-                                      </select>
+                                      {!canEditPerson ? (
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
+                                          {c.typeDrawing || 'Drawing'}
+                                        </span>
+                                      ) : (
+                                        <select
+                                          value={c.typeDrawing || 'Drawing'}
+                                          onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                          className="text-[11px] px-2 py-1 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30 cursor-pointer focus:outline-none"
+                                          title="Ubah Type Pekerjaan"
+                                        >
+                                          {TASK_TYPE_OPTIONS.map(opt => (
+                                            <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                          ))}
+                                        </select>
+                                      )}
                                     </td>
                                     <td className="py-2.5 px-3 font-medium text-emerald-400">{c.project}</td>
                                     <td className="py-2.5 px-3">{c.taskName}</td>
@@ -2708,15 +3382,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
                                     </td>
                                     <td className={`py-2.5 px-3 font-semibold ${st.cls}`}>{st.text}</td>
-                                    <td className="py-2.5 px-3 text-center">
-                                      <button
-                                        onClick={() => handleToggleHoldClick(c)}
-                                        className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30 inline-flex items-center justify-center"
-                                        title="Aktif (Klik untuk Hold & isi nilai Score)"
-                                      >
-                                        <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
-                                      </button>
-                                    </td>
+                                    {canEditPerson && (
+                                      <td className="py-2.5 px-3 text-center">
+                                        <button
+                                          onClick={() => handleToggleHoldClick(c)}
+                                          className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30 inline-flex items-center justify-center"
+                                          title="Aktif (Klik untuk Hold & isi nilai Score)"
+                                        >
+                                          <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
+                                        </button>
+                                      </td>
+                                    )}
                                   </tr>
                                 );
                               })}
@@ -2748,7 +3424,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2.5 px-3 font-semibold">Release Finish</th>
                                 <th className="py-2.5 px-3 font-semibold">Score</th>
                                 <th className="py-2.5 px-3 font-semibold">Status</th>
-                                <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>
+                                {canEditPerson && <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800">
@@ -2763,21 +3439,32 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2.5 px-3">
-                                      <select
-                                        value={c.typeDrawing || 'Drawing'}
-                                        onChange={(e) => handleChangeCardType(c, e.target.value)}
-                                        className={`text-[11px] px-2 py-1 rounded font-medium border cursor-pointer focus:outline-none ${
+                                      {!canEditPerson ? (
+                                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
                                           c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
                                           c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
                                           c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
-                                          'bg-slate-800 text-slate-300 border-slate-700'
-                                        }`}
-                                        title="Ubah Type Pekerjaan"
-                                      >
-                                        {TASK_TYPE_OPTIONS.map(opt => (
-                                          <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
-                                        ))}
-                                      </select>
+                                          'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                        }`}>
+                                          {c.typeDrawing || 'Drawing'}
+                                        </span>
+                                      ) : (
+                                        <select
+                                          value={c.typeDrawing || 'Drawing'}
+                                          onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                          className={`text-[11px] px-1.5 py-0.5 rounded font-medium border cursor-pointer focus:outline-none ${
+                                            c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                            c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                            c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                            'bg-slate-800 text-slate-300 border-slate-700'
+                                          }`}
+                                          title="Ubah Type Pekerjaan"
+                                        >
+                                          {TASK_TYPE_OPTIONS.map(opt => (
+                                            <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                          ))}
+                                        </select>
+                                      )}
                                     </td>
                                     <td className="py-2.5 px-3 font-medium text-emerald-400">{c.project}</td>
                                     <td className="py-2.5 px-3">{c.taskName}</td>
@@ -2787,7 +3474,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.startDate)}</td>
                                     <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.endDate)}</td>
                                     <td className="py-2.5 px-3 font-mono text-[11px]">
-                                      {editingReleaseFinishId === c.id ? (
+                                      {canEditPerson && editingReleaseFinishId === c.id ? (
                                         <div className="flex items-center gap-1">
                                           <input
                                             type="date"
@@ -2807,31 +3494,33 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       ) : (
                                         <div className="flex items-center gap-1.5 group">
                                           <span className="text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</span>
-                                          <button
-                                            onClick={() => { setEditingReleaseFinishId(c.id); setEditingReleaseFinishVal(c.releaseFinish || ''); }}
-                                            className="p-0.5 rounded text-slate-400 hover:text-teal-300 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100"
-                                            title="Edit Tanggal Release Finish (1 hari = 8 jam Real JO)"
-                                          >
-                                            <Pencil className="w-3 h-3" />
-                                          </button>
+                                          {canEditPerson && (
+                                            <button
+                                              onClick={() => { setEditingReleaseFinishId(c.id); setEditingReleaseFinishVal(c.releaseFinish || ''); }}
+                                              className="p-0.5 rounded text-slate-400 hover:text-teal-300 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100"
+                                              title="Edit Tanggal Release Finish (1 hari = 8 jam Real JO)"
+                                            >
+                                              <Pencil className="w-3 h-3" />
+                                            </button>
+                                          )}
                                         </div>
                                       )}
                                     </td>
                                     <td className="py-2 px-2.5 font-mono">
-                                      {editingScoreId === c.id ? (
+                                      {canEditPerson && editingScoreId === c.id ? (
                                         <div className="flex items-center gap-1">
                                           <input
                                             type="number"
-                                            min={100}
+                                            min={1}
                                             max={100}
-                                            step="1"
+                                            step="0.1"
                                             value={editingScoreVal}
                                             onChange={(e) => setEditingScoreVal(e.target.value)}
                                             onKeyDown={(e) => {
                                               if (e.key === 'Enter') handleQuickSaveScore(c, editingScoreVal);
                                               if (e.key === 'Escape') { setEditingScoreId(null); setEditingScoreVal(''); }
                                             }}
-                                            placeholder="100"
+                                            placeholder="1-100"
                                             className="w-16 px-1.5 py-0.5 bg-slate-900 border border-purple-500 rounded text-xs text-white font-mono"
                                             autoFocus
                                           />
@@ -2851,31 +3540,35 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                           ) : (
                                             <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
                                           )}
-                                          <button
-                                            onClick={() => {
-                                              setEditingScoreId(c.id);
-                                              setEditingScoreVal(typeof c.score === 'number' && !isNaN(c.score) ? String(c.score) : '');
-                                            }}
-                                            className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
-                                            title="Isi Score 100 (Wajib isi Release Finish dulu; nilai 1–99 via tombol Hold)"
-                                          >
-                                            <Pencil className="w-3 h-3" />
-                                          </button>
+                                          {canEditPerson && (
+                                            <button
+                                              onClick={() => {
+                                                setEditingScoreId(c.id);
+                                                setEditingScoreVal(typeof c.score === 'number' && !isNaN(c.score) ? String(c.score) : '');
+                                              }}
+                                              className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
+                                              title="Edit Nilai Score (1–100; jika 100 otomatis isi Release Finish hari ini)"
+                                            >
+                                              <Pencil className="w-3 h-3" />
+                                            </button>
+                                          )}
                                         </div>
                                       )}
                                     </td>
                                     <td className={`py-2 px-2.5 font-semibold ${typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
                                       {typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
                                     </td>
-                                    <td className="py-2 px-2.5 text-center">
-                                      <button
-                                        onClick={() => handleToggleHoldClick(c)}
-                                        className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30"
-                                        title="Aktif (Klik untuk Hold & isi nilai Score)"
-                                      >
-                                        <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
-                                      </button>
-                                    </td>
+                                    {canEditPerson && (
+                                      <td className="py-2 px-2.5 text-center">
+                                        <button
+                                          onClick={() => handleToggleHoldClick(c)}
+                                          className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30"
+                                          title="Aktif (Klik untuk Hold & isi nilai Score)"
+                                        >
+                                          <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
+                                        </button>
+                                      </td>
+                                    )}
                                   </tr>
                                 );
                               })}
@@ -2906,35 +3599,46 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2 px-2.5">Plan Finish</th>
                                 <th className="py-2 px-2.5 text-purple-400">Score</th>
                                 <th className="py-2 px-2.5">Status</th>
-                                <th className="py-2 px-2.5 text-center w-14">Aksi</th>
+                                {canEditPerson && <th className="py-2 px-2.5 text-center w-14">Aksi</th>}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 text-slate-300">
                               {heldCards.map(c => {
                                 const isDescOnly = !!(c as any).noJobcardDesc;
                                 return (
-                                  <tr key={c.id} className="kpi-project-row-hover bg-rose-950/10">
+                                  <tr key={c.id} className="hover:bg-slate-950/50 bg-rose-950/10">
                                     <td className="py-2 px-2.5 font-mono font-bold text-amber-300">
                                       {c.kodeJc || <span className={isDescOnly ? 'text-slate-500 font-normal text-[10px]' : 'text-rose-400 font-normal'}>
                                         {isDescOnly ? '(deskripsi)' : '-'}
                                       </span>}
                                     </td>
                                     <td className="py-2 px-2.5">
-                                      <select
-                                        value={c.typeDrawing || 'Drawing'}
-                                        onChange={(e) => handleChangeCardType(c, e.target.value)}
-                                        className={`text-[11px] px-1.5 py-0.5 rounded font-medium border cursor-pointer focus:outline-none ${
+                                      {!canEditPerson ? (
+                                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
                                           c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
                                           c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
                                           c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
                                           'bg-blue-500/10 text-blue-300 border-blue-500/30'
-                                        }`}
-                                        title="Ubah Type Pekerjaan"
-                                      >
-                                        {TASK_TYPE_OPTIONS.map(opt => (
-                                          <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
-                                        ))}
-                                      </select>
+                                        }`}>
+                                          {c.typeDrawing || 'Drawing'}
+                                        </span>
+                                      ) : (
+                                        <select
+                                          value={c.typeDrawing || 'Drawing'}
+                                          onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                          className={`text-[11px] px-1.5 py-0.5 rounded font-medium border cursor-pointer focus:outline-none ${
+                                            c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
+                                            c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
+                                            c.typeDrawing === 'Modeling' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' :
+                                            'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                          }`}
+                                          title="Ubah Type Pekerjaan"
+                                        >
+                                          {TASK_TYPE_OPTIONS.map(opt => (
+                                            <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                          ))}
+                                        </select>
+                                      )}
                                     </td>
                                     <td className="py-2 px-2.5 text-emerald-400">{c.project}</td>
                                     <td className="py-2 px-2.5 text-slate-200">
@@ -2960,15 +3664,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       )}
                                     </td>
                                     <td className="py-2 px-2.5 font-semibold text-rose-400">HOLD</td>
-                                    <td className="py-2 px-2.5 text-center">
-                                      <button
-                                        onClick={() => handleToggleHoldClick(c)}
-                                        className="p-1.5 rounded border transition cursor-pointer bg-rose-500/20 border-rose-500/50 hover:bg-rose-500/30"
-                                        title={`HOLD${typeof c.holdScore === 'number' ? ` (Score: ${Math.round(c.holdScore * 10) / 10}%)` : ''}${c.excludeComment ? ` · ${c.excludeComment}` : ''} — Klik untuk lepas Hold`}
-                                      >
-                                        <span className="block w-2.5 h-2.5 rounded-full bg-rose-500" />
-                                      </button>
-                                    </td>
+                                    {canEditPerson && (
+                                      <td className="py-2 px-2.5 text-center">
+                                        <button
+                                          onClick={() => handleToggleHoldClick(c)}
+                                          className="p-1.5 rounded border transition cursor-pointer bg-rose-500/20 border-rose-500/50 hover:bg-rose-500/30"
+                                          title={`HOLD${typeof c.holdScore === 'number' ? ` (Score: ${Math.round(c.holdScore * 10) / 10}%)` : ''}${c.excludeComment ? ` · ${c.excludeComment}` : ''} — Klik untuk lepas Hold`}
+                                        >
+                                          <span className="block w-2.5 h-2.5 rounded-full bg-rose-500" />
+                                        </button>
+                                      </td>
+                                    )}
                                   </tr>
                                 );
                               })}
@@ -3071,6 +3777,94 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           </div>
         </div>
       )}
+      {/* Modal Detail Efisiensi JO Tiap Jobcard (Drawing / Non Drawing) */}
+      {efisiensiDetailModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEfisiensiDetailModal(null)}
+        >
+          <div
+            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Detail Nilai Efisiensi JO — {efisiensiDetailModal.kind === 'drawing' ? 'Drawing' : 'Non Drawing'}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  {efisiensiDetailModal.personName} · {efisiensiDetailModal.items.length} Jobcard
+                </p>
+              </div>
+              <button onClick={() => setEfisiensiDetailModal(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-auto flex-1">
+              {efisiensiDetailModal.items.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500 italic">
+                  Tidak ada jobcard {efisiensiDetailModal.kind === 'drawing' ? 'Drawing' : 'Non Drawing'}.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-slate-800">
+                      <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
+                      <th className="py-2 px-2.5">Type</th>
+                      <th className="py-2 px-2.5">Proyek</th>
+                      <th className="py-2 px-2.5">Deskripsi</th>
+                      <th className="py-2 px-2.5">Bulan</th>
+                      <th className="py-2 px-2.5 text-right">Plan JO</th>
+                      <th className="py-2 px-2.5 text-right">Real JO</th>
+                      <th className="py-2 px-2.5 text-right">x (Plan-Real)</th>
+                      <th className="py-2 px-2.5 text-right">Nilai y / Hold</th>
+                      <th className="py-2 px-2.5 text-right">TS</th>
+                      <th className="py-2 px-2.5 text-right text-emerald-400">Hasil</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 text-slate-300">
+                    {efisiensiDetailModal.items.map(item => {
+                      const diffX = item.plannedJo - item.realJo;
+                      return (
+                        <tr key={item.id} className="hover:bg-slate-950/50">
+                          <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{item.kodeJc || '-'}</td>
+                          <td className="py-2 px-2.5 text-[11px]">{item.type}</td>
+                          <td className="py-2 px-2.5 text-emerald-400 font-mono">{item.project}</td>
+                          <td className="py-2 px-2.5 text-slate-200 max-w-[220px] truncate" title={item.taskName}>{item.taskName}</td>
+                          <td className="py-2 px-2.5 text-slate-400">{item.month}</td>
+                          <td className="py-2 px-2.5 text-right font-mono text-violet-300">{item.plannedJo || '-'}</td>
+                          <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{item.realJo ? Math.round(item.realJo * 100) / 100 : 0}</td>
+                          <td className="py-2 px-2.5 text-right font-mono">
+                            {item.isHeld ? <span className="text-rose-400 text-[10px] font-bold">HOLD</span> : (item.plannedJo > 0 ? Math.round(diffX * 100) / 100 : '-')}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono text-cyan-300">
+                            {item.baseScore !== null ? `${Math.round(item.baseScore * 10) / 10}%` : <span className="text-rose-400">Error</span>}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono text-indigo-300">
+                            {item.tsScore !== null ? `${Math.round(item.tsScore * 10) / 10}%` : '-'}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono font-bold text-emerald-400">
+                            {item.finalScore !== null ? `${Math.round(item.finalScore * 10) / 10}%` : <span className="text-rose-400 font-normal">Error</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex justify-end">
+              <button
+                onClick={() => setEfisiensiDetailModal(null)}
+                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal Hold Jobcard & Isi Score */}
       {holdingCard && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-sm">
