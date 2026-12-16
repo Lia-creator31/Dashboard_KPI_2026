@@ -1,15 +1,75 @@
 // Frontend client wrapper replacing Supabase with local PHP/MySQL + Storage API
+//
+// Semua komunikasi database lewat api.php (REST ringan di atas PDO/MySQL).
+// API_BASE bisa diatur lewat VITE_XAMPP_API_URL (relatif atau absolut).
+// Jika absolut memakai localhost/127.0.0.1, host otomatis diganti dengan host
+// yang dipakai browser (agar user LAN tidak tertuju ke mesin sendiri).
 
-const API_BASE = 'http://localhost/kpi_api';
+const RAW_API_URL = (import.meta.env.VITE_XAMPP_API_URL as string | undefined)?.trim();
+
+function resolveApiUrl(raw?: string): string {
+  if (raw) {
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        const url = new URL(raw, window.location.href);
+        if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
+          url.hostname = window.location.hostname;
+          url.port = '';
+        }
+        return url.toString().replace(/\/$/, '');
+      } catch {
+        return raw;
+      }
+    }
+
+    // Path relatif (mis. /dashboard_kpi/api.php) dipakai apa adanya;
+    // saat dev server (bukan port 80/443) arahkan ke host mesin server.
+    const path = raw.startsWith('/') ? raw : `/${raw}`;
+    if (typeof window !== 'undefined') {
+      const devPort = window.location.port && !['80', '443'].includes(window.location.port);
+      if (devPort) return `${window.location.protocol}//${window.location.hostname}${path}`;
+    }
+    return path;
+  }
+
+  // Default: api.php di folder aplikasi (deploy /dashboard_kpi/).
+  return `${window.location.origin}/dashboard_kpi/api.php`;
+}
+
+const API_BASE = resolveApiUrl(RAW_API_URL);
+
+type QueryFilter = { column: string; op: 'eq' | 'in'; value: any };
+type QueryOrder = { column: string; ascending: boolean };
+
+function postApi(payload: Record<string, any>): Promise<any> {
+  return fetch(API_BASE, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).then(async (res) => {
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json) {
+      const message = json?.error?.message || `HTTP ${res.status}`;
+      return { data: null, error: { message } };
+    }
+    if (json.error) return { data: null, error: { message: json.error.message || 'Error API' } };
+    return { data: json.data ?? null, error: null };
+  });
+}
+
+function normalizeSingle(data: any, single: boolean): any {
+  if (!single) return data;
+  if (Array.isArray(data)) return data[0] ?? null;
+  return data ?? null;
+}
 
 class LocalQueryBuilder {
   table: string;
   selectCols: string = '*';
-  filters: Record<string, any> = {};
-  rangeStart: number | null = null;
-  rangeEnd: number | null = null;
-  orderCol: string | null = null;
-  orderDir: string = 'asc';
+  filters: QueryFilter[] = [];
+  orders: QueryOrder[] = [];
+  rangeVal: { from: number; to: number } | null = null;
+  isSingle: boolean = false;
 
   constructor(table: string) {
     this.table = table;
@@ -21,71 +81,56 @@ class LocalQueryBuilder {
   }
 
   eq(col: string, val: any) {
-    this.filters[col] = val;
+    this.filters.push({ column: col, op: 'eq', value: val });
+    return this;
+  }
+
+  in(col: string, vals: any[]) {
+    this.filters.push({ column: col, op: 'in', value: vals });
     return this;
   }
 
   order(col: string, opts?: { ascending?: boolean }) {
-    this.orderCol = col;
-    this.orderDir = opts && opts.ascending === false ? 'desc' : 'asc';
+    this.orders.push({ column: col, ascending: opts?.ascending !== false });
     return this;
   }
 
-  range(start: number, end: number) {
-    this.rangeStart = start;
-    this.rangeEnd = end;
+  range(from: number, to: number) {
+    this.rangeVal = { from, to };
     return this;
   }
 
   single() {
-    this.singleWasCalled = true;
+    this.isSingle = true;
     return this;
   }
 
-  async then(resolve: any, reject: any) {
-    try {
-      const queryParams = new URLSearchParams({ table: this.table, select: this.selectCols });
-      if (this.rangeStart !== null && this.rangeEnd !== null) {
-        queryParams.append('range_start', String(this.rangeStart));
-        queryParams.append('range_end', String(this.rangeEnd));
-      }
-      if (this.orderCol) {
-        queryParams.append('order_col', this.orderCol);
-        queryParams.append('order_dir', this.orderDir);
-      }
-      for (const [k, v] of Object.entries(this.filters)) {
-        queryParams.append(k, String(v));
-      }
-
-      const res = await fetch(`${API_BASE}/rest.php?${queryParams.toString()}`);
-      const json = await res.json();
-      if (json.error) {
-        resolve({ data: null, error: { message: json.error } });
-      } else {
-        const data = json.data;
-        resolve({ data: Array.isArray(data) && data.length === 1 && this.singleWasCalled ? data[0] : data, error: null });
-      }
-    } catch (e: any) {
-      resolve({ data: null, error: { message: e.message || String(e) } });
-    }
+  async then(resolve: any, _reject?: any) {
+    const result = await postApi({
+      table: this.table,
+      action: 'select',
+      select: this.selectCols,
+      filters: this.filters,
+      orders: this.orders,
+      range: this.rangeVal,
+      single: this.isSingle,
+    });
+    resolve({ data: normalizeSingle(result.data, this.isSingle), error: result.error });
   }
-
-  singleWasCalled = false;
 }
 
 class LocalSupabaseTable {
   tableName: string;
+
   constructor(name: string) {
     this.tableName = name;
   }
 
   select(cols: string = '*') {
-    const q = new LocalQueryBuilder(this.tableName);
-    return q.select(cols);
+    return new LocalQueryBuilder(this.tableName).select(cols);
   }
 
   insert(payload: any) {
-    // Wrap payload and select method in a LocalInsertBuilder
     return new LocalInsertBuilder(this.tableName, payload);
   }
 
@@ -101,7 +146,6 @@ class LocalSupabaseTable {
 class LocalInsertBuilder {
   table: string;
   payload: any;
-  selectCols: string | null = null;
   singleRequested = false;
 
   constructor(table: string, payload: any) {
@@ -109,8 +153,7 @@ class LocalInsertBuilder {
     this.payload = payload;
   }
 
-  select(cols: string = '*') {
-    this.selectCols = cols;
+  select(_cols: string = '*') {
     return this;
   }
 
@@ -119,37 +162,23 @@ class LocalInsertBuilder {
     return this;
   }
 
-  async then(resolve: any, reject: any) {
-    try {
-      // The API expects raw JSON body, and returns [{ id }] or [id]
-      const rows = Array.isArray(this.payload) ? this.payload : [this.payload];
-      const res = await fetch(`${API_BASE}/rest.php?table=${this.table}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(rows)
-      });
-      const json = await res.json();
-      if (json.error) {
-        resolve({ data: null, error: { message: json.error } });
-      } else {
-        // Return array of inserted ids
-        const ids = json.data; // e.g. [{id: x}]
-        let data = ids;
-        if (this.singleRequested) data = ids[0] ? ids[0].id : ids[0];
-        // if selectCols specified, we might want to return specific fields, 
-        // but for simplicity, return all or just id
-        resolve({ data, error: null });
-      }
-    } catch (e: any) {
-      resolve({ data: null, error: { message: e.message } });
-    }
+  async then(resolve: any, _reject?: any) {
+    const rows = Array.isArray(this.payload) ? this.payload : [this.payload];
+    const result = await postApi({
+      table: this.table,
+      action: 'insert',
+      payload: rows,
+      single: this.singleRequested,
+    });
+    resolve({ data: normalizeSingle(result.data, this.singleRequested), error: result.error });
   }
 }
 
 class LocalUpdateBuilder {
   table: string;
   payload: any;
-  filters: Record<string, any> = {};
+  filters: QueryFilter[] = [];
+  singleRequested = false;
 
   constructor(table: string, payload: any) {
     this.table = table;
@@ -157,87 +186,119 @@ class LocalUpdateBuilder {
   }
 
   eq(col: string, val: any) {
-    this.filters[col] = val;
+    this.filters.push({ column: col, op: 'eq', value: val });
     return this;
   }
 
-  async then(resolve: any) {
-    try {
-      const queryParams = new URLSearchParams({ table: this.table });
-      for (const [k, v] of Object.entries(this.filters)) {
-        queryParams.append(k, String(v));
-      }
-      const res = await fetch(`${API_BASE}/rest.php?${queryParams.toString()}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(this.payload)
-      });
-      const json = await res.json();
-      resolve({ data: json.data || null, error: json.error ? { message: json.error } : null });
-    } catch (e: any) {
-      resolve({ data: null, error: { message: e.message } });
-    }
+  in(col: string, vals: any[]) {
+    this.filters.push({ column: col, op: 'in', value: vals });
+    return this;
+  }
+
+  single() {
+    this.singleRequested = true;
+    return this;
+  }
+
+  async then(resolve: any, _reject?: any) {
+    const result = await postApi({
+      table: this.table,
+      action: 'update',
+      payload: this.payload,
+      filters: this.filters,
+      single: this.singleRequested,
+    });
+    resolve({ data: normalizeSingle(result.data, this.singleRequested), error: result.error });
   }
 }
 
 class LocalDeleteBuilder {
   table: string;
-  filters: Record<string, any> = {};
+  filters: QueryFilter[] = [];
 
   constructor(table: string) {
     this.table = table;
   }
 
   eq(col: string, val: any) {
-    this.filters[col] = val;
+    this.filters.push({ column: col, op: 'eq', value: val });
     return this;
   }
 
   in(col: string, vals: any[]) {
-    this.filters[col] = vals.join(',');
+    this.filters.push({ column: col, op: 'in', value: vals });
     return this;
   }
 
-  async then(resolve: any) {
-    try {
-      const queryParams = new URLSearchParams({ table: this.table });
-      for (const [k, v] of Object.entries(this.filters)) {
-        queryParams.append(k, String(v));
-      }
-      const res = await fetch(`${API_BASE}/rest.php?${queryParams.toString()}`, {
-        method: 'DELETE'
-      });
-      const json = await res.json();
-      resolve({ data: null, error: json.error ? { message: json.error } : null });
-    } catch (e: any) {
-      resolve({ data: null, error: { message: e.message } });
-    }
+  async then(resolve: any, _reject?: any) {
+    const result = await postApi({
+      table: this.table,
+      action: 'delete',
+      filters: this.filters,
+    });
+    resolve({ data: null, error: result.error });
+  }
+}
+
+function parseStoredValue(raw: any): any {
+  if (typeof raw !== 'string') return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
   }
 }
 
 class LocalKvTable {
   async select(cols: string = '*') {
-    try {
-      const res = await fetch(`${API_BASE}/kv.php?action=get_kv`);
-      const json = await res.json();
-      return { data: json.data || [], error: json.error ? { message: json.error } : null };
-    } catch (e: any) {
-      return { data: [], error: { message: e.message } };
-    }
+    const result = await postApi({
+      table: 'app_kv',
+      action: 'select',
+      select: cols,
+      filters: [],
+      orders: [],
+      range: null,
+      single: false,
+    });
+    if (result.error) return result;
+    const rows = (result.data ?? []) as any[];
+    return {
+      data: rows.map((row) => (row && typeof row === 'object' ? { ...row, value: parseStoredValue(row.value) } : row)),
+      error: null,
+    };
   }
 
   async upsert(row: { key: string; value: any; updated_at?: string }) {
-    try {
-      const res = await fetch(`${API_BASE}/kv.php?action=set_kv`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(row)
+    const storedValue = JSON.stringify(row.value);
+    const lookup = await postApi({
+      table: 'app_kv',
+      action: 'select',
+      select: 'key',
+      filters: [{ column: 'key', op: 'eq', value: row.key }],
+      orders: [],
+      range: null,
+      single: true,
+    });
+    if (lookup.error) return { error: lookup.error };
+
+    if (lookup.data !== null && lookup.data !== undefined) {
+      const result = await postApi({
+        table: 'app_kv',
+        action: 'update',
+        payload: { value: storedValue },
+        filters: [{ column: 'key', op: 'eq', value: row.key }],
+        single: false,
       });
-      const json = await res.json();
-      return { error: json.error ? { message: json.error } : null };
-    } catch (e: any) {
-      return { error: { message: e.message } };
+      return { error: result.error };
     }
+
+    const result = await postApi({
+      table: 'app_kv',
+      action: 'insert',
+      payload: [{ key: row.key, value: storedValue }],
+      single: false,
+    });
+    return { error: result.error };
   }
 }
 
@@ -253,37 +314,36 @@ export const supabase = {
       return {
         async download(filePath: string) {
           try {
-            const res = await fetch(`${API_BASE}/storage.php?action=download&bucket=${encodeURIComponent(bucketName)}&path=${encodeURIComponent(filePath)}`);
+            const sep = API_BASE.includes('?') ? '&' : '?';
+            const url = `${API_BASE}${sep}mode=storage_download&bucket=${encodeURIComponent(bucketName)}&path=${encodeURIComponent(filePath)}&_t=${Date.now()}`;
+            const res = await fetch(url);
             if (!res.ok) {
-              return { data: null, error: { message: 'File not found' } };
+              return { data: null, error: { message: `File ${filePath} tidak ditemukan di server (${res.status})` } };
             }
             const blob = await res.blob();
             return { data: blob, error: null };
           } catch (e: any) {
-            return { data: null, error: { message: e.message } };
+            return { data: null, error: { message: e.message || String(e) } };
           }
         },
         async upload(filePath: string, fileData: any) {
           try {
-            const formData = new FormData();
-            formData.append('bucket', bucketName);
-            formData.append('path', filePath);
-            formData.append('file', fileData);
-
-            const res = await fetch(`${API_BASE}/storage.php?action=upload`, {
-              method: 'POST',
-              body: formData
-            });
-            const json = await res.json();
-            return { data: json, error: json.error ? { message: json.error } : null };
+            const sep = API_BASE.includes('?') ? '&' : '?';
+            const url = `${API_BASE}${sep}mode=storage_upload&bucket=${encodeURIComponent(bucketName)}&path=${encodeURIComponent(filePath)}`;
+            const res = await fetch(url, { method: 'POST', body: fileData });
+            const json = await res.json().catch(() => null);
+            if (!res.ok || !json || json.error) {
+              return { data: null, error: { message: json?.error?.message || `Upload gagal (${res.status})` } };
+            }
+            return { data: json.data ?? json, error: null };
           } catch (e: any) {
-            return { data: null, error: { message: e.message } };
+            return { data: null, error: { message: e.message || String(e) } };
           }
-        }
+        },
       };
-    }
+    },
   },
-  removeChannel(_channel: any) {}
+  removeChannel(_channel: any) {},
 };
 
 export interface JobCard {
