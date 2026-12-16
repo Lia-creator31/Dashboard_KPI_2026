@@ -6,7 +6,7 @@ import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
 import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
-import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check, Lock } from 'lucide-react';
+import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check, Lock, Unlock } from 'lucide-react';
 import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
 interface KpiDashboardPageProps {
@@ -33,6 +33,17 @@ const MASTER_BUCKET = 'master-files';
 const OTHER_DEPT_ID = '__other__';
 const FINAL_LOCK_FILE = 'kpi_final_lock.json';
 const FINAL_LOCK_STORAGE_KEY = 'kpi_final_lock_v1';
+const KABIRO_LOCKS_FILE = 'kpi_kabiro_locks.json';
+const KABIRO_LOCKS_STORAGE_KEY = 'kpi_kabiro_locks_v1';
+
+interface KabiroLockEntry {
+  isLocked: boolean;
+  biroName?: string;
+  lockedBy: string;
+  lockedNip: string;
+  lockedAt: string;
+}
+type KabiroLocksMap = Record<string, KabiroLockEntry>;
 let isSyncingKpiCardsToDb = false;
 
 interface JobCardRow {
@@ -61,6 +72,7 @@ interface JobCardRow {
 // Anggota organik dari master IM4 (dipakai agar semua anggota biro tampil walau belum punya job card)
 interface MemberRow {
   nama: string;
+  nip?: string;
   biro: string;
   dept: string;
 }
@@ -530,6 +542,7 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
     if (headerIdx === -1) return { organic, outsourcing, members };
     const headers = rows[headerIdx].map(v => String(v).trim().toLowerCase());
     const namaCol = headers.findIndex(h => h === 'nama');
+    const nipCol = headers.findIndex(h => h === 'nip');
     const statusCol = headers.findIndex(h => h === 'status');
     const unitCol = headers.findIndex(h => h.includes('unit'));
     const jabatanCol = headers.findIndex(h => h.includes('jabatan'));
@@ -539,6 +552,7 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
       const row = rows[r]; if (!row) continue;
       const nama = String(row[namaCol] || '').trim();
       if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') continue;
+      const nip = nipCol !== -1 ? String(row[nipCol] ?? '').trim().replace(/\s+/g, '').replace(/\.0+$/, '') : '';
       const unit = String(row[unitCol] || '').trim();
       const jabatan = String(row[jabatanCol] || '').trim();
       const jl = jabatan.toLowerCase();
@@ -559,7 +573,7 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
         outsourcing.add(key);
       } else {
         organic.add(key);
-        if (!seen.has(key)) { seen.add(key); members.push({ nama, biro: currentBiro, dept: currentDept }); }
+        if (!seen.has(key)) { seen.add(key); members.push({ nama, nip, biro: currentBiro, dept: currentDept }); }
       }
     }
   } catch { /* abaikan */ }
@@ -1340,35 +1354,147 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       return saved ? JSON.parse(saved) : { isFinal: false };
     } catch { return { isFinal: false }; }
   });
+  const [kabiroLocks, setKabiroLocks] = useState<KabiroLocksMap>(() => {
+    try {
+      const saved = localStorage.getItem(KABIRO_LOCKS_STORAGE_KEY);
+      const parsed = saved ? JSON.parse(saved) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch { return {}; }
+  });
   const isFinalLocked = !!finalLock.isFinal;
   const isRendal = user.role === 'admin';
+  const isKabiro = user.role === 'kabiro';
+
+  const cleanUserNip = useMemo(
+    () => String(user.nip || '').trim().replace(/\s+/g, '').replace(/\.0+$/, ''),
+    [user.nip]
+  );
+  const cleanUserNama = useMemo(() => cleanText(user.nama || ''), [user.nama]);
+
+  // Deteksi nama Biro milik Kabiro yang sedang login (dari master IM4)
+  const myKabiroBiroName = useMemo(() => {
+    if (!isKabiro) return '';
+    const found = members.find(m => {
+      const mNip = String(m.nip || '').trim().replace(/\s+/g, '').replace(/\.0+$/, '');
+      const mNama = cleanText(m.nama || '');
+      return (cleanUserNip && mNip && mNip === cleanUserNip) ||
+        (mNama && cleanUserNama && (mNama === cleanUserNama || sameNameFuzzy(m.nama, user.nama)));
+    });
+    if (found && found.biro) {
+      const deptMatch = (departmentsData || []).find(d =>
+        isBiroMatch(d.name, found.dept || '') || d.biros.some(b => isBiroMatch(b.name, found.biro))
+      );
+      const biroMatch = deptMatch?.biros.find(b => isBiroMatch(b.name, found.biro));
+      return biroMatch?.name || found.biro;
+    }
+    if (cleanUserNip === '105204676' || cleanUserNama.includes('diannuur')) {
+      const deptMatch = (departmentsData || []).find(d => d.name.toLowerCase().includes('perencanaan'));
+      const biroMatch = deptMatch?.biros.find(b => b.name.toLowerCase().includes('logistik'));
+      return biroMatch?.name || 'Biro Dukungan Logistik Terpadu';
+    }
+    return '';
+  }, [isKabiro, members, cleanUserNip, cleanUserNama, user.nama]);
+
+  const getKabiroLockForBiro = useCallback((biroName?: string): KabiroLockEntry | null => {
+    if (!biroName) return null;
+    for (const entry of Object.values(kabiroLocks)) {
+      if (!entry || !entry.isLocked) continue;
+      if (entry.biroName && isBiroMatch(entry.biroName, biroName)) {
+        return entry;
+      }
+    }
+    return null;
+  }, [kabiroLocks]);
+
+  const myKabiroLockEntry = useMemo<KabiroLockEntry | null>(() => {
+    if (!isKabiro) return null;
+    for (const [k, entry] of Object.entries(kabiroLocks)) {
+      if (!entry || !entry.isLocked) continue;
+      const eNip = String(entry.lockedNip || '').trim().replace(/\s+/g, '').replace(/\.0+$/, '');
+      const eNama = cleanText(entry.lockedBy || '');
+      if (cleanUserNip && (eNip === cleanUserNip || k === `nip:${cleanUserNip}`)) return entry;
+      if (cleanUserNama && (eNama === cleanUserNama || k === `nama:${cleanUserNama}`)) return entry;
+      if (myKabiroBiroName && entry.biroName && isBiroMatch(entry.biroName, myKabiroBiroName)) return entry;
+    }
+    return null;
+  }, [isKabiro, kabiroLocks, cleanUserNip, cleanUserNama, myKabiroBiroName]);
+
+  const isMyKabiroLocked = !!myKabiroLockEntry;
+  const lockedKabiroCount = useMemo(
+    () => Object.values(kabiroLocks).filter(e => e && e.isLocked).length,
+    [kabiroLocks]
+  );
+
+  const isMyKabiroBiro = useCallback((biroName?: string): boolean => {
+    if (!isKabiro || !myKabiroBiroName || !biroName) return false;
+    return isBiroMatch(myKabiroBiroName, biroName);
+  }, [isKabiro, myKabiroBiroName]);
+
+  // Aturan izin edit di halaman KPI Dashboard:
+  // 1) Jika Rendal sudah klik Final -> Rendal maupun seluruh Kabiro TIDAK bisa edit apapun
+  // 2) Jika Rendal belum klik Final:
+  //    - Rendal TETAP bisa mengedit seluruh nilai walau Kabiro sudah klik Final di bironya
+  //    - Kabiro HANYA bisa mengedit di bironya masing-masing, dan setelah Kabiro klik Final maka Kabiro tidak bisa edit lagi
+  const canEditBiro = useCallback((biroName?: string): boolean => {
+    if (isFinalLocked) return false;
+    if (isRendal) return true;
+    if (isKabiro) {
+      if (!biroName || !isMyKabiroBiro(biroName)) return false;
+      if (isMyKabiroLocked) return false;
+      if (getKabiroLockForBiro(biroName)) return false;
+      return true;
+    }
+    return false;
+  }, [isFinalLocked, isRendal, isKabiro, isMyKabiroBiro, isMyKabiroLocked, getKabiroLockForBiro]);
+
+  const refreshLockStatesFromStorage = useCallback(async () => {
+    await Promise.all([
+      supabase.storage.from(MASTER_BUCKET).download(FINAL_LOCK_FILE).then(async ({ data, error }) => {
+        if (!error && data) {
+          try {
+            const parsed = JSON.parse(await data.text());
+            if (parsed && typeof parsed.isFinal === 'boolean') {
+              setFinalLock(parsed);
+              localStorage.setItem(FINAL_LOCK_STORAGE_KEY, JSON.stringify(parsed));
+            }
+          } catch {}
+        }
+      }),
+      supabase.storage.from(MASTER_BUCKET).download(KABIRO_LOCKS_FILE).then(async ({ data, error }) => {
+        if (!error && data) {
+          try {
+            const parsed = JSON.parse(await data.text());
+            if (parsed && typeof parsed === 'object') {
+              setKabiroLocks(parsed);
+              localStorage.setItem(KABIRO_LOCKS_STORAGE_KEY, JSON.stringify(parsed));
+            }
+          } catch {}
+        }
+      }),
+    ]);
+  }, []);
 
   useEffect(() => {
-    supabase.storage.from(MASTER_BUCKET).download(FINAL_LOCK_FILE).then(async ({ data, error }) => {
-      if (!error && data) {
-        try {
-          const parsed = JSON.parse(await data.text());
-          if (parsed && typeof parsed.isFinal === 'boolean') {
-            setFinalLock(parsed);
-            localStorage.setItem(FINAL_LOCK_STORAGE_KEY, JSON.stringify(parsed));
-          }
-        } catch {}
-      }
-    });
+    void refreshLockStatesFromStorage();
     const handleStorage = (e: StorageEvent) => {
       if (e.key === TIMESHEET_STORAGE_KEY) {
         setTimesheetAllData(getAllTimesheetData());
+      } else if (e.key === FINAL_LOCK_STORAGE_KEY && e.newValue) {
+        try { setFinalLock(JSON.parse(e.newValue)); } catch {}
+      } else if (e.key === KABIRO_LOCKS_STORAGE_KEY && e.newValue) {
+        try { setKabiroLocks(JSON.parse(e.newValue)); } catch {}
       }
     };
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);
-  }, []);
+  }, [refreshLockStatesFromStorage]);
   const toggleProject = (k: string) => setExpandedProjects(prev => ({ ...prev, [k]: !prev[k] }));
 
   const loadData = useCallback(async (forceArg?: boolean | React.MouseEvent) => {
     const forceRefresh = forceArg === true || (typeof forceArg === 'object' && forceArg !== null);
     setIsLoading(true);
     setErrorMsg('');
+    void refreshLockStatesFromStorage();
     try {
       // Ambil seluruh baris job_cards: halaman pertama + count, lalu sisa halaman secara paralel
       const fetchAllJcRows = async () => {
@@ -2059,9 +2185,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
   const handleToggleFinalLock = async () => {
     if (!isRendal || isFinalLocked) return;
-    if (!window.confirm('Tandai KPI Dashboard sebagai FINAL? Setelah Final, Rendal dan Kabiro tidak dapat mengedit data di halaman KPI Dashboard.')) {
+    if (!window.confirm('Tandai KPI Dashboard sebagai FINAL? Setelah Final, Rendal dan Kabiro tidak dapat mengedit data apapun di halaman KPI Dashboard.')) {
       return;
     }
+    setEditingScoreId(null);
+    setEditingScoreVal('');
+    setEditingReleaseFinishId(null);
+    setEditingReleaseFinishVal('');
+    setHoldingCard(null);
     const nextLock = {
       isFinal: true,
       lockedBy: user.nama,
@@ -2078,8 +2209,116 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     } catch {}
   };
 
+  const handleUnlockFinalLock = async () => {
+    if (!isRendal || !isFinalLocked) return;
+    if (!window.confirm('Buka kunci FINAL KPI Dashboard (Unlock)?')) {
+      return;
+    }
+    const nextLock = {
+      isFinal: false,
+      lockedBy: '',
+      lockedAt: '',
+    };
+    setFinalLock(nextLock);
+    try { localStorage.setItem(FINAL_LOCK_STORAGE_KEY, JSON.stringify(nextLock)); } catch {}
+    try {
+      const blob = new Blob([JSON.stringify(nextLock)], { type: 'application/json' });
+      await supabase.storage.from(MASTER_BUCKET).upload(FINAL_LOCK_FILE, blob, {
+        upsert: true,
+        contentType: 'application/json',
+      });
+    } catch {}
+  };
+
+  const handleUnlockKabiroBiro = async (biroName?: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (!isRendal) return;
+    const targetMsg = biroName
+      ? `Buka kunci Kabiro untuk "${biroName}" agar Kabiro dapat mengedit kembali?`
+      : 'Buka seluruh kunci Kabiro agar semua Kabiro dapat mengedit kembali?';
+    if (!window.confirm(targetMsg)) return;
+
+    let latestMap: KabiroLocksMap = { ...kabiroLocks };
+    try {
+      const { data, error } = await supabase.storage.from(MASTER_BUCKET).download(KABIRO_LOCKS_FILE);
+      if (!error && data) {
+        const remote = JSON.parse(await data.text());
+        if (remote && typeof remote === 'object') {
+          latestMap = { ...remote, ...latestMap };
+        }
+      }
+    } catch {}
+
+    const nextMap: KabiroLocksMap = {};
+    if (biroName) {
+      for (const [k, entry] of Object.entries(latestMap)) {
+        if (!entry || !entry.isLocked) continue;
+        if (entry.biroName && isBiroMatch(entry.biroName, biroName)) continue;
+        nextMap[k] = entry;
+      }
+    }
+    setKabiroLocks(nextMap);
+    try { localStorage.setItem(KABIRO_LOCKS_STORAGE_KEY, JSON.stringify(nextMap)); } catch {}
+    try {
+      const blob = new Blob([JSON.stringify(nextMap)], { type: 'application/json' });
+      await supabase.storage.from(MASTER_BUCKET).upload(KABIRO_LOCKS_FILE, blob, {
+        upsert: true,
+        contentType: 'application/json',
+      });
+    } catch {}
+  };
+
+  const handleLockKabiro = async () => {
+    if (!isKabiro || isFinalLocked || isMyKabiroLocked) return;
+    if (!myKabiroBiroName) {
+      alert('Biro Anda belum terdeteksi dari data master IM4. Muat ulang data terlebih dahulu.');
+      return;
+    }
+    if (!window.confirm(`Tandai KPI untuk "${myKabiroBiroName}" sebagai FINAL oleh Kabiro (${user.nama})?\n\nSetelah di-Final, Anda tidak dapat lagi mengedit nilai di biro ini (Rendal masih dapat mengedit sebelum Final Rendal).`)) {
+      return;
+    }
+    setEditingScoreId(null);
+    setEditingScoreVal('');
+    setEditingReleaseFinishId(null);
+    setEditingReleaseFinishVal('');
+    setHoldingCard(null);
+
+    let latestMap: KabiroLocksMap = { ...kabiroLocks };
+    try {
+      const { data, error } = await supabase.storage.from(MASTER_BUCKET).download(KABIRO_LOCKS_FILE);
+      if (!error && data) {
+        const remote = JSON.parse(await data.text());
+        if (remote && typeof remote === 'object') {
+          latestMap = { ...remote, ...latestMap };
+        }
+      }
+    } catch {}
+
+    const lockKey = cleanUserNip ? `nip:${cleanUserNip}` : `nama:${cleanUserNama || cleanText(user.nama)}`;
+    const entry: KabiroLockEntry = {
+      isLocked: true,
+      biroName: myKabiroBiroName || '',
+      lockedBy: user.nama,
+      lockedNip: cleanUserNip,
+      lockedAt: new Date().toISOString(),
+    };
+    const nextMap: KabiroLocksMap = {
+      ...latestMap,
+      [lockKey]: entry,
+    };
+    setKabiroLocks(nextMap);
+    try { localStorage.setItem(KABIRO_LOCKS_STORAGE_KEY, JSON.stringify(nextMap)); } catch {}
+    try {
+      const blob = new Blob([JSON.stringify(nextMap)], { type: 'application/json' });
+      await supabase.storage.from(MASTER_BUCKET).upload(KABIRO_LOCKS_FILE, blob, {
+        upsert: true,
+        contentType: 'application/json',
+      });
+    } catch {}
+  };
+
   const handleChangeCardType = async (card: JobCardRow, newType: string) => {
-    if (isFinalLocked) return;
+    if (!canEditBiro(card.biro)) return;
     const cleanT = newType || 'Drawing';
     try {
       const map = JSON.parse(localStorage.getItem('task_type_map') || '{}');
@@ -2116,7 +2355,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const handleQuickSaveReleaseFinish = async (card: JobCardRow, newVal: string) => {
-    if (isFinalLocked) return;
+    if (!canEditBiro(card.biro)) return;
     const trimmed = newVal.trim();
     if (!card.id.startsWith('realisasi-') && !card.id.startsWith('nojc-')) {
       const { error } = await supabase.from('job_cards').update({ release_finish: trimmed }).eq('id', card.id);
@@ -2148,7 +2387,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const handleQuickSaveScore = async (card: JobCardRow, rawVal: string) => {
-    if (isFinalLocked) return;
+    if (!canEditBiro(card.biro)) return;
     const trimmed = rawVal.trim();
     const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
     if (numVal !== null && (isNaN(numVal) || numVal < 1 || numVal > 100)) {
@@ -2247,7 +2486,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const handleToggleHoldClick = async (card: JobCardRow) => {
-    if (isFinalLocked) return;
+    if (!canEditBiro(card.biro)) return;
     if (card.isExcluded) {
       await applyHoldStatus(card, false, '', null);
     } else {
@@ -2259,7 +2498,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
 
   const handleConfirmHold = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!holdingCard) return;
+    if (!holdingCard || !canEditBiro(holdingCard.biro)) return;
     const numScore = Number(holdScoreInput.trim().replace(',', '.'));
     if (holdScoreInput.trim() === '' || isNaN(numScore) || numScore < 1 || numScore > 99) {
       alert('Masukkan nilai Score / Progress antara 1 sampai 99.');
@@ -2297,22 +2536,73 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               </button>
             )}
             {isRendal && (
+              <>
+                <button
+                  onClick={handleToggleFinalLock}
+                  disabled={isFinalLocked}
+                  title={
+                    isFinalLocked
+                      ? `KPI sudah Final${finalLock.lockedBy ? ` oleh ${finalLock.lockedBy}` : ''} — Rendal & Kabiro tidak bisa mengedit`
+                      : 'Tandai KPI sebagai Final (kunci edit untuk Rendal & seluruh Kabiro)'
+                  }
+                  className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
+                    isFinalLocked
+                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
+                      : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
+                </button>
+                {isFinalLocked && (
+                  <button
+                    onClick={handleUnlockFinalLock}
+                    title="Buka kembali kunci FINAL (Unlock untuk testing / revisi)"
+                    className="px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition bg-sky-600 hover:bg-sky-500 text-white border-sky-500 cursor-pointer shadow"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span>Unlock</span>
+                  </button>
+                )}
+                {!isFinalLocked && lockedKabiroCount > 0 && (
+                  <button
+                    onClick={() => handleUnlockKabiroBiro()}
+                    title="Buka seluruh kunci Kabiro (untuk testing)"
+                    className="px-2.5 py-1.5 text-xs font-semibold rounded-md border flex items-center gap-1.5 transition bg-slate-800 hover:bg-slate-700 text-amber-300 border-amber-500/40 cursor-pointer"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span>Unlock Kabiro ({lockedKabiroCount})</span>
+                  </button>
+                )}
+              </>
+            )}
+            {isKabiro && (!activeBiro || isMyKabiroBiro(activeBiro.name)) && (
               <button
-                onClick={handleToggleFinalLock}
-                disabled={isFinalLocked}
+                onClick={handleLockKabiro}
+                disabled={isFinalLocked || isMyKabiroLocked || !myKabiroBiroName}
                 title={
                   isFinalLocked
-                    ? `KPI sudah Final${finalLock.lockedBy ? ` oleh ${finalLock.lockedBy}` : ''} — Rendal & Kabiro tidak bisa mengedit`
-                    : 'Tandai KPI sebagai Final (kunci edit untuk Rendal & Kabiro)'
+                    ? `KPI sudah di-Final oleh Rendal${finalLock.lockedBy ? ` (${finalLock.lockedBy})` : ''} — Rendal & Kabiro tidak bisa mengedit`
+                    : isMyKabiroLocked
+                      ? `Biro ${myKabiroBiroName || 'Anda'} sudah di-Final oleh ${myKabiroLockEntry?.lockedBy || user.nama} — Kabiro tidak bisa mengedit (Rendal masih dapat mengedit sebelum Final Rendal)`
+                      : `Final penilaian KPI khusus ${myKabiroBiroName || 'Biro Anda'}`
                 }
                 className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
                   isFinalLocked
                     ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
-                    : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
+                    : isMyKabiroLocked
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 cursor-not-allowed'
+                      : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
                 }`}
               >
                 <Lock className="w-3.5 h-3.5" />
-                <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
+                <span>
+                  {isFinalLocked
+                    ? 'FINAL Rendal (Terkunci)'
+                    : isMyKabiroLocked
+                      ? 'FINAL Biro (Terkunci)'
+                      : `Final${myKabiroBiroName ? ` (${myKabiroBiroName})` : ''}`}
+                </span>
               </button>
             )}
             <button
@@ -2577,11 +2867,36 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               )}
               {activeDept.biros.map(b => {
                 const cat = getCategory(b.kpi);
+                const bLock = getKabiroLockForBiro(b.name);
                 return (
                   <div key={b.id} onClick={() => setSelectedBiro(b.id)}
                     className="p-3.5 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-xl cursor-pointer transition space-y-2.5 shadow-xs">
                     <div className="flex items-center justify-between gap-3">
-                      <span className="font-bold text-sm text-white">{b.name}</span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-sm text-white">{b.name}</span>
+                        {bLock && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                              title={`Sudah di-Final oleh Kabiro ${bLock.lockedBy}`}
+                            >
+                              <Lock className="w-2.5 h-2.5" />
+                              Final Kabiro
+                            </span>
+                            {isRendal && !isFinalLocked && (
+                              <button
+                                type="button"
+                                onClick={(e) => handleUnlockKabiroBiro(b.name, e)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 cursor-pointer transition"
+                                title={`Buka kunci Kabiro untuk ${b.name}`}
+                              >
+                                <Unlock className="w-2.5 h-2.5" />
+                                Unlock
+                              </button>
+                            )}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-3">
                         <span className="font-extrabold text-sm text-white">{fmt(b.kpi)}</span>
                         <Pill score={b.kpi} />
@@ -2624,7 +2939,41 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <ProjectBarChart key={`biro-${activeBiro.id}`} className="lg:col-span-7" title={`KPI per proyek — ${activeBiro.name}`} rows={biroProjects} />
 
             <div className="lg:col-span-12 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
-              <h2 className="text-sm font-bold text-white flex items-center gap-2"><Users className="w-4 h-4 text-blue-400" /> Skor KPI per personel ({activeBiro.persons.length})</h2>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <h2 className="text-sm font-bold text-white flex items-center gap-2"><Users className="w-4 h-4 text-blue-400" /> Skor KPI per personel ({activeBiro.persons.length})</h2>
+                {isKabiro && isMyKabiroBiro(activeBiro.name) && (
+                  <button
+                    type="button"
+                    onClick={handleLockKabiro}
+                    disabled={isFinalLocked || isMyKabiroLocked}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
+                      isFinalLocked
+                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
+                        : isMyKabiroLocked
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 cursor-not-allowed'
+                          : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
+                    }`}
+                    title={
+                      isFinalLocked
+                        ? 'Sudah di-Final oleh Rendal'
+                        : isMyKabiroLocked
+                          ? `Biro ini sudah Anda Final (${myKabiroLockEntry?.lockedBy || user.nama})`
+                          : `Tandai KPI ${activeBiro.name} sebagai Final`
+                    }
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>
+                      {isFinalLocked ? 'FINAL Rendal (Terkunci)' : isMyKabiroLocked ? 'FINAL Biro (Terkunci)' : 'Final Biro Ini'}
+                    </span>
+                  </button>
+                )}
+                {isKabiro && !isMyKabiroBiro(activeBiro.name) && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700">
+                    <Lock className="w-3 h-3" />
+                    Hanya lihat (Bukan Biro Anda)
+                  </span>
+                )}
+              </div>
               {activeBiro.persons.length === 0 && (
                 <div className="text-xs text-slate-500 italic py-4 text-center">Belum ada anggota di biro ini.</div>
               )}
@@ -3084,10 +3433,59 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             })()}
 
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-              <h2 className="text-sm font-bold text-white">Data pekerjaan ({activePerson.cards.length})</h2>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <h2 className="text-sm font-bold text-white">Data pekerjaan ({activePerson.cards.length})</h2>
+                {isFinalLocked ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                    <Lock className="w-3 h-3" />
+                    FINAL — Terkunci untuk Rendal &amp; Kabiro
+                  </span>
+                ) : isKabiro && !isMyKabiroBiro(activePerson.biro) ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700">
+                    <Lock className="w-3 h-3" />
+                    Hanya lihat (Bukan Biro Anda)
+                  </span>
+                ) : getKabiroLockForBiro(activePerson.biro) ? (
+                  <div className="inline-flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                      <Lock className="w-3 h-3" />
+                      {isRendal
+                        ? `Sudah di-Final Kabiro (${getKabiroLockForBiro(activePerson.biro)?.lockedBy}) — Rendal tetap dapat mengedit`
+                        : `FINAL Biro oleh Kabiro (${getKabiroLockForBiro(activePerson.biro)?.lockedBy}) — Terkunci`}
+                    </span>
+                    {isRendal && (
+                      <button
+                        type="button"
+                        onClick={() => handleUnlockKabiroBiro(activePerson.biro)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 cursor-pointer transition"
+                        title={`Buka kunci Final Kabiro untuk ${activePerson.biro}`}
+                      >
+                        <Unlock className="w-3 h-3" />
+                        Unlock Kabiro
+                      </button>
+                    )}
+                  </div>
+                ) : isKabiro && isMyKabiroBiro(activePerson.biro) && !isMyKabiroLocked ? (
+                  <button
+                    type="button"
+                    onClick={handleLockKabiro}
+                    className="px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow"
+                    title={`Tandai KPI ${activePerson.biro} sebagai Final`}
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Final Biro Ini</span>
+                  </button>
+                ) : isKabiro && isMyKabiroLocked ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    <Lock className="w-3 h-3" />
+                    FINAL Biro — Anda sudah melakukan Final
+                  </span>
+                ) : null}
+              </div>
               {activePerson.cards.length === 0 ? (
                 <div className="py-6 text-center text-xs text-slate-500 italic">Belum ada penugasan pada periode terpilih.</div>
               ) : (() => {
+                const canEditPerson = canEditBiro(activePerson.biro);
                 const drawingCards = activePerson.cards.filter(c => !c.isExcluded && (c.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing');
                 const nonDrawingCards = activePerson.cards.filter(c => !c.isExcluded && (c.typeDrawing || 'Drawing').trim().toLowerCase() !== 'drawing');
                 const heldCards = activePerson.cards.filter(c => c.isExcluded);
@@ -3114,7 +3512,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2.5 px-3 font-semibold">Plan Finish</th>
                                 <th className="py-2.5 px-3 font-semibold">Release</th>
                                 <th className="py-2.5 px-3 font-semibold">Status</th>
-                                <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>
+                                {canEditPerson && <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800">
@@ -3129,16 +3527,22 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2.5 px-3">
-                                      <select
-                                        value={c.typeDrawing || 'Drawing'}
-                                        onChange={(e) => handleChangeCardType(c, e.target.value)}
-                                        className="text-[11px] px-2 py-1 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30 cursor-pointer focus:outline-none"
-                                        title="Ubah Type Pekerjaan"
-                                      >
-                                        {TASK_TYPE_OPTIONS.map(opt => (
-                                          <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
-                                        ))}
-                                      </select>
+                                      {!canEditPerson ? (
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30">
+                                          {c.typeDrawing || 'Drawing'}
+                                        </span>
+                                      ) : (
+                                        <select
+                                          value={c.typeDrawing || 'Drawing'}
+                                          onChange={(e) => handleChangeCardType(c, e.target.value)}
+                                          className="text-[11px] px-2 py-1 rounded font-medium border bg-blue-500/10 text-blue-300 border-blue-500/30 cursor-pointer focus:outline-none"
+                                          title="Ubah Type Pekerjaan"
+                                        >
+                                          {TASK_TYPE_OPTIONS.map(opt => (
+                                            <option key={opt} value={opt} className="bg-slate-900 text-slate-200">{opt}</option>
+                                          ))}
+                                        </select>
+                                      )}
                                     </td>
                                     <td className="py-2.5 px-3 font-medium text-emerald-400">{c.project}</td>
                                     <td className="py-2.5 px-3">{c.taskName}</td>
@@ -3151,15 +3555,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       <span className="text-cyan-300">{formatDisplayDate(c.release)}</span>
                                     </td>
                                     <td className={`py-2.5 px-3 font-semibold ${st.cls}`}>{st.text}</td>
-                                    <td className="py-2.5 px-3 text-center">
-                                      <button
-                                        onClick={() => handleToggleHoldClick(c)}
-                                        className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30 inline-flex items-center justify-center"
-                                        title="Aktif (Klik untuk Hold & isi nilai Score)"
-                                      >
-                                        <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
-                                      </button>
-                                    </td>
+                                    {canEditPerson && (
+                                      <td className="py-2.5 px-3 text-center">
+                                        <button
+                                          onClick={() => handleToggleHoldClick(c)}
+                                          className="p-1.5 rounded border transition cursor-pointer bg-amber-500/20 border-amber-500/50 hover:bg-amber-500/30 inline-flex items-center justify-center"
+                                          title="Aktif (Klik untuk Hold & isi nilai Score)"
+                                        >
+                                          <span className="block w-2.5 h-2.5 rounded-full bg-amber-400" />
+                                        </button>
+                                      </td>
+                                    )}
                                   </tr>
                                 );
                               })}
@@ -3191,7 +3597,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2.5 px-3 font-semibold">Release Finish</th>
                                 <th className="py-2.5 px-3 font-semibold">Score</th>
                                 <th className="py-2.5 px-3 font-semibold">Status</th>
-                                <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>
+                                {canEditPerson && <th className="py-2.5 px-3 text-center w-14 font-semibold">Aksi</th>}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800">
@@ -3206,7 +3612,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2.5 px-3">
-                                      {isFinalLocked ? (
+                                      {!canEditPerson ? (
                                         <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
                                           c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
                                           c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
@@ -3241,7 +3647,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.startDate)}</td>
                                     <td className="py-2.5 px-3 font-mono">{formatDisplayDate(c.endDate)}</td>
                                     <td className="py-2.5 px-3 font-mono text-[11px]">
-                                      {editingReleaseFinishId === c.id ? (
+                                      {canEditPerson && editingReleaseFinishId === c.id ? (
                                         <div className="flex items-center gap-1">
                                           <input
                                             type="date"
@@ -3261,7 +3667,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       ) : (
                                         <div className="flex items-center gap-1.5 group">
                                           <span className="text-teal-300">{formatDisplayDate(c.releaseFinish || '')}</span>
-                                          {!isFinalLocked && (
+                                          {canEditPerson && (
                                             <button
                                               onClick={() => { setEditingReleaseFinishId(c.id); setEditingReleaseFinishVal(c.releaseFinish || ''); }}
                                               className="p-0.5 rounded text-slate-400 hover:text-teal-300 hover:bg-slate-800 transition cursor-pointer opacity-70 group-hover:opacity-100"
@@ -3274,7 +3680,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       )}
                                     </td>
                                     <td className="py-2 px-2.5 font-mono">
-                                      {!isFinalLocked && editingScoreId === c.id ? (
+                                      {canEditPerson && editingScoreId === c.id ? (
                                         <div className="flex items-center gap-1">
                                           <input
                                             type="number"
@@ -3307,7 +3713,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                           ) : (
                                             <span className="text-slate-500 text-[11px] italic">Belum dinilai</span>
                                           )}
-                                          {!isFinalLocked && (
+                                          {canEditPerson && (
                                             <button
                                               onClick={() => {
                                                 setEditingScoreId(c.id);
@@ -3325,7 +3731,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                     <td className={`py-2 px-2.5 font-semibold ${typeof c.score === 'number' ? 'text-purple-400' : st.cls}`}>
                                       {typeof c.score === 'number' ? `Dinilai (${Math.round(c.score * 10) / 10}%)` : st.text}
                                     </td>
-                                    {!isFinalLocked && (
+                                    {canEditPerson && (
                                       <td className="py-2 px-2.5 text-center">
                                         <button
                                           onClick={() => handleToggleHoldClick(c)}
@@ -3366,7 +3772,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 <th className="py-2 px-2.5">Plan Finish</th>
                                 <th className="py-2 px-2.5 text-purple-400">Score</th>
                                 <th className="py-2 px-2.5">Status</th>
-                                {!isFinalLocked && <th className="py-2 px-2.5 text-center w-14">Aksi</th>}
+                                {canEditPerson && <th className="py-2 px-2.5 text-center w-14">Aksi</th>}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -3380,7 +3786,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       </span>}
                                     </td>
                                     <td className="py-2 px-2.5">
-                                      {isFinalLocked ? (
+                                      {!canEditPerson ? (
                                         <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
                                           c.typeDrawing === 'Evatek' ? 'bg-purple-500/10 text-purple-300 border-purple-500/30' :
                                           c.typeDrawing === 'Tender' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' :
@@ -3431,7 +3837,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                       )}
                                     </td>
                                     <td className="py-2 px-2.5 font-semibold text-rose-400">HOLD</td>
-                                    {!isFinalLocked && (
+                                    {canEditPerson && (
                                       <td className="py-2 px-2.5 text-center">
                                         <button
                                           onClick={() => handleToggleHoldClick(c)}
