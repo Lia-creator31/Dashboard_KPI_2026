@@ -5,7 +5,7 @@ import autoTable from 'jspdf-autotable';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
-import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
+import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS, findCorpDrawingRelease } from '../lib/projectCandidates';
 import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check, Lock } from 'lucide-react';
 import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
@@ -1849,10 +1849,10 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       }
 
       // Sinkronisasi otomatis tanggal Release dari Google Drive untuk kartu Drawing yang belum punya release
-      // (Khusus proyek CORP2026: kolom Release dibiarkan kosong dan tidak disinkronkan dari Google Drive)
+      // (Proyek CORP2026 Type Drawing: dicari di spreadsheet proyek yang tertulis di deskripsi, atau seluruh spreadsheet;
+      //  syaratnya NO DWG + DRAWING NAME harus sama)
       const missingRelease = rows.filter(r =>
         (r.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing' &&
-        !isCorpProject(r.project) &&
         (r.project || r.taskName) &&
         r.taskName &&
         !r.release
@@ -1861,11 +1861,31 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       const shouldSyncDrive = forceRefresh || (Date.now() - lastSyncTs > DRIVE_SYNC_THROTTLE_MS);
       if (missingRelease.length > 0 && shouldSyncDrive) {
         sessionStorage.setItem(DRIVE_SYNC_KEY, String(Date.now()));
+        const corpMissing = missingRelease.filter(r => isCorpProject(r.project) && !(r as any).noJobcardDesc);
+        const normalMissing = missingRelease.filter(r => !isCorpProject(r.project));
         const targetProjOf = (r: JobCardRow) => resolveDrawingProject(r.project, r.taskName);
-        const baseProjs = missingRelease.map(targetProjOf).filter(p => p && !isCorpProject(p));
+        const baseProjs = normalMissing.map(targetProjOf).filter(p => p && !isCorpProject(p));
         const projects = Array.from(new Set(baseProjs)).sort((a, b) =>
           (isKnownDriveProject(b) ? 1 : 0) - (isKnownDriveProject(a) ? 1 : 0)
         );
+        const applyFound = async (found: Map<string, string>) => {
+          if (found.size === 0) return;
+          found.forEach((rel, id) => {
+            const card = missingRelease.find(x => x.id === id);
+            if (card) card.release = rel;
+          });
+          setCards(prev => prev.map(c => found.has(c.id) ? { ...c, release: found.get(c.id)! } : c));
+          const ids = Array.from(found.keys());
+          for (let j = 0; j < ids.length; j += 10) {
+            await Promise.all(ids.slice(j, j + 10).map(async id => {
+              const rel = found.get(id)!;
+              saveLocalRelease(id, rel);
+              if (!id.startsWith('realisasi-') && !id.startsWith('nojc-')) {
+                try { await supabase.from('job_cards').update({ release: rel }).eq('id', id); } catch {}
+              }
+            }));
+          }
+        };
         setTimeout(() => {
           (async () => {
             const rowsByProj = new Map<string, DrawingControlRow[]>();
@@ -1875,7 +1895,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 try { rowsByProj.set(p, await fetchDrawingRowsFor(p)); } catch { rowsByProj.set(p, []); }
               }));
               const batchFound = new Map<string, string>();
-              missingRelease.forEach(r => {
+              normalMissing.forEach(r => {
                 if (r.release || batchFound.has(r.id)) return;
                 const effProj = targetProjOf(r);
                 if (!isCorpProject(effProj)) {
@@ -1884,24 +1904,17 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   if (rel) batchFound.set(r.id, rel);
                 }
               });
-              if (batchFound.size > 0) {
-                batchFound.forEach((rel, id) => {
-                  const card = missingRelease.find(x => x.id === id);
-                  if (card) card.release = rel;
-                });
-                setCards(prev => prev.map(c => batchFound.has(c.id) ? { ...c, release: batchFound.get(c.id)! } : c));
-                const ids = Array.from(batchFound.keys());
-                for (let j = 0; j < ids.length; j += 10) {
-                  await Promise.all(ids.slice(j, j + 10).map(async id => {
-                    const rel = batchFound.get(id)!;
-                    saveLocalRelease(id, rel);
-                    if (!id.startsWith('realisasi-') && !id.startsWith('nojc-')) {
-                      try { await supabase.from('job_cards').update({ release: rel }).eq('id', id); } catch {}
-                    }
-                  }));
-                }
-              }
+              await applyFound(batchFound);
             }
+            const corpFound = new Map<string, string>();
+            for (const r of corpMissing) {
+              if (r.release) continue;
+              try {
+                const { release } = await findCorpDrawingRelease(r.taskName, r.rev || '0', fetchDrawingRowsFor);
+                if (release) corpFound.set(r.id, release);
+              } catch {}
+            }
+            await applyFound(corpFound);
           })();
         }, 1200);
       }
