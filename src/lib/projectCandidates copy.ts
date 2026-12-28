@@ -529,7 +529,7 @@ export function parseDrawingControlSheetRows(rawRows: any[][]): DrawingControlRo
   );
   const cPlanFinish = findHdrCol(
     (h) => h.includes('plan finish') || h.includes('plan end') || (h.includes('plan') && (h.includes('finish') || h.includes('end'))),
-    cPlanStart !== -1 && combinedHdr[cPlanStart + 1]?.includes('finish') ? cPlanStart + 1 : 10 + offset
+    cPlanStart !== -1 && (combinedHdr[cPlanStart + 1]?.includes('finish') || combinedHdr[cPlanStart + 1]?.includes('end')) ? cPlanStart + 1 : 10 + offset
   );
   const cRev = findHdrCol(
     (h, i) => i > cName && (h === 'rev' || h === 'revisi' || h === 'rev.' || h === 'revision' || /\brev(?:isi(?:on)?)?\.?\b/i.test(h) || /\brev(?:isi)?\s*(?:no|ke)?\b/i.test(h)),
@@ -864,7 +864,7 @@ export function calculatePlanFinish(startDateStr: string, joHoursStr: string | n
   if (!startDateStr) return '';
   const cleanJo = String(joHoursStr ?? '').trim().replace(/,/g, '.');
   const hours = parseFloat(cleanJo);
-  if (isNaN(hours) || hours <= 0) return startDateStr;
+  if (isNaN(hours) || hours <= 0) return '';
 
   const totalWorkingDays = Math.max(1, Math.ceil(hours / 8));
 
@@ -948,7 +948,8 @@ export function findDrawingPlanInfo(
   if (cands.length === 0) return empty;
   const revStr = String(rev ?? '').trim();
   const sameRev = revStr ? cands.filter(r => String(r.rev || '0').trim() === revStr) : [];
-  const ordered = [...sameRev, ...cands.filter(r => !sameRev.includes(r))];
+  // Urutkan dari baris paling akhir (revisi terbaru / urutan terakhir di Drawing Control)
+  const ordered = [...[...sameRev].reverse(), ...[...cands.filter(r => !sameRev.includes(r))].reverse()];
   const pick = (get: (r: DrawingControlRow) => string | undefined): string => {
     for (const r of ordered) {
       const v = String(get(r) ?? '').trim();
