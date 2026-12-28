@@ -3,7 +3,7 @@ import { departmentsData, Department } from '../data';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
-import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, findDrawingPlanInfo, calculatePlanFinish, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
+import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, findDrawingPlanInfo, calculatePlanFinish, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS, findCorpDrawingRelease } from '../lib/projectCandidates';
 import { syncRealisasiToJobCards, sameNameFuzzy } from '../lib/realisasiSync';
 const KpiDashboardPage = React.lazy(() => import('./KpiDashboardPage')); 
 import { DeptWeeklyTimeOffPanel, CutiSakitPanel, fetchSisaCuti, SisaCutiData, getKadepForDept, isPimpinanDivDept } from './RendalPage';
@@ -1295,6 +1295,20 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   };
 
   const handleSyncReleaseFromDrive = async (task: TaskItem) => {
+    if (isCorpProject(task.project)) {
+      if (String(task.type || 'Drawing').trim().toLowerCase() !== 'drawing') {
+        alert('Proyek CORP2026 hanya disinkronkan ke Drawing Control untuk Type Drawing.');
+        return;
+      }
+      const { release, project } = await findCorpDrawingRelease(task.taskName, task.rev || '0');
+      if (release) {
+        await handleQuickSaveRelease(task.id, release);
+        alert(`Berhasil sinkronisasi dari Google Drive (${project}): ${formatDisplayDate(release)}`);
+      } else {
+        alert(`Tidak ditemukan NO DWG + DRAWING NAME yang sama dengan FINISH DATE terisi di Drawing Control (${project || 'semua spreadsheet'}) untuk "${task.taskName}" Rev ${task.rev || '0'}.`);
+      }
+      return;
+    }
     const effProj = resolveDrawingProject(task.project, task.taskName);
     const projectsToTry = (!isCorpProject(effProj) && effProj) ? [effProj] : ALL_DRIVE_PROJECT_KEYS;
     const cleanTarget = cleanText(task.taskName);
