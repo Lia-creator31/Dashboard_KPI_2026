@@ -656,6 +656,12 @@ function writeSessionCache(key: string, payload: unknown) {
   } catch { /* abaikan jika kuota penuh */ }
 }
 
+const parentExcelGlobUrls = import.meta.glob('../*.xlsx', {
+  query: '?url',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
+
 const IM4_PARSED_FILE = 'im4_parsed.json';
 const REALISASI_PARSED_FILE = 'realisasi_parsed.json';
 
@@ -792,9 +798,25 @@ async function loadRealisasiCached(force = false): Promise<{ excelMap: Map<strin
 async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
   try {
     const { data, error } = await supabase.storage.from(MASTER_BUCKET).download('im4.xlsx');
-    if (!error && data) return XLSX.read(await data.arrayBuffer(), { type: 'array' });
-  } catch { /* lanjut ke fallback */ }
-  for (const p of ['/AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx']) {
+    if (error) {
+      console.error('Gagal download im4.xlsx dari Supabase Storage:', error);
+    } else if (data) {
+      const buf = await data.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      if (wb && wb.SheetNames.length > 0) return wb;
+      console.warn('im4.xlsx terunduh tetapi tidak memiliki sheet.');
+    }
+  } catch (err) {
+    console.error('Exception saat download im4.xlsx:', err);
+  }
+  const fallbackUrls: string[] = [];
+  Object.entries(parentExcelGlobUrls).forEach(([path, url]) => {
+    const p = path.toLowerCase();
+    if (p.includes('im4') || p.includes('drawing') || p.includes('akses')) fallbackUrls.push(url);
+  });
+  fallbackUrls.push('/AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx');
+  fallbackUrls.push('./AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx');
+  for (const p of fallbackUrls) {
     try {
       const res = await fetch(p);
       if (!res.ok) continue;
