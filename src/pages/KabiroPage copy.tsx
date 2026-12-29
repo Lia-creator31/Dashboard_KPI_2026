@@ -10,7 +10,7 @@ import { DeptWeeklyTimeOffPanel, CutiSakitPanel, fetchSisaCuti, SisaCutiData, ge
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
   Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles, Search, TrendingUp,
-  Users, FileSpreadsheet, Lock
+  Users, FileSpreadsheet, Lock, RefreshCw
 } from 'lucide-react';
 
 const excelGlobUrls = import.meta.glob('./*.xlsx', {
@@ -575,8 +575,35 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   // Subkon State
   const [subconSelectedDept, setSubconSelectedDept] = useState<Department | null>(null);
   const [subconSelectedBiro, setSubconSelectedBiro] = useState<string | null>(null);
-  const [subconPageMode, setSubconPageMode] = useState<'members' | 'form' | 'release'>('members');
+  const [subconPageMode, setSubconPageMode] = useState<'members' | 'form' | 'release' | 'approval'>('members');
   const [subconSearch, setSubconSearch] = useState('');
+  const [subconTimesheets, setSubconTimesheets] = useState<{
+    id: string;
+    code: string;
+    user_id: string;
+    user_name: string;
+    date_start: string;
+    date_end: string;
+    unit_kerja: string;
+    divisi: string;
+    status: string;
+    created_at?: string;
+    lines: {
+      id: string;
+      timesheet_id: string;
+      date: string;
+      work_order_id?: string | null;
+      work_order_code?: string | null;
+      description?: string | null;
+      effective_hours: number;
+      overtime_hours: number;
+      day?: string | null;
+    }[];
+  }[]>([]);
+  const [isLoadingSubconTimesheets, setIsLoadingSubconTimesheets] = useState(false);
+  const [updatingTimesheetId, setUpdatingTimesheetId] = useState<string | null>(null);
+  const [expandedTimesheetIds, setExpandedTimesheetIds] = useState<Record<string, boolean>>({});
+  const [timesheetStatusFilter, setTimesheetStatusFilter] = useState<'Submitted' | 'Approved' | 'all'>('Submitted');
   
   // State Data Master (Excel & Time Off)
   const [jobcardWorkbook, setJobcardWorkbook] = useState<XLSX.WorkBook | null>(null);
@@ -1680,6 +1707,125 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     return filteredTasks.map((task, idx) => ({ ...task, packageTitle: task.kodeJc || `${prefix}${idx + 1}` }));
   }, [subconSelectedBiro, currentActiveBiroTasks, getSubconMembersForBiro]);
 
+  // Load Timesheet Outsourcing (status Submitted / Approved) untuk approval Kabiro
+  const loadSubconTimesheets = useCallback(async () => {
+    setIsLoadingSubconTimesheets(true);
+    try {
+      const { data: tsList, error: tsErr } = await supabase
+        .from('outsourcing_timesheets')
+        .select('*')
+        .neq('status', 'Draft')
+        .order('created_at', { ascending: false });
+      if (tsErr) throw tsErr;
+      const rows = tsList || [];
+      if (rows.length === 0) {
+        setSubconTimesheets([]);
+        return;
+      }
+      const ids = rows.map((r: any) => r.id);
+      const { data: lineList, error: lineErr } = await supabase
+        .from('outsourcing_timesheet_lines')
+        .select('*')
+        .in('timesheet_id', ids)
+        .order('date', { ascending: true });
+      if (lineErr) throw lineErr;
+      const linesByTs = new Map<string, any[]>();
+      (lineList || []).forEach((ln: any) => {
+        const key = String(ln.timesheet_id || '');
+        if (!linesByTs.has(key)) linesByTs.set(key, []);
+        linesByTs.get(key)!.push({
+          ...ln,
+          effective_hours: Number(ln.effective_hours) || 0,
+          overtime_hours: Number(ln.overtime_hours) || 0,
+        });
+      });
+      setSubconTimesheets(rows.map((r: any) => ({
+        id: r.id,
+        code: r.code || '-',
+        user_id: r.user_id || '',
+        user_name: r.user_name || '',
+        date_start: r.date_start || '',
+        date_end: r.date_end || '',
+        unit_kerja: r.unit_kerja || '',
+        divisi: r.divisi || '',
+        status: r.status || 'Submitted',
+        created_at: r.created_at,
+        lines: linesByTs.get(String(r.id)) || [],
+      })));
+    } catch (err) {
+      console.error('Gagal memuat timesheet outsourcing:', err);
+    } finally {
+      setIsLoadingSubconTimesheets(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (accessMode === 'subkon') {
+      loadSubconTimesheets();
+    }
+  }, [accessMode, loadSubconTimesheets]);
+
+  // Filter timesheet outsourcing yang terkait dengan biro aktif:
+  // 1) Mengacu ke Work Order (kode_jc) milik biro ini, ATAU
+  // 2) unit_kerja cocok dengan biro ini, ATAU
+  // 3) nama personel outsourcing terdaftar di biro ini.
+  const biroSubconTimesheets = useMemo(() => {
+    if (!subconSelectedBiro) return [];
+    const woCodes = new Set(
+      subconWorkOrders
+        .map(w => cleanText(w.kodeJc || ''))
+        .filter(Boolean)
+    );
+    const subconNames = new Set(
+      activeSubconMembers
+        .map(m => cleanText(m.nama || ''))
+        .filter(Boolean)
+    );
+    return subconTimesheets.filter(ts => {
+      const hasMatchingWo = ts.lines.some(ln => {
+        const c = cleanText(ln.work_order_code || '');
+        return c !== '' && woCodes.has(c);
+      });
+      if (hasMatchingWo) return true;
+      if (isBiroMatch(ts.unit_kerja || '', subconSelectedBiro)) return true;
+      if (subconNames.has(cleanText(ts.user_name || ''))) return true;
+      return false;
+    });
+  }, [subconSelectedBiro, subconWorkOrders, activeSubconMembers, subconTimesheets]);
+
+  const pendingSubconApprovalCount = useMemo(
+    () => biroSubconTimesheets.filter(ts => ts.status === 'Submitted').length,
+    [biroSubconTimesheets]
+  );
+
+  const approvedSubconCount = useMemo(
+    () => biroSubconTimesheets.filter(ts => ts.status === 'Approved').length,
+    [biroSubconTimesheets]
+  );
+
+  const filteredSubconTimesheets = useMemo(() => {
+    if (timesheetStatusFilter === 'all') return biroSubconTimesheets;
+    return biroSubconTimesheets.filter(ts => ts.status === timesheetStatusFilter);
+  }, [biroSubconTimesheets, timesheetStatusFilter]);
+
+  const handleApproveTimesheet = async (ts: { id: string; code: string; user_name: string }) => {
+    if (!confirm(`Approve timesheet ${ts.code} milik ${ts.user_name}?`)) return;
+    setUpdatingTimesheetId(ts.id);
+    try {
+      const { error } = await supabase
+        .from('outsourcing_timesheets')
+        .update({ status: 'Approved' })
+        .eq('id', ts.id);
+      if (error) throw error;
+      setSubconTimesheets(prev => prev.map(item => item.id === ts.id ? { ...item, status: 'Approved' } : item));
+      alert(`Timesheet ${ts.code} berhasil di-Approve!`);
+    } catch (err: any) {
+      alert('Gagal approve timesheet: ' + (err?.message || 'Error'));
+    } finally {
+      setUpdatingTimesheetId(null);
+    }
+  };
+
   const organicBiroTasks = useMemo(() => {
     if (!selectedFormBiro?.biroName) return [];
     return currentActiveBiroTasks.filter(t => 
@@ -2063,6 +2209,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                             className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded cursor-pointer transition">Form</button>
                           <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('release'); }}
                             className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded cursor-pointer transition">Work Order</button>
+                          <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('approval'); loadSubconTimesheets(); }}
+                            className="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs rounded cursor-pointer transition">Approval Timesheet</button>
                         </>
                       ) : (
                         <span className="text-[11px] text-slate-500 italic py-1 px-2">Tidak memiliki akses</span>
@@ -2093,6 +2241,17 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                 <button onClick={() => setSubconPageMode('release')}
                   className={`px-3 py-1 rounded transition cursor-pointer flex items-center gap-1 ${subconPageMode === 'release' ? 'bg-purple-600 text-white font-bold shadow' : 'text-purple-300 hover:text-white hover:bg-slate-900'}`}>
                   <FileCheck className="w-3 h-3 text-amber-300" /> Work Order ({subconWorkOrders.length})
+                </button>
+                <button
+                  onClick={() => { setSubconPageMode('approval'); loadSubconTimesheets(); }}
+                  className={`px-3 py-1 rounded transition cursor-pointer flex items-center gap-1.5 ${subconPageMode === 'approval' ? 'bg-cyan-600 text-white font-bold shadow' : 'text-cyan-300 hover:text-white hover:bg-slate-900'}`}
+                >
+                  <Check className="w-3 h-3" /> Approval Timesheet
+                  {pendingSubconApprovalCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white leading-none">
+                      {pendingSubconApprovalCount}
+                    </span>
+                  )}
                 </button>
               </div>
             </div>
@@ -2307,7 +2466,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                               setFormData(prev => ({
                                 ...prev,
                                 jo: newJo,
-                                endDate: dcFinish ? dcFinish : (newJo ? (calcFinish || prev.endDate) : ''),
+                                endDate: dcFinish ? prev.endDate : (newJo ? (calcFinish || prev.endDate) : ''),
                               }));
                             }}
                             placeholder="Contoh: 24" required
@@ -2366,12 +2525,11 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                             onChange={(e) => {
                               const newStart = e.target.value;
                               const dcFinish = formDrawingPlanInfo.planFinish;
-                              const useDcFinish = Boolean(dcFinish) && (newStart === formDrawingPlanInfo.planStart || !formData.jo);
                               const calcFinish = calculatePlanFinish(newStart, formData.jo);
                               setFormData(prev => ({
                                 ...prev,
                                 startDate: newStart,
-                                endDate: useDcFinish ? dcFinish : (calcFinish || prev.endDate),
+                                endDate: dcFinish ? prev.endDate : (calcFinish || prev.endDate),
                               }));
                             }}
                             required
@@ -2384,7 +2542,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                             <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
                             {formDrawingPlanInfo.planFinish && formData.endDate === formDrawingPlanInfo.planFinish ? (
                               <span className="text-[10px] text-amber-400/80 font-mono">Otomatis dari Drawing Control · Bisa diedit</span>
-                            ) : formData.jo && formData.startDate ? (
+                            ) : !formDrawingPlanInfo.planFinish && formData.jo && formData.startDate ? (
                               <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
                             ) : null}
                           </div>
@@ -2521,6 +2679,180 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                     ))}
                   </div>
                 ) : <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-500">Belum ada Work Order outsourcing di biro ini.</div>}
+              </div>
+            )}
+
+            {subconPageMode === 'approval' && (
+              <div className="space-y-4">
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Check className="w-4 h-4 text-cyan-400" />
+                      <span>Approval Timesheet Outsourcing</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Daftar timesheet yang sudah di-submit oleh mitra outsourcing untuk <b className="text-amber-300">{subconSelectedBiro}</b>.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="bg-slate-950 p-1 rounded-lg border border-slate-800 flex gap-1 text-[11px] font-semibold">
+                      <button
+                        onClick={() => setTimesheetStatusFilter('Submitted')}
+                        className={`px-2.5 py-1 rounded cursor-pointer transition ${timesheetStatusFilter === 'Submitted' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                      >
+                        Menunggu ({pendingSubconApprovalCount})
+                      </button>
+                      <button
+                        onClick={() => setTimesheetStatusFilter('Approved')}
+                        className={`px-2.5 py-1 rounded cursor-pointer transition ${timesheetStatusFilter === 'Approved' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                      >
+                        Approved ({approvedSubconCount})
+                      </button>
+                      <button
+                        onClick={() => setTimesheetStatusFilter('all')}
+                        className={`px-2.5 py-1 rounded cursor-pointer transition ${timesheetStatusFilter === 'all' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'}`}
+                      >
+                        Semua ({biroSubconTimesheets.length})
+                      </button>
+                    </div>
+                    <button
+                      onClick={loadSubconTimesheets}
+                      disabled={isLoadingSubconTimesheets}
+                      className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer border border-slate-700 disabled:opacity-50"
+                      title="Muat ulang daftar timesheet"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSubconTimesheets ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                  </div>
+                </div>
+
+                {isLoadingSubconTimesheets && biroSubconTimesheets.length === 0 ? (
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-400">
+                    Memuat data timesheet outsourcing...
+                  </div>
+                ) : filteredSubconTimesheets.length === 0 ? (
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-500 italic">
+                    {timesheetStatusFilter === 'Submitted'
+                      ? 'Tidak ada timesheet outsourcing yang menunggu approval.'
+                      : timesheetStatusFilter === 'Approved'
+                        ? 'Belum ada timesheet outsourcing yang di-approve.'
+                        : 'Belum ada timesheet outsourcing yang disubmit untuk biro ini.'}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredSubconTimesheets.map(ts => {
+                      const totalEff = ts.lines.reduce((acc, l) => acc + (Number(l.effective_hours) || 0), 0);
+                      const totalOt = ts.lines.reduce((acc, l) => acc + (Number(l.overtime_hours) || 0), 0);
+                      const isExpanded = !!expandedTimesheetIds[ts.id];
+                      const isBusy = updatingTimesheetId === ts.id;
+                      const woSummary = Array.from(new Set(ts.lines.map(l => l.work_order_code).filter(Boolean))).join(', ');
+                      return (
+                        <div key={ts.id} className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+                          <div className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                            <div
+                              onClick={() => setExpandedTimesheetIds(prev => ({ ...prev, [ts.id]: !prev[ts.id] }))}
+                              className="flex-1 cursor-pointer space-y-1.5"
+                            >
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono font-bold text-sm text-amber-400">{ts.code}</span>
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  ts.status === 'Approved'
+                                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                                    : 'bg-blue-500/10 text-blue-400 border-blue-500/30'
+                                }`}>
+                                  {ts.status === 'Submitted' ? 'Menunggu Approval' : ts.status}
+                                </span>
+                                {woSummary && (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-300 border border-purple-500/20">
+                                    WO: {woSummary}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-xs text-white font-semibold">
+                                {ts.user_name} <span className="text-slate-400 font-mono font-normal">({ts.user_id})</span>
+                              </div>
+                              <div className="flex items-center gap-3 flex-wrap text-[11px] text-slate-400 font-mono">
+                                <span>Periode: {formatDisplayDate(ts.date_start)} s/d {formatDisplayDate(ts.date_end)}</span>
+                                <span>• {ts.lines.length} baris</span>
+                                <span className="text-emerald-400">• Efektif: {totalEff.toFixed(2)} jam</span>
+                                <span className="text-amber-300">• Lembur: {totalOt.toFixed(2)} jam</span>
+                                <span className="text-cyan-300">• Total: {(totalEff + totalOt).toFixed(2)} jam</span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedTimesheetIds(prev => ({ ...prev, [ts.id]: !prev[ts.id] }))}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer border border-slate-700"
+                              >
+                                {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                                Detail
+                              </button>
+                              {ts.status === 'Submitted' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleApproveTimesheet(ts)}
+                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer shadow transition disabled:opacity-50"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  {isBusy ? 'Memproses...' : 'Approve'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="p-3.5 border-t border-slate-800 bg-slate-950/60 overflow-x-auto">
+                              {ts.lines.length === 0 ? (
+                                <div className="text-xs text-slate-500 italic py-2 text-center">Tidak ada baris detail timesheet.</div>
+                              ) : (
+                                <table className="w-full text-left text-xs">
+                                  <thead>
+                                    <tr className="text-slate-400 border-b border-slate-800">
+                                      <th className="py-2 px-2.5 font-mono">Tanggal</th>
+                                      <th className="py-2 px-2.5">Hari</th>
+                                      <th className="py-2 px-2.5 font-mono text-amber-400">Kode WO</th>
+                                      <th className="py-2 px-2.5">Deskripsi</th>
+                                      <th className="py-2 px-2.5 text-right text-emerald-400">Jam Efektif</th>
+                                      <th className="py-2 px-2.5 text-right text-amber-300">Jam Lembur</th>
+                                      <th className="py-2 px-2.5 text-right text-cyan-300">Total</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-800 text-slate-300">
+                                    {ts.lines.map(line => (
+                                      <tr key={line.id} className="hover:bg-slate-900/40">
+                                        <td className="py-2 px-2.5 font-mono text-slate-300 whitespace-nowrap">{formatDisplayDate(line.date)}</td>
+                                        <td className="py-2 px-2.5 text-slate-400">{line.day || '-'}</td>
+                                        <td className="py-2 px-2.5 font-mono font-bold text-amber-300 whitespace-nowrap">{line.work_order_code || '-'}</td>
+                                        <td className="py-2 px-2.5 text-slate-200">{line.description || '-'}</td>
+                                        <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{(Number(line.effective_hours) || 0).toFixed(2)}</td>
+                                        <td className="py-2 px-2.5 text-right font-mono text-amber-300">{(Number(line.overtime_hours) || 0).toFixed(2)}</td>
+                                        <td className="py-2 px-2.5 text-right font-mono font-bold text-cyan-300">
+                                          {((Number(line.effective_hours) || 0) + (Number(line.overtime_hours) || 0)).toFixed(2)}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                  <tfoot>
+                                    <tr className="border-t border-slate-700 font-bold text-xs">
+                                      <td colSpan={4} className="py-2 px-2.5 text-right text-slate-400">Total Jam</td>
+                                      <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{totalEff.toFixed(2)}</td>
+                                      <td className="py-2 px-2.5 text-right font-mono text-amber-300">{totalOt.toFixed(2)}</td>
+                                      <td className="py-2 px-2.5 text-right font-mono text-cyan-300">{(totalEff + totalOt).toFixed(2)}</td>
+                                    </tr>
+                                  </tfoot>
+                                </table>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
