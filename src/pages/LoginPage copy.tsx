@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
-import { KeyRound } from 'lucide-react';
+import { KeyRound, ShieldCheck, ArrowRight, Compass } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 
@@ -32,12 +32,39 @@ interface Im4Member {
 const normalizeNip = (v: any): string =>
   String(v ?? '').trim().replace(/\s+/g, '').replace(/\.0+$/, '');
 
+const excelGlobUrls = import.meta.glob('./*.xlsx', {
+  query: '?url',
+  import: 'default',
+  eager: true
+}) as Record<string, string>;
+
+const parentExcelGlobUrls = import.meta.glob('../*.xlsx', {
+  query: '?url',
+  import: 'default',
+  eager: true
+}) as Record<string, string>;
+
 async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
   try {
     const { data, error } = await supabase.storage.from(MASTER_BUCKET).download('im4.xlsx');
     if (!error && data) return XLSX.read(await data.arrayBuffer(), { type: 'array' });
   } catch { /* lanjut ke cadangan */ }
-  for (const p of ['/AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx']) {
+
+  const allGlob = { ...excelGlobUrls, ...parentExcelGlobUrls };
+  const globIm4Url = Object.entries(allGlob).find(([k]) => {
+    const lk = k.toLowerCase();
+    return lk.includes('im4') || lk.includes('drawing') || lk.includes('akses');
+  })?.[1];
+
+  const candidateUrls = [
+    globIm4Url,
+    '/AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx',
+    './AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx',
+    '/AKSES_AKUN_IM4_UNTUK_MENU_DRAWING_CONTROL_(1).xlsx',
+    './AKSES_AKUN_IM4_UNTUK_MENU_DRAWING_CONTROL_(1).xlsx',
+  ].filter(Boolean) as string[];
+
+  for (const p of candidateUrls) {
     try {
       const res = await fetch(p);
       if (!res.ok) continue;
@@ -151,45 +178,66 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4 font-sans">
-      <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-6 shadow-2xl">
-        <div className="text-center space-y-2">
-          <h1 className="text-xl font-bold text-white">Sistem Penugasan Job Card</h1>
-          <p className="text-xs text-slate-400">Silakan masukkan NIP Anda untuk masuk</p>
+    <div className="min-h-screen bg-[#0b111e] text-slate-100 flex flex-col font-sans">
+      <header className="w-full px-5 sm:px-8 h-16 border-b border-slate-800/90 bg-[#0b111e] flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 bg-amber-400 text-[#0b111e] flex items-center justify-center">
+            <Compass className="w-4 h-4" />
+          </div>
+          <span className="font-semibold text-sm text-white tracking-tight">DIVISI DESAIN</span>
         </div>
+        <span className="font-mono text-[11px] tracking-widest text-slate-500">Team Improvement Desain</span>
+      </header>
 
-        {error && (
-          <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-lg text-rose-400 text-xs text-center">
-            {error}
+      <div className="flex-1 grid lg:grid-cols-[1fr_480px] items-stretch">
+        <section className="hidden lg:flex border-r border-slate-800 p-12 xl:p-20 flex-col justify-between relative overflow-hidden">
+          <span className="text-[11px] uppercase tracking-[0.2em] text-amber-400 font-mono">Login page</span>
+          <div className="relative z-10">
+            <div className="text-[clamp(5rem,10vw,10rem)] leading-[.82] tracking-[-0.08em] font-semibold text-white">Divisi Desain<br /><span className="text-amber-400">TUNTAS</span></div>
           </div>
-        )}
+          <div className="flex justify-between items-end text-xs text-slate-500"><span>© 2026 Divisi Desain | Internal Management System. All Rights Reserved.</span><span className="font-mono"> </span></div>
+          <div className="absolute right-[-8rem] bottom-[-10rem] text-[34rem] leading-none font-black text-slate-900/70 select-none">D</div>
+        </section>
 
-        <form onSubmit={handleLoginSubmit} className="space-y-4 text-xs">
-          <div>
-            <label className="block text-slate-400 mb-1">NIP</label>
-            <div className="relative">
-              <input
-                type="text"
-                inputMode="numeric"
-                value={nip}
-                onChange={(e) => { setNip(e.target.value); setError(''); }}
-                placeholder="Ketik NIP Anda..."
-                required
-                autoFocus
-                className="w-full px-3 py-2.5 pl-9 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono focus:outline-none focus:border-blue-500"
-              />
-              <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+        <div className="flex items-center justify-center p-5 sm:p-8">
+        <div className="w-full max-w-sm bg-[#111927] border border-slate-800 p-6 sm:p-8 space-y-7 shadow-2xl">
+          <div className="border-b border-slate-800 pb-5"><p className="text-[10px] uppercase tracking-[0.18em] text-amber-400 font-mono mb-3">Secure access</p><h1 className="text-2xl font-semibold tracking-tight text-white">Masuk Sistem</h1><p className="text-xs text-slate-500 mt-2">Gunakan kredensial terdaftar untuk melanjutkan.</p></div>
+
+          {error && (
+            <div className="p-3 bg-rose-500/10 border border-rose-500/25 rounded-lg text-rose-300 text-xs">
+              {error}
             </div>
-          </div>
+          )}
 
-          <button
-            type="submit"
-            disabled={isLoading}
-            className="w-full py-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 disabled:cursor-wait text-white font-bold rounded-xl transition cursor-pointer shadow-lg"
-          >
-            {isLoading ? 'Memeriksa NIP...' : 'Masuk Sistem'}
-          </button>
-        </form>
+          <form onSubmit={handleLoginSubmit} className="space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-400 mb-1.5">NIP</label>
+              <div className="relative">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={nip}
+                  onChange={(e) => { setNip(e.target.value); setError(''); }}
+                  placeholder="Masukkan NIP"
+                  required
+                  autoFocus
+                  className="w-full px-3.5 py-2.5 pl-9 bg-slate-950 border border-slate-700 rounded-lg text-sm text-white font-mono placeholder:font-sans placeholder:text-slate-500 focus:outline-none focus:border-blue-500 transition"
+                />
+                <KeyRound className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 disabled:cursor-wait text-white text-xs font-semibold rounded-lg transition cursor-pointer flex items-center justify-center gap-2"
+            >
+              <span>{isLoading ? 'Memproses...' : 'Masuk'}</span>
+              {!isLoading && <ArrowRight className="w-3.5 h-3.5" />}
+            </button>
+          </form>
+        </div>
+        </div>
       </div>
     </div>
   );

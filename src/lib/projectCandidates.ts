@@ -230,6 +230,7 @@ export function getFormDriveProjectOptions(): string[] {
       add(stripDrawingControlPrefix(s.title));
     }
   });
+  add('CORP2026');
   return out;
 }
 
@@ -528,7 +529,7 @@ export function parseDrawingControlSheetRows(rawRows: any[][]): DrawingControlRo
   );
   const cPlanFinish = findHdrCol(
     (h) => h.includes('plan finish') || h.includes('plan end') || (h.includes('plan') && (h.includes('finish') || h.includes('end'))),
-    cPlanStart !== -1 && combinedHdr[cPlanStart + 1]?.includes('finish') ? cPlanStart + 1 : 10 + offset
+    cPlanStart !== -1 && (combinedHdr[cPlanStart + 1]?.includes('finish') || combinedHdr[cPlanStart + 1]?.includes('end')) ? cPlanStart + 1 : 10 + offset
   );
   const cRev = findHdrCol(
     (h, i) => i > cName && (h === 'rev' || h === 'revisi' || h === 'rev.' || h === 'revision' || /\brev(?:isi(?:on)?)?\.?\b/i.test(h) || /\brev(?:isi)?\s*(?:no|ke)?\b/i.test(h)),
@@ -838,7 +839,15 @@ export async function fetchDrawingControlRowsForProject(projectCode: string): Pr
   return deduped;
 }
 
-export const TASK_TYPE_OPTIONS = ['Drawing', 'Evatek', 'Tender', 'Modeling'] as const;
+export const TASK_TYPE_OPTIONS = [
+  'Drawing',
+  'Evatek',
+  'Tender',
+  'Modeling',
+  'Meeting',
+  'Administrasi',
+  'Analisa',
+] as const;
 export type TaskType = (typeof TASK_TYPE_OPTIONS)[number];
 
 export interface DrawingPlanInfo {
@@ -855,7 +864,7 @@ export function calculatePlanFinish(startDateStr: string, joHoursStr: string | n
   if (!startDateStr) return '';
   const cleanJo = String(joHoursStr ?? '').trim().replace(/,/g, '.');
   const hours = parseFloat(cleanJo);
-  if (isNaN(hours) || hours <= 0) return startDateStr;
+  if (isNaN(hours) || hours <= 0) return '';
 
   const totalWorkingDays = Math.max(1, Math.ceil(hours / 8));
 
@@ -939,7 +948,8 @@ export function findDrawingPlanInfo(
   if (cands.length === 0) return empty;
   const revStr = String(rev ?? '').trim();
   const sameRev = revStr ? cands.filter(r => String(r.rev || '0').trim() === revStr) : [];
-  const ordered = [...sameRev, ...cands.filter(r => !sameRev.includes(r))];
+  // Urutkan dari baris paling akhir (revisi terbaru / urutan terakhir di Drawing Control)
+  const ordered = [...[...sameRev].reverse(), ...[...cands.filter(r => !sameRev.includes(r))].reverse()];
   const pick = (get: (r: DrawingControlRow) => string | undefined): string => {
     for (const r of ordered) {
       const v = String(get(r) ?? '').trim();
@@ -997,6 +1007,81 @@ export function splitTaskToDrawingParts(raw: string): { drawingNumber: string; d
   }
 
   return { drawingNumber: '', drawingName: s };
+}
+
+/* ================================================================
+   KHUSUS PROYEK CORP2026 (Type = Drawing) -> Release dari Drawing Control
+   1) Jika di deskripsi tertulis nama/kode proyek Drawing Control (mis. "W000314 KSR 20M - E10500.00003 - GENERAL ARRANGEMENT"),
+      cari HANYA di spreadsheet proyek tersebut.
+   2) Jika tidak ada nama proyek di deskripsi, cari di seluruh spreadsheet Drawing Control.
+   Syarat cocok: NO DWG sama DAN DRAWING NAME sama (beserta Rev), lalu Release = FINISH DATE (bila terisi tanggal).
+   ================================================================ */
+
+// Pecah deskripsi CORP2026 menjadi Nomor Gambar dan Nama Gambar (teks setelah nomor gambar)
+export function splitCorpDrawingDesc(desc: string): { dwgNo: string; dwgName: string } {
+  const s = (desc || '')
+    .replace(/(\b[A-Z]{1,4}\d{2,}[A-Z0-9]*)\s*\.\s*([A-Z0-9]+)/gi, '$1.$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return { dwgNo: '', dwgName: '' };
+  const mDot = s.match(/\b([A-Z]{1,4}\d{2,}[A-Z0-9]*(?:\.[A-Z0-9]+)+)\b/i);
+  if (!mDot || mDot.index === undefined) return { dwgNo: '', dwgName: '' };
+  const dwgNo = mDot[1].toUpperCase();
+  const after = s.slice(mDot.index + mDot[0].length)
+    .replace(/^[\s\-–—_:]+/, '')
+    .replace(/^R(?:EV)?\.?\s*\d{1,2}\s*[-–—_:]\s*/i, '')
+    .trim();
+  return { dwgNo, dwgName: after };
+}
+
+// Cari kode proyek Drawing Control yang tertulis di deskripsi (hanya yang benar-benar ada di link Drawing Control)
+export function detectCorpDriveProject(desc: string): string {
+  const p = findDrawingProjectInDescription(desc);
+  if (!p) return '';
+  if (findMatchingDriveSheet(p)) return p;
+  const c = projectCandidates(p).find(x => !!findMatchingDriveSheet(x));
+  return c || '';
+}
+
+// Cocokkan baris Drawing Control: NO DWG sama + DRAWING NAME sama + Rev sama + FINISH DATE terisi
+export function findCorpReleaseInRows(rows: DrawingControlRow[], desc: string, rev: string | number): string {
+  if (!rows || rows.length === 0 || !desc) return '';
+  const { dwgNo, dwgName } = splitCorpDrawingDesc(desc);
+  const wantNo = cleanAlnum(dwgNo);
+  const wantName = cleanAlnum(dwgName);
+  if (!wantNo || !wantName) return '';
+  const toNum = (v: any) => { const n = parseInt(String(v ?? '').replace(/[^0-9]/g, ''), 10); return isNaN(n) ? 0 : n; };
+  const wantRev = toNum(rev);
+  const hit = rows.find(r => {
+    if (toNum(r.rev) !== wantRev) return false;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(parseDrawingControlDate(r.finishDate))) return false;
+    if (cleanAlnum(r.noDwg) !== wantNo) return false;
+    const rName = cleanAlnum(r.drawingName || '');
+    if (!rName) return false;
+    if (rName === wantName) return true;
+    // Toleransi akhiran tambahan di deskripsi (mis. "GENERAL ARRANGEMENT - Preliminary")
+    return (rName.length >= 4 && wantName.startsWith(rName)) || (wantName.length >= 4 && rName.startsWith(wantName));
+  });
+  return hit ? parseDrawingControlDate(hit.finishDate) : '';
+}
+
+// Ambil Release untuk satu tugas CORP2026 Drawing (otomatis memilih 1 proyek atau seluruh spreadsheet)
+export async function findCorpDrawingRelease(
+  desc: string,
+  rev: string | number,
+  fetchRows: (projectCode: string) => Promise<DrawingControlRow[]> = fetchDrawingControlRowsForProject
+): Promise<{ release: string; project: string }> {
+  const { dwgNo, dwgName } = splitCorpDrawingDesc(desc);
+  if (!dwgNo || !dwgName) return { release: '', project: '' };
+  const proj = detectCorpDriveProject(desc);
+  const projects = proj ? [proj] : ALL_DRIVE_PROJECT_KEYS;
+  for (const p of projects) {
+    let rows: DrawingControlRow[] = [];
+    try { rows = await fetchRows(p); } catch { rows = []; }
+    const rel = findCorpReleaseInRows(rows, desc, rev);
+    if (rel) return { release: rel, project: p };
+  }
+  return { release: '', project: proj };
 }
 
 // Gabungkan kembali Drawing Number dan Drawing Name menjadi teks task_name untuk disimpan di database

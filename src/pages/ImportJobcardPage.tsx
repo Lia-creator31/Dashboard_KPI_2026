@@ -3,7 +3,7 @@ import { departmentsData, Department } from '../data';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
-import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject } from '../lib/projectCandidates';
+import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, findCorpDrawingRelease } from '../lib/projectCandidates';
 import { ArrowLeft, FileSpreadsheet, Save, AlertTriangle, Check } from 'lucide-react';
 
 interface ImportJobcardPageProps {
@@ -193,13 +193,27 @@ function matchPerson(pic: string, pool: ParsedMember[]): ParsedMember | null {
 function parseIm4(wb: XLSX.WorkBook | null): ParsedMember[] {
   if (!wb) return [];
   try {
-    const sheetName = wb.SheetNames.find(s => s.toLowerCase().includes('education')) || wb.SheetNames[0];
-    const sheet = wb.Sheets[sheetName]; if (!sheet) return [];
-    const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+    const preferredOrder = [
+      ...wb.SheetNames.filter(s => s.toLowerCase().includes('list personil') || s.toLowerCase().includes('personil')),
+      ...wb.SheetNames.filter(s => s.toLowerCase().includes('education')),
+      ...wb.SheetNames,
+    ];
+    const uniqueSheets = Array.from(new Set(preferredOrder));
+    let rawRows: any[][] = [];
     let headerIdx = -1;
-    for (let r = 0; r < Math.min(15, rawRows.length); r++) {
-      const rowVals = (rawRows[r] || []).map(v => String(v).trim().toLowerCase());
-      if (rowVals.includes('nama') && (rowVals.includes('nip') || rowVals.includes('status') || rowVals.includes('jabatan'))) { headerIdx = r; break; }
+    for (const sName of uniqueSheets) {
+      const sheet = wb.Sheets[sName];
+      if (!sheet) continue;
+      const candRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+      for (let r = 0; r < Math.min(20, candRows.length); r++) {
+        const rowVals = (candRows[r] || []).map(v => String(v).trim().toLowerCase());
+        if (rowVals.includes('nama') && (rowVals.includes('nip') || rowVals.includes('status') || rowVals.includes('jabatan'))) {
+          rawRows = candRows;
+          headerIdx = r;
+          break;
+        }
+      }
+      if (headerIdx !== -1) break;
     }
     if (headerIdx === -1) return [];
     const headers = rawRows[headerIdx].map(v => String(v).trim().toLowerCase());
@@ -212,21 +226,40 @@ function parseIm4(wb: XLSX.WorkBook | null): ParsedMember[] {
     const results: ParsedMember[] = [];
     for (let r = headerIdx + 1; r < rawRows.length; r++) {
       const row = rawRows[r]; if (!row) continue;
-      const nama = String(row[namaCol] || '').trim();
-      if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') continue;
-      const nip = String(row[nipCol] || '').trim();
-      const statusRaw = String(row[statusCol] || '').trim();
-      const unit = String(row[unitCol] || '').trim();
-      const jabatan = String(row[jabatanCol] || '').trim();
-      if (jabatan.toLowerCase().includes('kepala divisi')) { currentDept = 'Div. Desain'; currentBiro = 'Div. Desain'; }
-      else if (jabatan.toLowerCase().includes('kepala departemen') || jabatan.toLowerCase().includes('kadep')) {
-        if (unit && unit.toLowerCase() !== 'nan') currentDept = unit; else currentDept = jabatan;
+      const nama = namaCol !== -1 ? String(row[namaCol] || '').trim() : '';
+      if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') {
+        const colA = String(row[0] || '').trim();
+        if (/^departemen\s+/i.test(colA)) {
+          currentDept = colA;
+          currentBiro = `Staf ${colA}`;
+        } else if (/^sekretariat\s+divisi/i.test(colA)) {
+          currentDept = 'Div. Desain';
+          currentBiro = 'Div. Desain';
+        }
+        continue;
+      }
+      const nip = nipCol !== -1 ? String(row[nipCol] ?? '').trim().replace(/\s+/g, '').replace(/\.0+$/, '') : '';
+      const statusRaw = statusCol !== -1 ? String(row[statusCol] || '').trim() : '';
+      const statusNorm = statusRaw.toLowerCase().includes('alih daya') ? 'Outsourcing' : (statusRaw || 'PKWTT');
+      const unit = unitCol !== -1 ? String(row[unitCol] || '').trim() : '';
+      const jabatan = jabatanCol !== -1 ? String(row[jabatanCol] || '').trim() : '';
+      const hasUnit = unit !== '' && unit.toLowerCase() !== 'nan';
+      if (jabatan.toLowerCase().includes('kepala divisi')) {
+        currentDept = 'Div. Desain';
+        currentBiro = 'Div. Desain';
+      } else if (jabatan.toLowerCase().includes('kepala departemen') || jabatan.toLowerCase().includes('kadep')) {
+        currentDept = hasUnit
+          ? unit
+          : jabatan
+              .replace(/^(plt\.?\s*)?(kepala\s+departemen|kadep)\s*/gi, 'Departemen ')
+              .replace(/\s+/g, ' ')
+              .trim();
         currentBiro = `Staf ${currentDept}`;
       } else if (jabatan.toLowerCase().includes('kepala biro') || jabatan.toLowerCase().includes('kabiro')) {
         currentBiro = jabatan.replace(/Kepala Biro/gi, 'Biro').replace(/Kabiro/gi, 'Biro').trim();
-        if (unit && unit.toLowerCase() !== 'nan') currentDept = unit;
+        if (hasUnit) currentDept = unit;
       }
-      results.push({ nama, nip, status: statusRaw || 'PKWTT', jabatan, biro: currentBiro, dept: currentDept });
+      results.push({ nama, nip, status: statusNorm, jabatan, biro: currentBiro, dept: currentDept });
     }
     return results;
   } catch { return []; }
@@ -579,31 +612,32 @@ export default function ImportJobcardPage({ user, onLogout, onBack }: ImportJobc
       });
 
       // Release otomatis dari Drawing Control (Google Drive), per proyek + nomor gambar + Rev
-      // Jika proyek adalah CORP2026:
-      // - bila ada kode proyek di deskripsi, baca proyek tersebut
-      // - bila tidak ada kode proyek di deskripsi, baca semua proyek Drive lalu cari nomor gambar satu per satu
+      // (Proyek CORP2026 = Type Drawing: NO DWG + DRAWING NAME harus sama, di proyek yang tertulis di deskripsi atau seluruh spreadsheet)
       const rowsByProject = new Map<string, DrawingControlRow[]>();
-      const baseProjs = fresh.map(r => resolveDrawingProject(r.project, r.taskName)).filter(p => p && !isCorpProject(p));
-      const hasUnresolvedCorp = fresh.some(r => isCorpProject(resolveDrawingProject(r.project, r.taskName)));
-      const projsToFetch = Array.from(new Set(hasUnresolvedCorp ? [...baseProjs, ...ALL_DRIVE_PROJECT_KEYS] : baseProjs));
+      const baseProjs = fresh
+        .filter(r => !isCorpProject(r.project))
+        .map(r => resolveDrawingProject(r.project, r.taskName))
+        .filter(p => p && !isCorpProject(p));
+      const projsToFetch = Array.from(new Set(baseProjs));
       await Promise.all(
         projsToFetch.map(async pr => {
           try { rowsByProject.set(pr, await fetchDrawingRows(pr)); } catch { rowsByProject.set(pr, []); }
         })
       );
       const releaseByKey = new Map<string, string>();
+      for (const r of fresh.filter(x => isCorpProject(x.project))) {
+        try {
+          const { release } = await findCorpDrawingRelease(r.taskName, r.rev, fetchDrawingRows);
+          if (release) releaseByKey.set(r.key, release);
+        } catch {}
+      }
       fresh.forEach(r => {
+        if (isCorpProject(r.project)) return;
         const effProj = resolveDrawingProject(r.project, r.taskName);
-        let rel = '';
         if (!isCorpProject(effProj)) {
-          rel = findReleaseDate(rowsByProject.get(effProj) || [], r.taskName, r.rev);
-        } else {
-          for (const p of ALL_DRIVE_PROJECT_KEYS) {
-            const hit = findReleaseDate(rowsByProject.get(p) || [], r.taskName, r.rev);
-            if (hit) { rel = hit; break; }
-          }
+          const rel = findReleaseDate(rowsByProject.get(effProj) || [], r.taskName, r.rev);
+          if (rel) releaseByKey.set(r.key, rel);
         }
-        if (rel) releaseByKey.set(r.key, rel);
       });
 
       const payloadOf = (r: ImportRow, withRev: boolean) => {

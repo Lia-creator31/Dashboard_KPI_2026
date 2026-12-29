@@ -5,8 +5,11 @@ import autoTable from 'jspdf-autotable';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 import { departmentsData } from '../data';
+
 import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
 import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check, Lock, Unlock } from 'lucide-react';
+import { projectCandidates, dedupeRows, resolveDrawingProject, findDrawingProjectInDescription, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, DrawingControlRow, parseDrawingControlDate, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS, findCorpDrawingRelease } from '../lib/projectCandidates';
+import { Building2, ArrowLeft, ChevronRight, RefreshCw, Users, Layers, ArrowUpDown, FileSpreadsheet, FileText, Clock, X, Pencil, Check, Lock } from 'lucide-react';
 import { getAllTimesheetData, getPersonMonthlyTimesheet, TIMESHEET_STORAGE_KEY, loadTimesheetFromDatabase, MONTH_ORDER, MonthTimesheetData } from '../lib/timesheetAccomplishment';
 
 interface KpiDashboardPageProps {
@@ -132,6 +135,23 @@ interface PersonScore {
     tsScore: number | null;
     finalScore: number | null;
   }[];
+<<<<<<< HEAD
+=======
+  releaseCardDetails: {
+    id: string;
+    kodeJc: string;
+    type: string;
+    isDrawing: boolean;
+    project: string;
+    taskName: string;
+    month: string;
+    endDate: string;
+    rev: string;
+    releaseDate: string;
+    score: number | null;
+    isReleased: boolean;
+  }[];
+>>>>>>> main
 }
 
 interface BiroScore {
@@ -531,13 +551,27 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
   const members: MemberRow[] = [];
   if (!wb) return { organic, outsourcing, members };
   try {
-    const sheetName = wb.SheetNames.find(s => s.toLowerCase().includes('education')) || wb.SheetNames[0];
-    const sheet = wb.Sheets[sheetName]; if (!sheet) return { organic, outsourcing, members };
-    const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+    const preferredOrder = [
+      ...wb.SheetNames.filter(s => s.toLowerCase().includes('list personil') || s.toLowerCase().includes('personil')),
+      ...wb.SheetNames.filter(s => s.toLowerCase().includes('education')),
+      ...wb.SheetNames,
+    ];
+    const uniqueSheets = Array.from(new Set(preferredOrder));
+    let rows: any[][] = [];
     let headerIdx = -1;
-    for (let r = 0; r < Math.min(15, rows.length); r++) {
-      const vals = (rows[r] || []).map(v => String(v).trim().toLowerCase());
-      if (vals.includes('nama') && (vals.includes('nip') || vals.includes('status') || vals.includes('jabatan'))) { headerIdx = r; break; }
+    for (const sName of uniqueSheets) {
+      const sheet = wb.Sheets[sName];
+      if (!sheet) continue;
+      const candRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+      for (let r = 0; r < Math.min(20, candRows.length); r++) {
+        const vals = (candRows[r] || []).map(v => String(v).trim().toLowerCase());
+        if (vals.includes('nama') && (vals.includes('nip') || vals.includes('status') || vals.includes('jabatan'))) {
+          rows = candRows;
+          headerIdx = r;
+          break;
+        }
+      }
+      if (headerIdx !== -1) break;
     }
     if (headerIdx === -1) return { organic, outsourcing, members };
     const headers = rows[headerIdx].map(v => String(v).trim().toLowerCase());
@@ -550,26 +584,51 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
     const seen = new Set<string>();
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r]; if (!row) continue;
+<<<<<<< HEAD
       const nama = String(row[namaCol] || '').trim();
       if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') continue;
       const nip = nipCol !== -1 ? String(row[nipCol] ?? '').trim().replace(/\s+/g, '').replace(/\.0+$/, '') : '';
       const unit = String(row[unitCol] || '').trim();
       const jabatan = String(row[jabatanCol] || '').trim();
+=======
+      const nama = namaCol !== -1 ? String(row[namaCol] || '').trim() : '';
+      if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') {
+        const colA = String(row[0] || '').trim();
+        if (/^departemen\s+/i.test(colA)) {
+          currentDept = colA;
+          currentBiro = `Staf ${colA}`;
+        } else if (/^sekretariat\s+divisi/i.test(colA)) {
+          currentDept = 'Div. Desain';
+          currentBiro = 'Div. Desain';
+        }
+        continue;
+      }
+      const nip = nipCol !== -1 ? String(row[nipCol] ?? '').trim().replace(/\s+/g, '').replace(/\.0+$/, '') : '';
+      const unit = unitCol !== -1 ? String(row[unitCol] || '').trim() : '';
+      const jabatan = jabatanCol !== -1 ? String(row[jabatanCol] || '').trim() : '';
+>>>>>>> main
       const jl = jabatan.toLowerCase();
       const hasUnit = unit !== '' && unit.toLowerCase() !== 'nan';
 
-      if (jl.includes('kepala divisi')) { currentDept = 'Div. Desain'; currentBiro = 'Div. Desain'; }
-      else if (jl.includes('kepala departemen') || jl.includes('kadep')) {
-        currentDept = hasUnit ? unit : jabatan;
+      if (jl.includes('kepala divisi')) {
+        currentDept = 'Div. Desain';
+        currentBiro = 'Div. Desain';
+      } else if (jl.includes('kepala departemen') || jl.includes('kadep')) {
+        currentDept = hasUnit
+          ? unit
+          : jabatan
+              .replace(/^(plt\.?\s*)?(kepala\s+departemen|kadep)\s*/gi, 'Departemen ')
+              .replace(/\s+/g, ' ')
+              .trim();
         currentBiro = `Staf ${currentDept}`;
       } else if (jl.includes('kepala biro') || jl.includes('kabiro')) {
         currentBiro = jabatan.replace(/Kepala Biro/gi, 'Biro').replace(/Kabiro/gi, 'Biro').trim();
         if (hasUnit) currentDept = unit;
       }
 
-      const status = String(row[statusCol] || '').trim().toLowerCase();
+      const status = statusCol !== -1 ? String(row[statusCol] || '').trim().toLowerCase() : '';
       const key = cleanText(nama);
-      if (status.includes('outsourcing')) {
+      if (status.includes('outsourcing') || status.includes('alih daya')) {
         outsourcing.add(key);
       } else {
         organic.add(key);
@@ -642,6 +701,15 @@ function writeSessionCache(key: string, payload: unknown) {
   } catch { /* abaikan jika kuota penuh */ }
 }
 
+<<<<<<< HEAD
+=======
+const parentExcelGlobUrls = import.meta.glob('../*.xlsx', {
+  query: '?url',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
+
+>>>>>>> main
 const IM4_PARSED_FILE = 'im4_parsed.json';
 const REALISASI_PARSED_FILE = 'realisasi_parsed.json';
 
@@ -778,9 +846,25 @@ async function loadRealisasiCached(force = false): Promise<{ excelMap: Map<strin
 async function loadIm4Workbook(): Promise<XLSX.WorkBook | null> {
   try {
     const { data, error } = await supabase.storage.from(MASTER_BUCKET).download('im4.xlsx');
-    if (!error && data) return XLSX.read(await data.arrayBuffer(), { type: 'array' });
-  } catch { /* lanjut ke fallback */ }
-  for (const p of ['/AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx']) {
+    if (error) {
+      console.error('Gagal download im4.xlsx dari Supabase Storage:', error);
+    } else if (data) {
+      const buf = await data.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      if (wb && wb.SheetNames.length > 0) return wb;
+      console.warn('im4.xlsx terunduh tetapi tidak memiliki sheet.');
+    }
+  } catch (err) {
+    console.error('Exception saat download im4.xlsx:', err);
+  }
+  const fallbackUrls: string[] = [];
+  Object.entries(parentExcelGlobUrls).forEach(([path, url]) => {
+    const p = path.toLowerCase();
+    if (p.includes('im4') || p.includes('drawing') || p.includes('akses')) fallbackUrls.push(url);
+  });
+  fallbackUrls.push('/AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx');
+  fallbackUrls.push('./AKSES AKUN IM4 UNTUK MENU DRAWING CONTROL (1).xlsx');
+  for (const p of fallbackUrls) {
     try {
       const res = await fetch(p);
       if (!res.ok) continue;
@@ -1008,6 +1092,26 @@ function scorePerson(
   const releaseDrawingPct = drawingTargets.length ? (drawingReleased / drawingTargets.length) * 100 : null;
   const nonReleaseDrawingPct = nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null;
   const b = avg([releaseDrawingPct, nonReleaseDrawingPct]);
+  const releaseCardDetails = targets.map(c => {
+    const isDwg = isDrawingType(c);
+    const effectiveReleaseDate = isDwg ? c.release : (c.releaseFinish || '');
+    const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(effectiveReleaseDate) || isoDateToMonthName(c.startDate);
+    const isReleased = isDwg ? c.release !== '' : isNonDrawingReleased(c);
+    return {
+      id: c.id,
+      kodeJc: c.kodeJc,
+      type: c.typeDrawing || 'Drawing',
+      isDrawing: isDwg,
+      project: c.project,
+      taskName: c.taskName,
+      month: mName || '-',
+      endDate: c.endDate || '',
+      rev: c.rev || '',
+      releaseDate: effectiveReleaseDate,
+      score: typeof c.score === 'number' && !isNaN(c.score) ? c.score : null,
+      isReleased,
+    };
+  });
 
   let kpi: number | null = null;
   if (a !== null && b !== null) kpi = WEIGHT_A * a + WEIGHT_B * b;
@@ -1031,6 +1135,10 @@ function scorePerson(
     efisiensiNonDrawingPct,
     efisiensiNonDrawingCount,
     efisiensiCardDetails,
+<<<<<<< HEAD
+=======
+    releaseCardDetails,
+>>>>>>> main
   };
 }
 
@@ -1348,6 +1456,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     personName: string;
     items: PersonScore['efisiensiCardDetails'];
   } | null>(null);
+<<<<<<< HEAD
+=======
+  const [releaseDetailModal, setReleaseDetailModal] = useState<{
+    kind: 'drawing' | 'non-drawing';
+    personName: string;
+    items: PersonScore['releaseCardDetails'];
+  } | null>(null);
+>>>>>>> main
   const [finalLock, setFinalLock] = useState<{ isFinal: boolean; lockedBy?: string; lockedAt?: string }>(() => {
     try {
       const saved = localStorage.getItem(FINAL_LOCK_STORAGE_KEY);
@@ -1420,6 +1536,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   }, [isKabiro, kabiroLocks, cleanUserNip, cleanUserNama, myKabiroBiroName]);
 
   const isMyKabiroLocked = !!myKabiroLockEntry;
+<<<<<<< HEAD
   const lockedKabiroCount = useMemo(
     () => Object.values(kabiroLocks).filter(e => e && e.isLocked).length,
     [kabiroLocks]
@@ -1430,16 +1547,39 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   // 2) Jika Rendal belum klik Final:
   //    - Rendal TETAP bisa mengedit seluruh nilai walau Kabiro sudah mengunci
   //    - Kabiro yang sudah mengunci (atau Biro yang sudah dikunci Kabiro-nya) TIDAK bisa mengedit
+=======
+
+  const isMyKabiroBiro = useCallback((biroName?: string): boolean => {
+    if (!isKabiro || !myKabiroBiroName || !biroName) return false;
+    return isBiroMatch(myKabiroBiroName, biroName);
+  }, [isKabiro, myKabiroBiroName]);
+
+  // Aturan izin edit di halaman KPI Dashboard:
+  // 1) Jika Rendal sudah klik Final -> Rendal maupun seluruh Kabiro TIDAK bisa edit apapun
+  // 2) Jika Rendal belum klik Final:
+  //    - Rendal TETAP bisa mengedit seluruh nilai walau Kabiro sudah klik Final di bironya
+  //    - Kabiro HANYA bisa mengedit di bironya masing-masing, dan setelah Kabiro klik Final maka Kabiro tidak bisa edit lagi
+>>>>>>> main
   const canEditBiro = useCallback((biroName?: string): boolean => {
     if (isFinalLocked) return false;
     if (isRendal) return true;
     if (isKabiro) {
+<<<<<<< HEAD
       if (isMyKabiroLocked) return false;
       if (biroName && getKabiroLockForBiro(biroName)) return false;
       return true;
     }
     return false;
   }, [isFinalLocked, isRendal, isKabiro, isMyKabiroLocked, getKabiroLockForBiro]);
+=======
+      if (!biroName || !isMyKabiroBiro(biroName)) return false;
+      if (isMyKabiroLocked) return false;
+      if (getKabiroLockForBiro(biroName)) return false;
+      return true;
+    }
+    return false;
+  }, [isFinalLocked, isRendal, isKabiro, isMyKabiroBiro, isMyKabiroLocked, getKabiroLockForBiro]);
+>>>>>>> main
 
   const refreshLockStatesFromStorage = useCallback(async () => {
     await Promise.all([
@@ -1847,7 +1987,12 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       }
 
       // Sinkronisasi otomatis tanggal Release dari Google Drive untuk kartu Drawing yang belum punya release
+<<<<<<< HEAD
       // (Khusus proyek CORP2026: kolom Release dibiarkan kosong dan tidak disinkronkan dari Google Drive)
+=======
+      // (Proyek CORP2026 Type Drawing: dicari di spreadsheet proyek yang tertulis di deskripsi, atau seluruh spreadsheet;
+      //  syaratnya NO DWG + DRAWING NAME harus sama)
+>>>>>>> main
       const missingRelease = rows.filter(r =>
         (r.typeDrawing || 'Drawing').trim().toLowerCase() === 'drawing' &&
         !isCorpProject(r.project) &&
@@ -1859,11 +2004,39 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       const shouldSyncDrive = forceRefresh || (Date.now() - lastSyncTs > DRIVE_SYNC_THROTTLE_MS);
       if (missingRelease.length > 0 && shouldSyncDrive) {
         sessionStorage.setItem(DRIVE_SYNC_KEY, String(Date.now()));
+<<<<<<< HEAD
         const targetProjOf = (r: JobCardRow) => resolveDrawingProject(r.project, r.taskName);
         const baseProjs = missingRelease.map(targetProjOf).filter(p => p && !isCorpProject(p));
         const projects = Array.from(new Set(baseProjs)).sort((a, b) =>
           (isKnownDriveProject(b) ? 1 : 0) - (isKnownDriveProject(a) ? 1 : 0)
         );
+=======
+        const corpMissing = missingRelease.filter(r => isCorpProject(r.project) && !(r as any).noJobcardDesc);
+        const normalMissing = missingRelease.filter(r => !isCorpProject(r.project));
+        const targetProjOf = (r: JobCardRow) => resolveDrawingProject(r.project, r.taskName);
+        const baseProjs = normalMissing.map(targetProjOf).filter(p => p && !isCorpProject(p));
+        const projects = Array.from(new Set(baseProjs)).sort((a, b) =>
+          (isKnownDriveProject(b) ? 1 : 0) - (isKnownDriveProject(a) ? 1 : 0)
+        );
+        const applyFound = async (found: Map<string, string>) => {
+          if (found.size === 0) return;
+          found.forEach((rel, id) => {
+            const card = missingRelease.find(x => x.id === id);
+            if (card) card.release = rel;
+          });
+          setCards(prev => prev.map(c => found.has(c.id) ? { ...c, release: found.get(c.id)! } : c));
+          const ids = Array.from(found.keys());
+          for (let j = 0; j < ids.length; j += 10) {
+            await Promise.all(ids.slice(j, j + 10).map(async id => {
+              const rel = found.get(id)!;
+              saveLocalRelease(id, rel);
+              if (!id.startsWith('realisasi-') && !id.startsWith('nojc-')) {
+                try { await supabase.from('job_cards').update({ release: rel }).eq('id', id); } catch {}
+              }
+            }));
+          }
+        };
+>>>>>>> main
         setTimeout(() => {
           (async () => {
             const rowsByProj = new Map<string, DrawingControlRow[]>();
@@ -1873,7 +2046,11 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 try { rowsByProj.set(p, await fetchDrawingRowsFor(p)); } catch { rowsByProj.set(p, []); }
               }));
               const batchFound = new Map<string, string>();
+<<<<<<< HEAD
               missingRelease.forEach(r => {
+=======
+              normalMissing.forEach(r => {
+>>>>>>> main
                 if (r.release || batchFound.has(r.id)) return;
                 const effProj = targetProjOf(r);
                 if (!isCorpProject(effProj)) {
@@ -1882,6 +2059,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   if (rel) batchFound.set(r.id, rel);
                 }
               });
+<<<<<<< HEAD
               if (batchFound.size > 0) {
                 batchFound.forEach((rel, id) => {
                   const card = missingRelease.find(x => x.id === id);
@@ -1900,6 +2078,19 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 }
               }
             }
+=======
+              await applyFound(batchFound);
+            }
+            const corpFound = new Map<string, string>();
+            for (const r of corpMissing) {
+              if (r.release) continue;
+              try {
+                const { release } = await findCorpDrawingRelease(r.taskName, r.rev || '0', fetchDrawingRowsFor);
+                if (release) corpFound.set(r.id, release);
+              } catch {}
+            }
+            await applyFound(corpFound);
+>>>>>>> main
           })();
         }, 1200);
       }
@@ -2203,6 +2394,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     } catch {}
   };
 
+<<<<<<< HEAD
   const handleUnlockFinalLock = async () => {
     if (!isRendal || !isFinalLocked) return;
     if (!window.confirm('Buka kunci FINAL KPI Dashboard (Unlock)?')) {
@@ -2266,6 +2458,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     if (!isKabiro || isFinalLocked || isMyKabiroLocked) return;
     const labelBiro = myKabiroBiroName ? ` (${myKabiroBiroName})` : '';
     if (!window.confirm(`Kunci penilaian KPI untuk Kabiro ${user.nama}${labelBiro}?\n\nSetelah dikunci, Anda tidak dapat lagi mengedit nilai di halaman KPI Dashboard (Rendal masih dapat mengedit sebelum ditandai Final).`)) {
+=======
+  const handleLockKabiro = async () => {
+    if (!isKabiro || isFinalLocked || isMyKabiroLocked) return;
+    if (!myKabiroBiroName) {
+      alert('Biro Anda belum terdeteksi dari data master IM4. Muat ulang data terlebih dahulu.');
+      return;
+    }
+    if (!window.confirm(`Tandai KPI untuk "${myKabiroBiroName}" sebagai FINAL oleh Kabiro (${user.nama})?\n\nSetelah di-Final, Anda tidak dapat lagi mengedit nilai di biro ini (Rendal masih dapat mengedit sebelum Final Rendal).`)) {
+>>>>>>> main
       return;
     }
     setEditingScoreId(null);
@@ -2527,6 +2728,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               </button>
             )}
             {isRendal && (
+<<<<<<< HEAD
               <>
                 <button
                   onClick={handleToggleFinalLock}
@@ -2577,6 +2779,36 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     : isMyKabiroLocked
                       ? `Sudah dikunci oleh ${myKabiroLockEntry?.lockedBy || user.nama} — Kabiro tidak bisa mengedit (Rendal masih dapat mengedit sebelum Final)`
                       : `Kunci penilaian KPI Kabiro${myKabiroBiroName ? ` (${myKabiroBiroName})` : ''}`
+=======
+              <button
+                onClick={handleToggleFinalLock}
+                disabled={isFinalLocked}
+                title={
+                  isFinalLocked
+                    ? `KPI sudah Final${finalLock.lockedBy ? ` oleh ${finalLock.lockedBy}` : ''} — Rendal & Kabiro tidak bisa mengedit`
+                    : 'Tandai KPI sebagai Final (kunci edit untuk Rendal & seluruh Kabiro)'
+                }
+                className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
+                  isFinalLocked
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
+                    : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{isFinalLocked ? 'FINAL (Terkunci)' : 'Final'}</span>
+              </button>
+            )}
+            {isKabiro && (!activeBiro || isMyKabiroBiro(activeBiro.name)) && (
+              <button
+                onClick={handleLockKabiro}
+                disabled={isFinalLocked || isMyKabiroLocked || !myKabiroBiroName}
+                title={
+                  isFinalLocked
+                    ? `KPI sudah di-Final oleh Rendal${finalLock.lockedBy ? ` (${finalLock.lockedBy})` : ''} — Rendal & Kabiro tidak bisa mengedit`
+                    : isMyKabiroLocked
+                      ? `Biro ${myKabiroBiroName || 'Anda'} sudah di-Final oleh ${myKabiroLockEntry?.lockedBy || user.nama} — Kabiro tidak bisa mengedit (Rendal masih dapat mengedit sebelum Final Rendal)`
+                      : `Final penilaian KPI khusus ${myKabiroBiroName || 'Biro Anda'}`
+>>>>>>> main
                 }
                 className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
                   isFinalLocked
@@ -2588,7 +2820,15 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               >
                 <Lock className="w-3.5 h-3.5" />
                 <span>
+<<<<<<< HEAD
                   {isFinalLocked ? 'FINAL (Terkunci)' : isMyKabiroLocked ? 'Terkunci' : 'Kunci'}
+=======
+                  {isFinalLocked
+                    ? 'FINAL Rendal (Terkunci)'
+                    : isMyKabiroLocked
+                      ? 'FINAL Biro (Terkunci)'
+                      : `Final${myKabiroBiroName ? ` (${myKabiroBiroName})` : ''}`}
+>>>>>>> main
                 </span>
               </button>
             )}
@@ -2862,6 +3102,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-sm text-white">{b.name}</span>
                         {bLock && (
+<<<<<<< HEAD
                           <span className="inline-flex items-center gap-1.5">
                             <span
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30"
@@ -2881,6 +3122,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                                 Unlock
                               </button>
                             )}
+=======
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                            title={`Sudah di-Final oleh Kabiro ${bLock.lockedBy}`}
+                          >
+                            <Lock className="w-2.5 h-2.5" />
+                            Final Kabiro
+>>>>>>> main
                           </span>
                         )}
                       </div>
@@ -2926,7 +3175,41 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
             <ProjectBarChart key={`biro-${activeBiro.id}`} className="lg:col-span-7" title={`KPI per proyek — ${activeBiro.name}`} rows={biroProjects} />
 
             <div className="lg:col-span-12 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
-              <h2 className="text-sm font-bold text-white flex items-center gap-2"><Users className="w-4 h-4 text-blue-400" /> Skor KPI per personel ({activeBiro.persons.length})</h2>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <h2 className="text-sm font-bold text-white flex items-center gap-2"><Users className="w-4 h-4 text-blue-400" /> Skor KPI per personel ({activeBiro.persons.length})</h2>
+                {isKabiro && isMyKabiroBiro(activeBiro.name) && (
+                  <button
+                    type="button"
+                    onClick={handleLockKabiro}
+                    disabled={isFinalLocked || isMyKabiroLocked}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
+                      isFinalLocked
+                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/40 cursor-not-allowed'
+                        : isMyKabiroLocked
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 cursor-not-allowed'
+                          : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow'
+                    }`}
+                    title={
+                      isFinalLocked
+                        ? 'Sudah di-Final oleh Rendal'
+                        : isMyKabiroLocked
+                          ? `Biro ini sudah Anda Final (${myKabiroLockEntry?.lockedBy || user.nama})`
+                          : `Tandai KPI ${activeBiro.name} sebagai Final`
+                    }
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>
+                      {isFinalLocked ? 'FINAL Rendal (Terkunci)' : isMyKabiroLocked ? 'FINAL Biro (Terkunci)' : 'Final Biro Ini'}
+                    </span>
+                  </button>
+                )}
+                {isKabiro && !isMyKabiroBiro(activeBiro.name) && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700">
+                    <Lock className="w-3 h-3" />
+                    Hanya lihat (Bukan Biro Anda)
+                  </span>
+                )}
+              </div>
               {activeBiro.persons.length === 0 && (
                 <div className="text-xs text-slate-500 italic py-4 text-center">Belum ada anggota di biro ini.</div>
               )}
@@ -3027,24 +3310,42 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 </div>
                 {activePerson.targetRev0 > 0 && (
                   <div className="w-full pt-2.5 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2.5">
-                    <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setReleaseDetailModal({
+                        kind: 'drawing',
+                        personName: activePerson.name,
+                        items: activePerson.releaseCardDetails.filter(d => d.isDrawing),
+                      })}
+                      className="bg-slate-950 border border-slate-800 hover:border-amber-500/60 hover:bg-amber-500/5 rounded-xl px-3 py-2.5 transition cursor-pointer text-center"
+                      title="Klik untuk melihat detail status Release tiap jobcard Drawing"
+                    >
                       <div className="text-slate-400 text-xs font-semibold">Drawing</div>
                       <div className="font-mono text-xl font-extrabold text-amber-400 mt-0.5">
                         {activePerson.releaseDrawingPct !== null ? `${Math.round(activePerson.releaseDrawingPct * 10) / 10}%` : '-'}
                       </div>
                       <div className="text-xs text-slate-500 font-mono mt-0.5">
-                        {activePerson.releaseDrawingReleased}/{activePerson.releaseDrawingTotal} (Drawing)
+                        {activePerson.releaseDrawingReleased}/{activePerson.releaseDrawingTotal} · Detail
                       </div>
-                    </div>
-                    <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReleaseDetailModal({
+                        kind: 'non-drawing',
+                        personName: activePerson.name,
+                        items: activePerson.releaseCardDetails.filter(d => !d.isDrawing),
+                      })}
+                      className="bg-slate-950 border border-slate-800 hover:border-purple-500/60 hover:bg-purple-500/5 rounded-xl px-3 py-2.5 transition cursor-pointer text-center"
+                      title="Klik untuk melihat detail status Release tiap jobcard Non Drawing"
+                    >
                       <div className="text-slate-400 text-xs font-semibold">Non Drawing</div>
                       <div className="font-mono text-xl font-extrabold text-purple-400 mt-0.5">
                         {activePerson.nonReleaseDrawingPct !== null ? `${Math.round(activePerson.nonReleaseDrawingPct * 10) / 10}%` : '-'}
                       </div>
                       <div className="text-xs text-slate-500 font-mono mt-0.5">
-                        {activePerson.nonReleaseDrawingReleased}/{activePerson.nonReleaseDrawingTotal} (Non-Dwg)
+                        {activePerson.nonReleaseDrawingReleased}/{activePerson.nonReleaseDrawingTotal} · Detail
                       </div>
-                    </div>
+                    </button>
                   </div>
                 )}
               </div>
@@ -3393,6 +3694,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     <Lock className="w-3 h-3" />
                     FINAL — Terkunci untuk Rendal &amp; Kabiro
                   </span>
+<<<<<<< HEAD
                 ) : getKabiroLockForBiro(activePerson.biro) ? (
                   <div className="inline-flex items-center gap-2 flex-wrap">
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
@@ -3417,6 +3719,34 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                     <Lock className="w-3 h-3" />
                     Terkunci — Anda sudah mengunci penilaian KPI
+=======
+                ) : isKabiro && !isMyKabiroBiro(activePerson.biro) ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700">
+                    <Lock className="w-3 h-3" />
+                    Hanya lihat (Bukan Biro Anda)
+                  </span>
+                ) : getKabiroLockForBiro(activePerson.biro) ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    <Lock className="w-3 h-3" />
+                    {isRendal
+                      ? `Sudah di-Final Kabiro (${getKabiroLockForBiro(activePerson.biro)?.lockedBy}) — Rendal tetap dapat mengedit`
+                      : `FINAL Biro oleh Kabiro (${getKabiroLockForBiro(activePerson.biro)?.lockedBy}) — Terkunci`}
+                  </span>
+                ) : isKabiro && isMyKabiroBiro(activePerson.biro) && !isMyKabiroLocked ? (
+                  <button
+                    type="button"
+                    onClick={handleLockKabiro}
+                    className="px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition bg-amber-600 hover:bg-amber-500 text-white border-amber-500 cursor-pointer shadow"
+                    title={`Tandai KPI ${activePerson.biro} sebagai Final`}
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Final Biro Ini</span>
+                  </button>
+                ) : isKabiro && isMyKabiroLocked ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    <Lock className="w-3 h-3" />
+                    FINAL Biro — Anda sudah melakukan Final
+>>>>>>> main
                   </span>
                 ) : null}
               </div>
@@ -3976,6 +4306,109 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         </div>
       )}
 
+<<<<<<< HEAD
+=======
+      {/* Modal Detail Release Drawing Tiap Jobcard (Drawing / Non Drawing) */}
+      {releaseDetailModal && (() => {
+        const releasedCount = releaseDetailModal.items.filter(i => i.isReleased).length;
+        const totalCount = releaseDetailModal.items.length;
+        const pct = totalCount > 0 ? Math.round((releasedCount / totalCount) * 1000) / 10 : null;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setReleaseDetailModal(null)}
+          >
+            <div
+              className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+                <div>
+                  <h3 className="text-sm font-bold text-white">
+                    Detail Release Drawing — {releaseDetailModal.kind === 'drawing' ? 'Drawing' : 'Non Drawing'}
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    {releaseDetailModal.personName} · {releasedCount}/{totalCount} Release{pct !== null ? ` (${pct}%)` : ''}
+                  </p>
+                </div>
+                <button onClick={() => setReleaseDetailModal(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 overflow-auto flex-1">
+                {releaseDetailModal.items.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500 italic">
+                    Tidak ada jobcard {releaseDetailModal.kind === 'drawing' ? 'Drawing' : 'Non Drawing'}.
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-800">
+                        <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
+                        <th className="py-2 px-2.5">Type</th>
+                        <th className="py-2 px-2.5">Proyek</th>
+                        <th className="py-2 px-2.5">Deskripsi</th>
+                        <th className="py-2 px-2.5">Bulan</th>
+                        <th className="py-2 px-2.5">Plan Finish</th>
+                        {releaseDetailModal.kind === 'drawing' ? (
+                          <th className="py-2 px-2.5 text-center">Rev</th>
+                        ) : (
+                          <th className="py-2 px-2.5 text-right">Score</th>
+                        )}
+                        <th className="py-2 px-2.5">
+                          {releaseDetailModal.kind === 'drawing' ? 'Release Date' : 'Release Finish'}
+                        </th>
+                        <th className="py-2 px-2.5 text-center">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 text-slate-300">
+                      {releaseDetailModal.items.map(item => (
+                        <tr key={item.id} className="hover:bg-slate-950/50">
+                          <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{item.kodeJc || '-'}</td>
+                          <td className="py-2 px-2.5 text-[11px]">{item.type}</td>
+                          <td className="py-2 px-2.5 text-emerald-400 font-mono">{item.project}</td>
+                          <td className="py-2 px-2.5 text-slate-200 max-w-[220px] truncate" title={item.taskName}>{item.taskName}</td>
+                          <td className="py-2 px-2.5 text-slate-400">{item.month}</td>
+                          <td className="py-2 px-2.5 font-mono text-slate-400">{item.endDate || '-'}</td>
+                          {releaseDetailModal.kind === 'drawing' ? (
+                            <td className="py-2 px-2.5 text-center font-mono text-slate-300">{item.rev !== '' ? item.rev : '-'}</td>
+                          ) : (
+                            <td className="py-2 px-2.5 text-right font-mono text-cyan-300">
+                              {item.score !== null ? `${item.score}%` : '-'}
+                            </td>
+                          )}
+                          <td className="py-2 px-2.5 font-mono text-slate-300">{item.releaseDate || '-'}</td>
+                          <td className="py-2 px-2.5 text-center">
+                            {item.isReleased ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                                Release
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30">
+                                Belum Release
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex justify-end">
+                <button
+                  onClick={() => setReleaseDetailModal(null)}
+                  className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+>>>>>>> main
       {/* Modal Hold Jobcard & Isi Score */}
       {holdingCard && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-sm">
