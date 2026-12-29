@@ -1826,24 +1826,6 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     }
   };
 
-  const handleReturnTimesheetToDraft = async (ts: { id: string; code: string; user_name: string }) => {
-    if (!confirm(`Kembalikan timesheet ${ts.code} milik ${ts.user_name} ke status Draft agar dapat direvisi oleh outsourcing?`)) return;
-    setUpdatingTimesheetId(ts.id);
-    try {
-      const { error } = await supabase
-        .from('outsourcing_timesheets')
-        .update({ status: 'Draft' })
-        .eq('id', ts.id);
-      if (error) throw error;
-      setSubconTimesheets(prev => prev.filter(item => item.id !== ts.id));
-      alert(`Timesheet ${ts.code} dikembalikan ke status Draft.`);
-    } catch (err: any) {
-      alert('Gagal mengembalikan timesheet: ' + (err?.message || 'Error'));
-    } finally {
-      setUpdatingTimesheetId(null);
-    }
-  };
-
   const organicBiroTasks = useMemo(() => {
     if (!selectedFormBiro?.biroName) return [];
     return currentActiveBiroTasks.filter(t => 
@@ -2809,26 +2791,15 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                 Detail
                               </button>
                               {ts.status === 'Submitted' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleReturnTimesheetToDraft(ts)}
-                                    className="px-3 py-1.5 rounded-lg bg-rose-600/15 hover:bg-rose-600/25 text-rose-300 border border-rose-500/30 text-xs font-semibold cursor-pointer transition disabled:opacity-50"
-                                    title="Kembalikan ke Draft agar bisa direvisi outsourcing"
-                                  >
-                                    Kembalikan
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleApproveTimesheet(ts)}
-                                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer shadow transition disabled:opacity-50"
-                                  >
-                                    <Check className="w-3.5 h-3.5" />
-                                    {isBusy ? 'Memproses...' : 'Approve'}
-                                  </button>
-                                </>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleApproveTimesheet(ts)}
+                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer shadow transition disabled:opacity-50"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  {isBusy ? 'Memproses...' : 'Approve'}
+                                </button>
                               )}
                             </div>
                           </div>
