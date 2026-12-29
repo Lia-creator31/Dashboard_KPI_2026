@@ -6,7 +6,7 @@ import { parseUploadedTimesheetFolder } from '../lib/timesheetAccomplishment';
 import { UserSession } from '../App';
 const KpiDashboardPage = React.lazy(() => import('./KpiDashboardPage')); 
 import RekapAbsensiDivisiPage, { DivisiGroup } from './RekapAbsensiDivisiPage';
-import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, TASK_TYPE_OPTIONS, calculatePlanFinish, calculateRealJoFromReleaseFinish, findDrawingPlanInfo } from '../lib/projectCandidates';
+import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, TASK_TYPE_OPTIONS, calculatePlanFinish, calculateRealJoFromReleaseFinish, findDrawingPlanInfo, findCorpDrawingRelease } from '../lib/projectCandidates';
 import { syncRealisasiToJobCards } from '../lib/realisasiSync';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
@@ -2161,9 +2161,10 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       return;
     }
     const all = ([] as TaskItem[]).concat(...Object.values(manualTasks));
-    // Khusus proyek CORP2026: kolom Release dibiarkan kosong dan tidak diisi otomatis dari Google Drive
+    const isDrawingTask = (t: TaskItem) => String(t.type || 'Drawing').trim().toLowerCase() === 'drawing';
+    // Khusus proyek CORP2026: hanya Type Drawing yang dicari ke Drawing Control (NO DWG + DRAWING NAME harus sama)
     const todo = all.filter(t =>
-      !isCorpProject(t.project) &&
+      (!isCorpProject(t.project) || isDrawingTask(t)) &&
       (t.project || t.taskName) && t.taskName &&
       !/^\d{4}-\d{2}-\d{2}$/.test(parseToStandardDate(t.release)) &&
       (retryAll || !autoTried.current.has(`${t.id}|${t.rev || '0'}`)));
@@ -2171,8 +2172,10 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
     autoRunning.current = true;
     let totalFound = 0;
     try {
+      const corpTodo = todo.filter(t => isCorpProject(t.project));
+      const normalTodo = todo.filter(t => !isCorpProject(t.project));
       const targetProjOf = (t: TaskItem) => resolveDrawingProject(t.project, t.taskName);
-      const baseProjs = todo.map(targetProjOf).filter(p => p && !isCorpProject(p));
+      const baseProjs = normalTodo.map(targetProjOf).filter(p => p && !isCorpProject(p));
       const projects = Array.from(new Set(baseProjs)).sort((a, b) =>
         (isKnownDriveProject(b) ? 1 : 0) - (isKnownDriveProject(a) ? 1 : 0)
       );
@@ -2184,7 +2187,7 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
           try { rowsByProject.set(p, await fetchDrawingRowsFor(p)); } catch { rowsByProject.set(p, []); }
         }));
         const batchFound = new Map<string, string>();
-        todo.forEach(t => {
+        normalTodo.forEach(t => {
           if (foundSoFar.has(t.id)) return;
           const effProj = targetProjOf(t);
           if (!isCorpProject(effProj)) {
@@ -2208,6 +2211,36 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
             const updated = { ...prev };
             Object.keys(updated).forEach(k => {
               updated[k] = updated[k].map(t => batchFound.has(t.id) ? { ...t, release: batchFound.get(t.id)! } : t);
+            });
+            return updated;
+          });
+        }
+      }
+
+      // CORP2026 (Drawing): cari di spreadsheet proyek yang tertulis di deskripsi, atau di seluruh spreadsheet bila tidak ada
+      if (corpTodo.length > 0) {
+        const corpFound = new Map<string, string>();
+        for (const t of corpTodo) {
+          autoTried.current.add(`${t.id}|${t.rev || '0'}`);
+          try {
+            const { release } = await findCorpDrawingRelease(t.taskName, t.rev || '0', fetchDrawingRowsFor);
+            if (release) corpFound.set(t.id, release);
+          } catch {}
+        }
+        if (corpFound.size > 0) {
+          totalFound += corpFound.size;
+          const ids = Array.from(corpFound.keys());
+          for (let j = 0; j < ids.length; j += 10) {
+            await Promise.all(ids.slice(j, j + 10).map(async id => {
+              const rel = corpFound.get(id)!;
+              saveLocalRelease(id, rel);
+              try { await supabase.from('job_cards').update({ release: rel }).eq('id', id); } catch {}
+            }));
+          }
+          setManualTasks(prev => {
+            const updated = { ...prev };
+            Object.keys(updated).forEach(k => {
+              updated[k] = updated[k].map(t => corpFound.has(t.id) ? { ...t, release: corpFound.get(t.id)! } : t);
             });
             return updated;
           });
@@ -2615,8 +2648,15 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       });
 
       // Ambil juga Release dari Drawing Control (Google Drive) untuk proyek non-CORP2026
-      // (Khusus proyek CORP2026: kolom Release dikosongkan dan tidak dicari ke proyek lain di Google Drive)
+      // (Proyek CORP2026 dicari terpisah: NO DWG + DRAWING NAME harus sama)
       const groupsArr = Array.from(taskGroups.values());
+      const corpReleaseByGroup = new Map<string, string>();
+      for (const g of groupsArr.filter(x => isCorpProject(x.project))) {
+        try {
+          const { release } = await findCorpDrawingRelease(g.taskName, g.rev, fetchDrawingRowsFor);
+          if (release) corpReleaseByGroup.set(`${cleanText(g.pic)}|${cleanText(g.kodeJc)}`, release);
+        } catch {}
+      }
       const baseProjs = groupsArr
         .filter(g => !isCorpProject(g.project))
         .map(g => resolveDrawingProject(g.project, g.taskName))
@@ -2668,11 +2708,13 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
         return found ? found.id : biroList[0].id;
       };
 
-      // 3. Insert data baru ke job_cards (beserta tanggal Release dari Drive / data sebelumnya, kecuali CORP2026 selalu dikosongkan)
+      // 3. Insert data baru ke job_cards (beserta tanggal Release dari Drive / data sebelumnya)
       const payloads = Array.from(taskGroups.values()).map(g => {
         const joStr = g.hasPlanJo && g.maxPlanJo > 0 ? String(fmtNum(g.maxPlanJo)) : (g.hasPlanJo ? String(fmtNum(g.maxPlanJo)) : '');
         let releaseVal = '';
-        if (!isCorpProject(g.project)) {
+        if (isCorpProject(g.project)) {
+          releaseVal = corpReleaseByGroup.get(`${cleanText(g.pic)}|${cleanText(g.kodeJc)}`) || '';
+        } else {
           const effProj = resolveDrawingProject(g.project, g.taskName);
           const driveRel = !isCorpProject(effProj)
             ? findReleaseInRows(driveRowsByProj.get(effProj) || [], g.taskName, g.rev)
@@ -3044,10 +3086,17 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       || editingTask.taskName !== combinedTaskName
       || String(editingTask.rev || '0') !== revVal;
     if (keyChanged) {
-      const effProj = resolveDrawingProject(editFormData.project, combinedTaskName);
-      const cached = drawingControlMap[cleanText(effProj)];
-      const rows = cached && cached.length > 0 ? cached : await fetchDrawingRowsFor(effProj);
-      releaseVal = findReleaseInRows(rows, combinedTaskName, revVal);
+      const typeForEdit = String(editFormData.type || editingTask.type || 'Drawing').trim().toLowerCase();
+      if (isCorpProject(editFormData.project)) {
+        releaseVal = typeForEdit === 'drawing'
+          ? (await findCorpDrawingRelease(combinedTaskName, revVal, fetchDrawingRowsFor)).release
+          : '';
+      } else {
+        const effProj = resolveDrawingProject(editFormData.project, combinedTaskName);
+        const cached = drawingControlMap[cleanText(effProj)];
+        const rows = cached && cached.length > 0 ? cached : await fetchDrawingRowsFor(effProj);
+        releaseVal = findReleaseInRows(rows, combinedTaskName, revVal);
+      }
     }
     const trimmedKodeJc = (editFormData.kodeJc || '').replace(/\s+/g, ' ').trim().toUpperCase();
     const hpEntry = trimmedKodeJc ? hourPlannerMap[cleanText(trimmedKodeJc)] : undefined;
@@ -3485,6 +3534,20 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   };
 
   const handleSyncReleaseFromDrive = async (task: TaskItem) => {
+    if (isCorpProject(task.project)) {
+      if (String(task.type || 'Drawing').trim().toLowerCase() !== 'drawing') {
+        alert('Proyek CORP2026 hanya disinkronkan ke Drawing Control untuk Type Drawing.');
+        return;
+      }
+      const { release, project } = await findCorpDrawingRelease(task.taskName, task.rev || '0', fetchDrawingRowsFor);
+      if (release) {
+        await handleQuickSaveRelease(task.id, release);
+        alert(`Berhasil sinkronisasi dari Google Drive (${project}): ${formatDisplayDate(release)}`);
+      } else {
+        alert(`Tidak ditemukan NO DWG + DRAWING NAME yang sama dengan FINISH DATE terisi di Drawing Control (${project || 'semua spreadsheet'}) untuk "${task.taskName}" Rev ${task.rev || '0'}.`);
+      }
+      return;
+    }
     const effProj = resolveDrawingProject(task.project, task.taskName);
     const projectsToTry = (!isCorpProject(effProj) && effProj) ? [effProj] : ALL_DRIVE_PROJECT_KEYS;
     for (const proj of projectsToTry) {
@@ -3551,7 +3614,11 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       }
       const revVal = (formData.rev && formData.rev.trim() !== '') ? formData.rev.trim() : '0';
       let releaseVal = '';
-      if (formData.kodeProyek && combinedTaskName) {
+      if (formData.kodeProyek && combinedTaskName && isCorpProject(formData.kodeProyek)) {
+        if ((formData.type || 'Drawing').trim().toLowerCase() === 'drawing') {
+          releaseVal = (await findCorpDrawingRelease(combinedTaskName, revVal, fetchDrawingRowsFor)).release;
+        }
+      } else if (formData.kodeProyek && combinedTaskName) {
         const effProj = resolveDrawingProject(formData.kodeProyek, combinedTaskName);
         const cp = cleanText(effProj);
         const cached = drawingControlMap[cp];
