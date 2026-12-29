@@ -3,14 +3,14 @@ import { departmentsData, Department } from '../data';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
-import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, findDrawingPlanInfo, calculatePlanFinish, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS } from '../lib/projectCandidates';
+import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, splitTaskToDrawingParts, combineDrawingParts, getFormDriveProjectOptions, fetchDrawingControlRowsForProject, DrawingControlRow, findDrawingPlanInfo, calculatePlanFinish, calculateRealJoFromReleaseFinish, TASK_TYPE_OPTIONS, findCorpDrawingRelease } from '../lib/projectCandidates';
 import { syncRealisasiToJobCards, sameNameFuzzy } from '../lib/realisasiSync';
-import KpiDashboardPage from './KpiDashboardPage';
+const KpiDashboardPage = React.lazy(() => import('./KpiDashboardPage')); 
 import { DeptWeeklyTimeOffPanel, CutiSakitPanel, fetchSisaCuti, SisaCutiData, getKadepForDept, isPimpinanDivDept } from './RendalPage';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
   Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles, Search, TrendingUp,
-  Users, FileSpreadsheet, Lock
+  Users, FileSpreadsheet, Lock, RefreshCw
 } from 'lucide-react';
 
 const excelGlobUrls = import.meta.glob('./*.xlsx', {
@@ -575,8 +575,35 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   // Subkon State
   const [subconSelectedDept, setSubconSelectedDept] = useState<Department | null>(null);
   const [subconSelectedBiro, setSubconSelectedBiro] = useState<string | null>(null);
-  const [subconPageMode, setSubconPageMode] = useState<'members' | 'form' | 'release'>('members');
+  const [subconPageMode, setSubconPageMode] = useState<'members' | 'form' | 'release' | 'approval'>('members');
   const [subconSearch, setSubconSearch] = useState('');
+  const [subconTimesheets, setSubconTimesheets] = useState<{
+    id: string;
+    code: string;
+    user_id: string;
+    user_name: string;
+    date_start: string;
+    date_end: string;
+    unit_kerja: string;
+    divisi: string;
+    status: string;
+    created_at?: string;
+    lines: {
+      id: string;
+      timesheet_id: string;
+      date: string;
+      work_order_id?: string | null;
+      work_order_code?: string | null;
+      description?: string | null;
+      effective_hours: number;
+      overtime_hours: number;
+      day?: string | null;
+    }[];
+  }[]>([]);
+  const [isLoadingSubconTimesheets, setIsLoadingSubconTimesheets] = useState(false);
+  const [updatingTimesheetId, setUpdatingTimesheetId] = useState<string | null>(null);
+  const [expandedTimesheetIds, setExpandedTimesheetIds] = useState<Record<string, boolean>>({});
+  const [timesheetStatusFilter, setTimesheetStatusFilter] = useState<'Submitted' | 'Approved' | 'all'>('Submitted');
   
   // State Data Master (Excel & Time Off)
   const [jobcardWorkbook, setJobcardWorkbook] = useState<XLSX.WorkBook | null>(null);
@@ -750,22 +777,43 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const realisasiMap = useMemo(() => {
     const map = new Map<string, number>();
     if (!realisasiWorkbook) return map;
+    const isAllowedState = (row: any[], cState: number, cTsState: number): boolean => {
+      if (cState === -1 && cTsState === -1) return true;
+      const vals: string[] = [];
+      if (cState !== -1) {
+        const v = String(row[cState] ?? '').trim().toLowerCase();
+        if (v && v !== 'nan') vals.push(v);
+      }
+      if (cTsState !== -1) {
+        const v = String(row[cTsState] ?? '').trim().toLowerCase();
+        if (v && v !== 'nan') vals.push(v);
+      }
+      if (vals.length === 0) return true;
+      return vals.every(s => s === 'approved' || s === 'draft');
+    };
     try {
       realisasiWorkbook.SheetNames.forEach(sheetName => {
         const sheet = realisasiWorkbook.Sheets[sheetName]; if (!sheet) return;
         const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }); if (rawRows.length === 0) return;
-        let headerIdx = -1, jobcardCol = -1, effCol = -1, otCol = -1;
+        let headerIdx = -1, jobcardCol = -1, effCol = -1, otCol = -1, cState = -1, cTsState = -1;
         for (let r = 0; r < Math.min(5, rawRows.length); r++) {
-          const row = (rawRows[r] || []).map(v => String(v).trim().toLowerCase());
+          const row = (rawRows[r] || []).map(v => String(v).replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ').trim().toLowerCase());
           let jcIdx = row.findIndex(c => c === 'work order/job card/display name' || c === 'job card/display name' || c === 'jobcard/display name');
+          if (jcIdx === -1) jcIdx = row.findIndex(c => c.includes('jobcard') && !c.includes('task') && !c.includes('state'));
           if (jcIdx === -1) jcIdx = row.findIndex(c => c.includes('jobcard'));
           const eIdx = row.findIndex(c => c.includes('effective'));
           const oIdx = row.findIndex(c => c.includes('overtime'));
-          if (jcIdx !== -1 && (eIdx !== -1 || oIdx !== -1)) { headerIdx = r; jobcardCol = jcIdx; effCol = eIdx; otCol = oIdx; break; }
+          if (jcIdx !== -1 && (eIdx !== -1 || oIdx !== -1)) {
+            headerIdx = r; jobcardCol = jcIdx; effCol = eIdx; otCol = oIdx;
+            cState = row.findIndex(c => c === 'state');
+            cTsState = row.findIndex(c => c === 'project timesheet/state' || c === 'timesheet/state');
+            break;
+          }
         }
         if (jobcardCol === -1) jobcardCol = 16; if (effCol === -1) effCol = 11; if (otCol === -1) otCol = 12;
         for (let r = Math.max(headerIdx + 1, 1); r < rawRows.length; r++) {
           const row = rawRows[r]; if (!row) continue;
+          if (!isAllowedState(row, cState, cTsState)) continue;
           const rawJc = String(row[jobcardCol] || '').trim();
           if (!rawJc || rawJc.toLowerCase() === 'nan' || rawJc.toLowerCase().includes('jobcard')) continue;
           const eff = effCol !== -1 ? parseValToNumber(row[effCol]) : 0;
@@ -782,13 +830,27 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const allParsedFromExcel = useMemo<ParsedMember[]>(() => {
     if (!im4Workbook) return [];
     try {
-      const sheetName = im4Workbook.SheetNames.find(s => s.toLowerCase().includes('education')) || im4Workbook.SheetNames[0];
-      const sheet = im4Workbook.Sheets[sheetName]; if (!sheet) return [];
-      const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+      const preferredOrder = [
+        ...im4Workbook.SheetNames.filter(s => s.toLowerCase().includes('list personil') || s.toLowerCase().includes('personil')),
+        ...im4Workbook.SheetNames.filter(s => s.toLowerCase().includes('education')),
+        ...im4Workbook.SheetNames,
+      ];
+      const uniqueSheets = Array.from(new Set(preferredOrder));
+      let rawRows: any[][] = [];
       let headerIdx = -1;
-      for (let r = 0; r < Math.min(15, rawRows.length); r++) {
-        const rowVals = (rawRows[r] || []).map(v => String(v).trim().toLowerCase());
-        if (rowVals.includes('nama') && (rowVals.includes('nip') || rowVals.includes('status') || rowVals.includes('jabatan'))) { headerIdx = r; break; }
+      for (const sName of uniqueSheets) {
+        const sheet = im4Workbook.Sheets[sName];
+        if (!sheet) continue;
+        const candRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+        for (let r = 0; r < Math.min(20, candRows.length); r++) {
+          const rowVals = (candRows[r] || []).map(v => String(v).trim().toLowerCase());
+          if (rowVals.includes('nama') && (rowVals.includes('nip') || rowVals.includes('status') || rowVals.includes('jabatan'))) {
+            rawRows = candRows;
+            headerIdx = r;
+            break;
+          }
+        }
+        if (headerIdx !== -1) break;
       }
       if (headerIdx === -1) return [];
       const headers = rawRows[headerIdx].map(v => String(v).trim().toLowerCase());
@@ -801,19 +863,40 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       const results: ParsedMember[] = [];
       for (let r = headerIdx + 1; r < rawRows.length; r++) {
         const row = rawRows[r]; if (!row) continue;
-        const nama = String(row[namaCol] || '').trim(); if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') continue;
-        const nip = String(row[nipCol] || '').trim();
-        const statusRaw = String(row[statusCol] || '').trim();
-        const unit = String(row[unitCol] || '').trim();
-        const jabatan = String(row[jabatanCol] || '').trim();
-        if (jabatan.toLowerCase().includes('kepala divisi')) { currentDept = 'Div. Desain'; currentBiro = 'Div. Desain'; } 
-        else if (jabatan.toLowerCase().includes('kepala departemen') || jabatan.toLowerCase().includes('kadep')) {
-          if (unit && unit.toLowerCase() !== 'nan') currentDept = unit; else currentDept = jabatan; currentBiro = `Staf ${currentDept}`;
+        const nama = namaCol !== -1 ? String(row[namaCol] || '').trim() : '';
+        if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') {
+          const colA = String(row[0] || '').trim();
+          if (/^departemen\s+/i.test(colA)) {
+            currentDept = colA;
+            currentBiro = `Staf ${colA}`;
+          } else if (/^sekretariat\s+divisi/i.test(colA)) {
+            currentDept = 'Div. Desain';
+            currentBiro = 'Div. Desain';
+          }
+          continue;
+        }
+        const nip = nipCol !== -1 ? String(row[nipCol] ?? '').trim().replace(/\s+/g, '').replace(/\.0+$/, '') : '';
+        const statusRaw = statusCol !== -1 ? String(row[statusCol] || '').trim() : '';
+        const statusNorm = statusRaw.toLowerCase().includes('alih daya') ? 'Outsourcing' : (statusRaw || 'PKWTT');
+        const unit = unitCol !== -1 ? String(row[unitCol] || '').trim() : '';
+        const jabatan = jabatanCol !== -1 ? String(row[jabatanCol] || '').trim() : '';
+        const hasUnit = unit !== '' && unit.toLowerCase() !== 'nan';
+        if (jabatan.toLowerCase().includes('kepala divisi')) {
+          currentDept = 'Div. Desain';
+          currentBiro = 'Div. Desain';
+        } else if (jabatan.toLowerCase().includes('kepala departemen') || jabatan.toLowerCase().includes('kadep')) {
+          currentDept = hasUnit
+            ? unit
+            : jabatan
+                .replace(/^(plt\.?\s*)?(kepala\s+departemen|kadep)\s*/gi, 'Departemen ')
+                .replace(/\s+/g, ' ')
+                .trim();
+          currentBiro = `Staf ${currentDept}`;
         } else if (jabatan.toLowerCase().includes('kepala biro') || jabatan.toLowerCase().includes('kabiro')) {
           currentBiro = jabatan.replace(/Kepala Biro/gi, 'Biro').replace(/Kabiro/gi, 'Biro').trim();
-          if (unit && unit.toLowerCase() !== 'nan') currentDept = unit;
+          if (hasUnit) currentDept = unit;
         }
-        results.push({ nama, nip, status: statusRaw || 'PKWTT', jabatan, biro: currentBiro, dept: currentDept });
+        results.push({ nama, nip, status: statusNorm, jabatan, biro: currentBiro, dept: currentDept });
       }
       return results;
     } catch { return []; }
@@ -1101,29 +1184,39 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const handleDrawingNumberChange = (selectedNoDwg: string) => {
     const cleanProj = cleanText(formData.kodeProyek || '');
     const rowsForThisProj = drawingControlMap[cleanProj] || [];
+    const prevWasDc = Boolean(
+      formData.drawingNumber &&
+      rowsForThisProj.some(r => cleanText(r.noDwg) === cleanText(formData.drawingNumber))
+    );
+    const prevDcPlan = prevWasDc
+      ? findDrawingPlanInfo(rowsForThisProj, formData.drawingNumber, formData.drawingName, formData.rev)
+      : null;
+
     let nextName = formData.drawingName;
     let autoRelease = '';
     let autoRev = formData.rev || '0';
-    let autoStart = formData.startDate;
-    let autoEnd = formData.endDate;
-    let autoJo = formData.jo;
+    let autoStart = prevDcPlan?.planStart ? '' : formData.startDate;
+    let autoEnd = prevWasDc ? '' : formData.endDate;
+    let autoJo = prevDcPlan?.jo ? '' : formData.jo;
+    let matchedInDc = false;
+    let dcPlanFinish = '';
+
     const cNo = cleanText(selectedNoDwg);
     if (cNo && rowsForThisProj.length > 0) {
       const matchingRows = rowsForThisProj.filter(r => cleanText(r.noDwg) === cNo);
       if (matchingRows.length > 0) {
-        // Ambil revisi dari kolom rev pada Drawing Control
-        const currentFormRev = String(formData.rev || '0').trim();
-        const matchWithRev = matchingRows.find(r => String(r.rev || '0').trim() === currentFormRev);
-        const matchAny = matchWithRev || matchingRows[matchingRows.length - 1];
+        matchedInDc = true;
+        // Ambil revisi terakhir apabila nomor drawing muncul lebih dari 1 kali di Drawing Control
+        const matchAny = matchingRows[matchingRows.length - 1];
         if (matchAny) {
           if (matchAny.drawingName) nextName = matchAny.drawingName;
+          else if (prevWasDc) nextName = '';
           if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
-          if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
+          autoRev = (matchAny.rev !== undefined && matchAny.rev !== '') ? matchAny.rev : '0';
           const plan = findDrawingPlanInfo(rowsForThisProj, selectedNoDwg, nextName, autoRev);
           if (plan.planStart) autoStart = plan.planStart;
-          if (plan.planFinish) autoEnd = plan.planFinish;
           if (plan.jo) autoJo = plan.jo;
-          if (plan.rev) autoRev = plan.rev;
+          if (plan.planFinish) dcPlanFinish = plan.planFinish;
         }
       }
     } else if (selectedNoDwg && (!nextName || !cNo)) {
@@ -1133,11 +1226,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
         nextName = parts.drawingName;
       }
     }
-    // Jika ada Plan Start dan Plan JO, hitung Plan Finish otomatis (1 hari = 8 jam kerja)
-    const effectiveStart = autoStart || formData.startDate;
-    if (effectiveStart && autoJo) {
-      const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
-      if (calcFinish) autoEnd = calcFinish;
+    // Jika di Drawing Control ada Plan Finish, gunakan Plan Finish dari Drawing Control.
+    // Jika di Drawing Control Plan Finish kosong tapi ada Plan JO & Plan Start, hitung otomatis Plan Finish.
+    if (dcPlanFinish) {
+      autoEnd = dcPlanFinish;
+    } else {
+      const effectiveStart = autoStart;
+      const calcFinish = effectiveStart && autoJo ? calculatePlanFinish(effectiveStart, autoJo) : '';
+      autoEnd = calcFinish || (matchedInDc ? '' : autoEnd);
     }
     const combined = combineDrawingParts(selectedNoDwg, nextName);
     setFormData(prev => ({
@@ -1148,7 +1244,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       startDate: autoStart,
       endDate: autoEnd,
       jo: autoJo,
-      release: autoRelease || prev.release,
+      release: autoRelease || (matchedInDc ? '' : prev.release),
       rev: autoRev,
     }));
   };
@@ -1156,28 +1252,38 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const handleDrawingNameChange = (selectedName: string) => {
     const cleanProj = cleanText(formData.kodeProyek || '');
     const rowsForThisProj = drawingControlMap[cleanProj] || [];
+    const prevWasDc = Boolean(
+      formData.drawingNumber &&
+      rowsForThisProj.some(r => cleanText(r.noDwg) === cleanText(formData.drawingNumber))
+    );
+    const prevDcPlan = prevWasDc
+      ? findDrawingPlanInfo(rowsForThisProj, formData.drawingNumber, formData.drawingName, formData.rev)
+      : null;
+
     let nextNo = formData.drawingNumber;
     let autoRelease = '';
     let autoRev = formData.rev || '0';
-    let autoStart = formData.startDate;
-    let autoEnd = formData.endDate;
-    let autoJo = formData.jo;
+    let autoStart = prevDcPlan?.planStart ? '' : formData.startDate;
+    let autoEnd = prevWasDc ? '' : formData.endDate;
+    let autoJo = prevDcPlan?.jo ? '' : formData.jo;
+    let matchedInDc = false;
+    let dcPlanFinish = '';
+
     const cName = cleanText(selectedName);
     if (cName && rowsForThisProj.length > 0) {
       const matchingRows = rowsForThisProj.filter(r => cleanText(r.drawingName) === cName);
       if (matchingRows.length > 0) {
-        const currentFormRev = String(formData.rev || '0').trim();
-        const matchWithRev = matchingRows.find(r => String(r.rev || '0').trim() === currentFormRev);
-        const matchAny = matchWithRev || matchingRows[matchingRows.length - 1];
+        matchedInDc = true;
+        // Ambil revisi terakhir apabila nama/nomor drawing muncul lebih dari 1 kali di Drawing Control
+        const matchAny = matchingRows[matchingRows.length - 1];
         if (matchAny) {
           if (matchAny.noDwg) nextNo = matchAny.noDwg;
           if (matchAny.finishDate) autoRelease = parseToStandardDate(matchAny.finishDate);
-          if (matchAny.rev !== undefined && matchAny.rev !== '') autoRev = matchAny.rev;
+          autoRev = (matchAny.rev !== undefined && matchAny.rev !== '') ? matchAny.rev : '0';
           const plan = findDrawingPlanInfo(rowsForThisProj, nextNo, selectedName, autoRev);
           if (plan.planStart) autoStart = plan.planStart;
-          if (plan.planFinish) autoEnd = plan.planFinish;
           if (plan.jo) autoJo = plan.jo;
-          if (plan.rev) autoRev = plan.rev;
+          if (plan.planFinish) dcPlanFinish = plan.planFinish;
         }
       }
     } else if (selectedName && !nextNo) {
@@ -1187,11 +1293,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
         selectedName = parts.drawingName;
       }
     }
-    // Jika ada Plan Start dan Plan JO, hitung Plan Finish otomatis (1 hari = 8 jam kerja)
-    const effectiveStart = autoStart || formData.startDate;
-    if (effectiveStart && autoJo) {
-      const calcFinish = calculatePlanFinish(effectiveStart, autoJo);
-      if (calcFinish) autoEnd = calcFinish;
+    // Jika di Drawing Control ada Plan Finish, gunakan Plan Finish dari Drawing Control.
+    // Jika di Drawing Control Plan Finish kosong tapi ada Plan JO & Plan Start, hitung otomatis Plan Finish.
+    if (dcPlanFinish) {
+      autoEnd = dcPlanFinish;
+    } else {
+      const effectiveStart = autoStart;
+      const calcFinish = effectiveStart && autoJo ? calculatePlanFinish(effectiveStart, autoJo) : '';
+      autoEnd = calcFinish || (matchedInDc ? '' : autoEnd);
     }
     const combined = combineDrawingParts(nextNo, selectedName);
     setFormData(prev => ({
@@ -1202,7 +1311,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
       startDate: autoStart,
       endDate: autoEnd,
       jo: autoJo,
-      release: autoRelease || prev.release,
+      release: autoRelease || (matchedInDc ? '' : prev.release),
       rev: autoRev,
     }));
   };
@@ -1248,6 +1357,20 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   };
 
   const handleSyncReleaseFromDrive = async (task: TaskItem) => {
+    if (isCorpProject(task.project)) {
+      if (String(task.type || 'Drawing').trim().toLowerCase() !== 'drawing') {
+        alert('Proyek CORP2026 hanya disinkronkan ke Drawing Control untuk Type Drawing.');
+        return;
+      }
+      const { release, project } = await findCorpDrawingRelease(task.taskName, task.rev || '0');
+      if (release) {
+        await handleQuickSaveRelease(task.id, release);
+        alert(`Berhasil sinkronisasi dari Google Drive (${project}): ${formatDisplayDate(release)}`);
+      } else {
+        alert(`Tidak ditemukan NO DWG + DRAWING NAME yang sama dengan FINISH DATE terisi di Drawing Control (${project || 'semua spreadsheet'}) untuk "${task.taskName}" Rev ${task.rev || '0'}.`);
+      }
+      return;
+    }
     const effProj = resolveDrawingProject(task.project, task.taskName);
     const projectsToTry = (!isCorpProject(effProj) && effProj) ? [effProj] : ALL_DRIVE_PROJECT_KEYS;
     const cleanTarget = cleanText(task.taskName);
@@ -1443,32 +1566,55 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
   const handleQuickSaveScore = async (taskId: string, rawVal: string) => {
     const trimmed = rawVal.trim();
     const numVal = trimmed === '' ? null : Number(trimmed.replace(',', '.'));
-    if (numVal !== null && (isNaN(numVal) || numVal !== 100)) {
-      alert('Untuk Non-Drawing, nilai Score normal hanya boleh diisi 100. Untuk nilai 1–99, silakan gunakan tombol Hold.');
+    if (numVal !== null && (isNaN(numVal) || numVal < 1 || numVal > 100)) {
+      alert('Masukkan nilai Score antara 1 sampai 100.');
       return;
     }
-    if (numVal === 100) {
-      const targetTask = allOrganicTasksList.find(t => t.id === taskId);
-      if (!targetTask || !String(targetTask.releaseFinish || '').trim()) {
-        alert('Wajib mengisi tanggal Release Finish terlebih dahulu sebelum mengisi Score 100.');
-        return;
+    const targetTask = allOrganicTasksList.find(t => t.id === taskId);
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const autoReleaseFinish = numVal === 100
+      ? (String(targetTask?.releaseFinish || '').trim() || todayIso)
+      : targetTask?.releaseFinish;
+
+    const updateObj: any = { score: numVal };
+    if (numVal === 100 && autoReleaseFinish) {
+      updateObj.release_finish = autoReleaseFinish;
+    }
+    const { error } = await supabase.from('job_cards').update(updateObj).eq('id', taskId);
+    if (error) {
+      const msg = `${error.message || ''} ${(error as any).details || ''}`.toLowerCase();
+      if (msg.includes('release_finish')) {
+        delete updateObj.release_finish;
+        const retry = await supabase.from('job_cards').update(updateObj).eq('id', taskId);
+        if (retry.error) {
+          const { error: fallbackErr } = await supabase
+            .from('job_cards')
+            .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+            .eq('id', taskId);
+          if (fallbackErr) {
+            alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+            return;
+          }
+        }
+      } else {
+        const { error: fallbackErr } = await supabase
+          .from('job_cards')
+          .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
+          .eq('id', taskId);
+        if (fallbackErr) {
+          alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
+          return;
+        }
       }
     }
-    const { error } = await supabase.from('job_cards').update({ score: numVal }).eq('id', taskId);
-    if (error) {
-      const { error: fallbackErr } = await supabase
-        .from('job_cards')
-        .update({ release: numVal !== null ? `SCORE:${numVal}` : '' })
-        .eq('id', taskId);
-      if (fallbackErr) {
-        alert('Gagal menyimpan Score ke database: ' + fallbackErr.message);
-        return;
-      }
+    if (numVal === 100 && autoReleaseFinish) {
+      saveLocalReleaseFinish(taskId, autoReleaseFinish);
     }
     setManualTasks(prev => {
       const next = { ...prev };
       Object.keys(next).forEach(k => {
-        next[k] = next[k].map(t => t.id === taskId ? { ...t, score: numVal } : t);
+        next[k] = next[k].map(t => t.id === taskId ? { ...t, score: numVal, ...(numVal === 100 && autoReleaseFinish ? { releaseFinish: autoReleaseFinish } : {}) } : t);
       });
       return next;
     });
@@ -1596,6 +1742,125 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     return filteredTasks.map((task, idx) => ({ ...task, packageTitle: task.kodeJc || `${prefix}${idx + 1}` }));
   }, [subconSelectedBiro, currentActiveBiroTasks, getSubconMembersForBiro]);
 
+  // Load Timesheet Outsourcing (status Submitted / Approved) untuk approval Kabiro
+  const loadSubconTimesheets = useCallback(async () => {
+    setIsLoadingSubconTimesheets(true);
+    try {
+      const { data: tsList, error: tsErr } = await supabase
+        .from('outsourcing_timesheets')
+        .select('*')
+        .neq('status', 'Draft')
+        .order('created_at', { ascending: false });
+      if (tsErr) throw tsErr;
+      const rows = tsList || [];
+      if (rows.length === 0) {
+        setSubconTimesheets([]);
+        return;
+      }
+      const ids = rows.map((r: any) => r.id);
+      const { data: lineList, error: lineErr } = await supabase
+        .from('outsourcing_timesheet_lines')
+        .select('*')
+        .in('timesheet_id', ids)
+        .order('date', { ascending: true });
+      if (lineErr) throw lineErr;
+      const linesByTs = new Map<string, any[]>();
+      (lineList || []).forEach((ln: any) => {
+        const key = String(ln.timesheet_id || '');
+        if (!linesByTs.has(key)) linesByTs.set(key, []);
+        linesByTs.get(key)!.push({
+          ...ln,
+          effective_hours: Number(ln.effective_hours) || 0,
+          overtime_hours: Number(ln.overtime_hours) || 0,
+        });
+      });
+      setSubconTimesheets(rows.map((r: any) => ({
+        id: r.id,
+        code: r.code || '-',
+        user_id: r.user_id || '',
+        user_name: r.user_name || '',
+        date_start: r.date_start || '',
+        date_end: r.date_end || '',
+        unit_kerja: r.unit_kerja || '',
+        divisi: r.divisi || '',
+        status: r.status || 'Submitted',
+        created_at: r.created_at,
+        lines: linesByTs.get(String(r.id)) || [],
+      })));
+    } catch (err) {
+      console.error('Gagal memuat timesheet outsourcing:', err);
+    } finally {
+      setIsLoadingSubconTimesheets(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (accessMode === 'subkon') {
+      loadSubconTimesheets();
+    }
+  }, [accessMode, loadSubconTimesheets]);
+
+  // Filter timesheet outsourcing yang terkait dengan biro aktif:
+  // 1) Mengacu ke Work Order (kode_jc) milik biro ini, ATAU
+  // 2) unit_kerja cocok dengan biro ini, ATAU
+  // 3) nama personel outsourcing terdaftar di biro ini.
+  const biroSubconTimesheets = useMemo(() => {
+    if (!subconSelectedBiro) return [];
+    const woCodes = new Set(
+      subconWorkOrders
+        .map(w => cleanText(w.kodeJc || ''))
+        .filter(Boolean)
+    );
+    const subconNames = new Set(
+      activeSubconMembers
+        .map(m => cleanText(m.nama || ''))
+        .filter(Boolean)
+    );
+    return subconTimesheets.filter(ts => {
+      const hasMatchingWo = ts.lines.some(ln => {
+        const c = cleanText(ln.work_order_code || '');
+        return c !== '' && woCodes.has(c);
+      });
+      if (hasMatchingWo) return true;
+      if (isBiroMatch(ts.unit_kerja || '', subconSelectedBiro)) return true;
+      if (subconNames.has(cleanText(ts.user_name || ''))) return true;
+      return false;
+    });
+  }, [subconSelectedBiro, subconWorkOrders, activeSubconMembers, subconTimesheets]);
+
+  const pendingSubconApprovalCount = useMemo(
+    () => biroSubconTimesheets.filter(ts => ts.status === 'Submitted').length,
+    [biroSubconTimesheets]
+  );
+
+  const approvedSubconCount = useMemo(
+    () => biroSubconTimesheets.filter(ts => ts.status === 'Approved').length,
+    [biroSubconTimesheets]
+  );
+
+  const filteredSubconTimesheets = useMemo(() => {
+    if (timesheetStatusFilter === 'all') return biroSubconTimesheets;
+    return biroSubconTimesheets.filter(ts => ts.status === timesheetStatusFilter);
+  }, [biroSubconTimesheets, timesheetStatusFilter]);
+
+  const handleApproveTimesheet = async (ts: { id: string; code: string; user_name: string }) => {
+    if (!confirm(`Approve timesheet ${ts.code} milik ${ts.user_name}?`)) return;
+    setUpdatingTimesheetId(ts.id);
+    try {
+      const { error } = await supabase
+        .from('outsourcing_timesheets')
+        .update({ status: 'Approved' })
+        .eq('id', ts.id);
+      if (error) throw error;
+      setSubconTimesheets(prev => prev.map(item => item.id === ts.id ? { ...item, status: 'Approved' } : item));
+      alert(`Timesheet ${ts.code} berhasil di-Approve!`);
+    } catch (err: any) {
+      alert('Gagal approve timesheet: ' + (err?.message || 'Error'));
+    } finally {
+      setUpdatingTimesheetId(null);
+    }
+  };
+
   const organicBiroTasks = useMemo(() => {
     if (!selectedFormBiro?.biroName) return [];
     return currentActiveBiroTasks.filter(t => 
@@ -1713,26 +1978,49 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
     [buildDrawingNumberAndNameOptions, editFormData.project]
   );
 
-  // Ketika nomor drawing nya sudah ada di data Drawing Control, kolom Plan JO, Drawing Name, dan Revisi dibuat tidak bisa diedit
-  const isDrawingNumberExisting = useMemo(() => {
-    if (!formData.drawingNumber || !formData.drawingNumber.trim()) return false;
-    const cNo = cleanText(formData.drawingNumber);
+  // Info Plan dari Drawing Control untuk gambar yang sedang dipilih di Form & Modal Edit.
+  // Kolom Drawing Name / Plan JO hanya dikunci jika nilainya memang tersedia di Drawing Control (bila kosong di sheet, tetap bisa diisi manual).
+  const formDrawingPlanInfo = useMemo(() => {
+    if (!formData.drawingNumber || !formData.drawingNumber.trim()) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
     const cleanProj = cleanText(formData.kodeProyek || '');
     const rows = drawingControlMap[cleanProj] || [];
-    return rows.some(r => cleanText(r.noDwg) === cNo);
-  }, [formData.drawingNumber, formData.kodeProyek, drawingControlMap]);
+    const cNo = cleanText(formData.drawingNumber);
+    if (!rows.some(r => cleanText(r.noDwg) === cNo)) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
+    return findDrawingPlanInfo(rows, formData.drawingNumber, formData.drawingName, formData.rev);
+  }, [formData.drawingNumber, formData.drawingName, formData.rev, formData.kodeProyek, drawingControlMap]);
 
-  const isEditDrawingNumberExisting = useMemo(() => {
-    if (!editFormData.drawingNumber || !editFormData.drawingNumber.trim()) return false;
-    const cNo = cleanText(editFormData.drawingNumber);
+  const isDrawingNumberExisting = Boolean(formDrawingPlanInfo.row);
+  const isDrawingNameLocked = isDrawingNumberExisting && Boolean(formDrawingPlanInfo.row?.drawingName);
+  const isDrawingJoLocked = isDrawingNumberExisting && Boolean(formDrawingPlanInfo.jo);
+
+  const editDrawingPlanInfo = useMemo(() => {
+    if (!editFormData.drawingNumber || !editFormData.drawingNumber.trim()) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
     const cleanProj = cleanText(editFormData.project || '');
     const rows = drawingControlMap[cleanProj] || [];
-    return rows.some(r => cleanText(r.noDwg) === cNo);
-  }, [editFormData.drawingNumber, editFormData.project, drawingControlMap]);
+    const cNo = cleanText(editFormData.drawingNumber);
+    if (!rows.some(r => cleanText(r.noDwg) === cNo)) {
+      return { planStart: '', planFinish: '', jo: '', rev: '0' } as ReturnType<typeof findDrawingPlanInfo>;
+    }
+    return findDrawingPlanInfo(rows, editFormData.drawingNumber, editFormData.drawingName, editFormData.rev);
+  }, [editFormData.drawingNumber, editFormData.drawingName, editFormData.rev, editFormData.project, drawingControlMap]);
+
+  const isEditDrawingNumberExisting = Boolean(editDrawingPlanInfo.row);
+  const isEditDrawingNameLocked = isEditDrawingNumberExisting && Boolean(editDrawingPlanInfo.row?.drawingName);
+  const isEditDrawingJoLocked = isEditDrawingNumberExisting && Boolean(editDrawingPlanInfo.jo);
 
   // Halaman Dashboard KPI Individual (dibuka dari tombol di portal Organik)
   if (showKpi) {
-    return <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />;
+    return (
+      <React.Suspense fallback={<div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">Memuat Dashboard KPI...</div>}>
+        <KpiDashboardPage user={user} onLogout={onLogout} onBack={() => { setShowKpi(false); loadAllJobCards(); }} />
+      </React.Suspense>
+    );
   }
 
   return (
@@ -1956,6 +2244,8 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                             className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded cursor-pointer transition">Form</button>
                           <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('release'); }}
                             className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded cursor-pointer transition">Work Order</button>
+                          <button onClick={() => { setSubconSelectedBiro(biro.name); setSubconPageMode('approval'); loadSubconTimesheets(); }}
+                            className="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs rounded cursor-pointer transition">Approval Timesheet</button>
                         </>
                       ) : (
                         <span className="text-[11px] text-slate-500 italic py-1 px-2">Tidak memiliki akses</span>
@@ -1986,6 +2276,17 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                 <button onClick={() => setSubconPageMode('release')}
                   className={`px-3 py-1 rounded transition cursor-pointer flex items-center gap-1 ${subconPageMode === 'release' ? 'bg-purple-600 text-white font-bold shadow' : 'text-purple-300 hover:text-white hover:bg-slate-900'}`}>
                   <FileCheck className="w-3 h-3 text-amber-300" /> Work Order ({subconWorkOrders.length})
+                </button>
+                <button
+                  onClick={() => { setSubconPageMode('approval'); loadSubconTimesheets(); }}
+                  className={`px-3 py-1 rounded transition cursor-pointer flex items-center gap-1.5 ${subconPageMode === 'approval' ? 'bg-cyan-600 text-white font-bold shadow' : 'text-cyan-300 hover:text-white hover:bg-slate-900'}`}
+                >
+                  <Check className="w-3 h-3" /> Approval Timesheet
+                  {pendingSubconApprovalCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white leading-none">
+                      {pendingSubconApprovalCount}
+                    </span>
+                  )}
                 </button>
               </div>
             </div>
@@ -2149,9 +2450,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         <div className="md:col-span-2">
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-slate-400">Drawing Name</label>
-                            {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                            {isDrawingNameLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
                           </div>
-                          {isDrawingNumberExisting ? (
+                          {isDrawingNameLocked ? (
                             <input
                               type="text"
                               readOnly
@@ -2190,18 +2491,23 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         <div>
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-slate-400">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
-                            {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                            {isDrawingJoLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
                           </div>
                           <input type="text" inputMode="decimal" value={formData.jo}
                             onChange={(e) => {
-                              const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                              const newJo = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                              const dcFinish = formDrawingPlanInfo.planFinish;
                               const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                              setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                              setFormData(prev => ({
+                                ...prev,
+                                jo: newJo,
+                                endDate: dcFinish ? prev.endDate : (newJo ? (calcFinish || prev.endDate) : ''),
+                              }));
                             }}
                             placeholder="Contoh: 24" required
-                            readOnly={isDrawingNumberExisting}
+                            readOnly={isDrawingJoLocked}
                             className={`w-full px-3 py-2 rounded-lg font-mono ${
-                              isDrawingNumberExisting
+                              isDrawingJoLocked
                                 ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
                                 : 'bg-slate-950 border border-slate-700 text-white'
                             }`} />
@@ -2253,8 +2559,13 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                             value={formData.startDate}
                             onChange={(e) => {
                               const newStart = e.target.value;
+                              const dcFinish = formDrawingPlanInfo.planFinish;
                               const calcFinish = calculatePlanFinish(newStart, formData.jo);
-                              setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                              setFormData(prev => ({
+                                ...prev,
+                                startDate: newStart,
+                                endDate: dcFinish ? prev.endDate : (calcFinish || prev.endDate),
+                              }));
                             }}
                             required
                             style={{ colorScheme: 'dark' }}
@@ -2264,9 +2575,11 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         <div>
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
-                            {formData.jo && formData.startDate && (
+                            {formDrawingPlanInfo.planFinish && formData.endDate === formDrawingPlanInfo.planFinish ? (
+                              <span className="text-[10px] text-amber-400/80 font-mono">Otomatis dari Drawing Control · Bisa diedit</span>
+                            ) : !formDrawingPlanInfo.planFinish && formData.jo && formData.startDate ? (
                               <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
-                            )}
+                            ) : null}
                           </div>
                           <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
                             required style={{ colorScheme: 'dark' }}
@@ -2401,6 +2714,180 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                     ))}
                   </div>
                 ) : <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-500">Belum ada Work Order outsourcing di biro ini.</div>}
+              </div>
+            )}
+
+            {subconPageMode === 'approval' && (
+              <div className="space-y-4">
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Check className="w-4 h-4 text-cyan-400" />
+                      <span>Approval Timesheet Outsourcing</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Daftar timesheet yang sudah di-submit oleh mitra outsourcing untuk <b className="text-amber-300">{subconSelectedBiro}</b>.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="bg-slate-950 p-1 rounded-lg border border-slate-800 flex gap-1 text-[11px] font-semibold">
+                      <button
+                        onClick={() => setTimesheetStatusFilter('Submitted')}
+                        className={`px-2.5 py-1 rounded cursor-pointer transition ${timesheetStatusFilter === 'Submitted' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                      >
+                        Menunggu ({pendingSubconApprovalCount})
+                      </button>
+                      <button
+                        onClick={() => setTimesheetStatusFilter('Approved')}
+                        className={`px-2.5 py-1 rounded cursor-pointer transition ${timesheetStatusFilter === 'Approved' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                      >
+                        Approved ({approvedSubconCount})
+                      </button>
+                      <button
+                        onClick={() => setTimesheetStatusFilter('all')}
+                        className={`px-2.5 py-1 rounded cursor-pointer transition ${timesheetStatusFilter === 'all' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'}`}
+                      >
+                        Semua ({biroSubconTimesheets.length})
+                      </button>
+                    </div>
+                    <button
+                      onClick={loadSubconTimesheets}
+                      disabled={isLoadingSubconTimesheets}
+                      className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer border border-slate-700 disabled:opacity-50"
+                      title="Muat ulang daftar timesheet"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSubconTimesheets ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                  </div>
+                </div>
+
+                {isLoadingSubconTimesheets && biroSubconTimesheets.length === 0 ? (
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-400">
+                    Memuat data timesheet outsourcing...
+                  </div>
+                ) : filteredSubconTimesheets.length === 0 ? (
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-500 italic">
+                    {timesheetStatusFilter === 'Submitted'
+                      ? 'Tidak ada timesheet outsourcing yang menunggu approval.'
+                      : timesheetStatusFilter === 'Approved'
+                        ? 'Belum ada timesheet outsourcing yang di-approve.'
+                        : 'Belum ada timesheet outsourcing yang disubmit untuk biro ini.'}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredSubconTimesheets.map(ts => {
+                      const totalEff = ts.lines.reduce((acc, l) => acc + (Number(l.effective_hours) || 0), 0);
+                      const totalOt = ts.lines.reduce((acc, l) => acc + (Number(l.overtime_hours) || 0), 0);
+                      const isExpanded = !!expandedTimesheetIds[ts.id];
+                      const isBusy = updatingTimesheetId === ts.id;
+                      const woSummary = Array.from(new Set(ts.lines.map(l => l.work_order_code).filter(Boolean))).join(', ');
+                      return (
+                        <div key={ts.id} className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+                          <div className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                            <div
+                              onClick={() => setExpandedTimesheetIds(prev => ({ ...prev, [ts.id]: !prev[ts.id] }))}
+                              className="flex-1 cursor-pointer space-y-1.5"
+                            >
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono font-bold text-sm text-amber-400">{ts.code}</span>
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  ts.status === 'Approved'
+                                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                                    : 'bg-blue-500/10 text-blue-400 border-blue-500/30'
+                                }`}>
+                                  {ts.status === 'Submitted' ? 'Menunggu Approval' : ts.status}
+                                </span>
+                                {woSummary && (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-300 border border-purple-500/20">
+                                    WO: {woSummary}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-xs text-white font-semibold">
+                                {ts.user_name} <span className="text-slate-400 font-mono font-normal">({ts.user_id})</span>
+                              </div>
+                              <div className="flex items-center gap-3 flex-wrap text-[11px] text-slate-400 font-mono">
+                                <span>Periode: {formatDisplayDate(ts.date_start)} s/d {formatDisplayDate(ts.date_end)}</span>
+                                <span>• {ts.lines.length} baris</span>
+                                <span className="text-emerald-400">• Efektif: {totalEff.toFixed(2)} jam</span>
+                                <span className="text-amber-300">• Lembur: {totalOt.toFixed(2)} jam</span>
+                                <span className="text-cyan-300">• Total: {(totalEff + totalOt).toFixed(2)} jam</span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedTimesheetIds(prev => ({ ...prev, [ts.id]: !prev[ts.id] }))}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer border border-slate-700"
+                              >
+                                {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                                Detail
+                              </button>
+                              {ts.status === 'Submitted' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleApproveTimesheet(ts)}
+                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer shadow transition disabled:opacity-50"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  {isBusy ? 'Memproses...' : 'Approve'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="p-3.5 border-t border-slate-800 bg-slate-950/60 overflow-x-auto">
+                              {ts.lines.length === 0 ? (
+                                <div className="text-xs text-slate-500 italic py-2 text-center">Tidak ada baris detail timesheet.</div>
+                              ) : (
+                                <table className="w-full text-left text-xs">
+                                  <thead>
+                                    <tr className="text-slate-400 border-b border-slate-800">
+                                      <th className="py-2 px-2.5 font-mono">Tanggal</th>
+                                      <th className="py-2 px-2.5">Hari</th>
+                                      <th className="py-2 px-2.5 font-mono text-amber-400">Kode WO</th>
+                                      <th className="py-2 px-2.5">Deskripsi</th>
+                                      <th className="py-2 px-2.5 text-right text-emerald-400">Jam Efektif</th>
+                                      <th className="py-2 px-2.5 text-right text-amber-300">Jam Lembur</th>
+                                      <th className="py-2 px-2.5 text-right text-cyan-300">Total</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-800 text-slate-300">
+                                    {ts.lines.map(line => (
+                                      <tr key={line.id} className="hover:bg-slate-900/40">
+                                        <td className="py-2 px-2.5 font-mono text-slate-300 whitespace-nowrap">{formatDisplayDate(line.date)}</td>
+                                        <td className="py-2 px-2.5 text-slate-400">{line.day || '-'}</td>
+                                        <td className="py-2 px-2.5 font-mono font-bold text-amber-300 whitespace-nowrap">{line.work_order_code || '-'}</td>
+                                        <td className="py-2 px-2.5 text-slate-200">{line.description || '-'}</td>
+                                        <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{(Number(line.effective_hours) || 0).toFixed(2)}</td>
+                                        <td className="py-2 px-2.5 text-right font-mono text-amber-300">{(Number(line.overtime_hours) || 0).toFixed(2)}</td>
+                                        <td className="py-2 px-2.5 text-right font-mono font-bold text-cyan-300">
+                                          {((Number(line.effective_hours) || 0) + (Number(line.overtime_hours) || 0)).toFixed(2)}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                  <tfoot>
+                                    <tr className="border-t border-slate-700 font-bold text-xs">
+                                      <td colSpan={4} className="py-2 px-2.5 text-right text-slate-400">Total Jam</td>
+                                      <td className="py-2 px-2.5 text-right font-mono text-emerald-400">{totalEff.toFixed(2)}</td>
+                                      <td className="py-2 px-2.5 text-right font-mono text-amber-300">{totalOt.toFixed(2)}</td>
+                                      <td className="py-2 px-2.5 text-right font-mono text-cyan-300">{(totalEff + totalOt).toFixed(2)}</td>
+                                    </tr>
+                                  </tfoot>
+                                </table>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2827,16 +3314,16 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                                   <div className="flex items-center gap-1">
                                                     <input
                                                       type="number"
-                                                      min={100}
+                                                      min={1}
                                                       max={100}
-                                                      step="1"
+                                                      step="0.1"
                                                       value={editingScoreVal}
                                                       onChange={(e) => setEditingScoreVal(e.target.value)}
                                                       onKeyDown={(e) => {
                                                         if (e.key === 'Enter') handleQuickSaveScore(task.id, editingScoreVal);
                                                         if (e.key === 'Escape') { setEditingScoreId(null); setEditingScoreVal(''); }
                                                       }}
-                                                      placeholder="100"
+                                                      placeholder="1-100"
                                                       className="w-16 px-1.5 py-0.5 bg-slate-900 border border-purple-500 rounded text-xs text-white font-mono"
                                                       autoFocus
                                                     />
@@ -2868,7 +3355,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                                                         setEditingScoreVal(typeof task.score === 'number' && !isNaN(task.score) ? String(task.score) : '');
                                                       }}
                                                       className="p-0.5 rounded text-slate-400 hover:text-purple-400 hover:bg-slate-800 transition cursor-pointer"
-                                                      title="Isi Score 100 (Wajib isi Release Finish dulu; nilai 1–99 via tombol Hold)"
+                                                      title="Edit Nilai Score (1–100; jika 100 otomatis isi Release Finish hari ini)"
                                                     >
                                                       <Pencil className="w-3 h-3" />
                                                     </button>
@@ -3000,9 +3487,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       <div className="md:col-span-2">
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-slate-400">Drawing Name</label>
-                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                          {isDrawingNameLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
                         </div>
-                        {isDrawingNumberExisting ? (
+                        {isDrawingNameLocked ? (
                           <input
                             type="text"
                             readOnly
@@ -3043,18 +3530,23 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-slate-400">Plan JO (Jam Kerja) <span className="text-rose-400">*</span></label>
-                          {isDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
+                          {isDrawingJoLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci dari Drawing Control</span>}
                         </div>
                         <input type="text" inputMode="decimal" value={formData.jo}
                           onChange={(e) => {
-                            const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                            const newJo = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                            const dcFinish = formDrawingPlanInfo.planFinish;
                             const calcFinish = calculatePlanFinish(formData.startDate, newJo);
-                            setFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                            setFormData(prev => ({
+                              ...prev,
+                              jo: newJo,
+                              endDate: dcFinish ? dcFinish : (newJo ? (calcFinish || prev.endDate) : ''),
+                            }));
                           }}
                           placeholder="Contoh: 24" required
-                          readOnly={isDrawingNumberExisting}
+                          readOnly={isDrawingJoLocked}
                           className={`w-full px-3 py-2 rounded-lg font-mono ${
-                            isDrawingNumberExisting
+                            isDrawingJoLocked
                               ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
                               : 'bg-slate-950 border border-slate-700 text-white'
                           }`} />
@@ -3104,8 +3596,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         <input type="date" value={formData.startDate}
                           onChange={(e) => {
                             const newStart = e.target.value;
+                            const dcFinish = formDrawingPlanInfo.planFinish;
+                            const useDcFinish = Boolean(dcFinish) && (newStart === formDrawingPlanInfo.planStart || !formData.jo);
                             const calcFinish = calculatePlanFinish(newStart, formData.jo);
-                            setFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                            setFormData(prev => ({
+                              ...prev,
+                              startDate: newStart,
+                              endDate: useDcFinish ? dcFinish : (calcFinish || prev.endDate),
+                            }));
                           }}
                           required style={{ colorScheme: 'dark' }}
                           className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none cursor-pointer" />
@@ -3113,9 +3611,11 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
-                          {formData.jo && formData.startDate && (
+                          {formDrawingPlanInfo.planFinish && formData.endDate === formDrawingPlanInfo.planFinish ? (
+                            <span className="text-[10px] text-amber-400/80 font-mono">Otomatis dari Drawing Control · Bisa diedit</span>
+                          ) : formData.jo && formData.startDate ? (
                             <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
-                          )}
+                          ) : null}
                         </div>
                         <input type="date" value={formData.endDate} onChange={(e) => setFormData(prev => ({ ...prev, endDate: e.target.value }))}
                           required style={{ colorScheme: 'dark' }}
@@ -3205,9 +3705,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       if (cNo && rows.length > 0) {
                         const matchingRows = rows.filter(r => cleanText(r.noDwg) === cNo);
                         if (matchingRows.length > 0) {
-                          const currentEditRev = String(editFormData.rev || '0').trim();
-                          const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
-                          const matchAny = matchRev || matchingRows[matchingRows.length - 1];
+                          const matchAny = matchingRows[matchingRows.length - 1];
                           if (matchAny) {
                             if (matchAny.drawingName) nextName = matchAny.drawingName;
                             if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
@@ -3217,10 +3715,12 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                       }
                       const combined = combineDrawingParts(val, nextName);
                       const plan = findDrawingPlanInfo(rows, val, nextName, newRev);
-                      const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
+                      const resolvedJo = plan.jo ? plan.jo : (isEditDrawingJoLocked ? '' : editFormData.jo);
                       const effectiveStart = plan.planStart || editFormData.startDate;
-                      let autoEnd = plan.planFinish || editFormData.endDate;
-                      if (effectiveStart && resolvedJo) {
+                      let autoEnd = editFormData.endDate;
+                      if (plan.planFinish) {
+                        autoEnd = plan.planFinish;
+                      } else if (effectiveStart && resolvedJo) {
                         const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
                         if (calcFinish) autoEnd = calcFinish;
                       }
@@ -3245,9 +3745,9 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-slate-400">Drawing Name</label>
-                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                    {isEditDrawingNameLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
                   </div>
-                  {isEditDrawingNumberExisting ? (
+                  {isEditDrawingNameLocked ? (
                     <input
                       type="text"
                       readOnly
@@ -3269,9 +3769,7 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         if (cName && rows.length > 0) {
                           const matchingRows = rows.filter(r => cleanText(r.drawingName) === cName);
                           if (matchingRows.length > 0) {
-                            const currentEditRev = String(editFormData.rev || '0').trim();
-                            const matchRev = matchingRows.find(r => String(r.rev || '0').trim() === currentEditRev);
-                            const matchAny = matchRev || matchingRows[matchingRows.length - 1];
+                            const matchAny = matchingRows[matchingRows.length - 1];
                             if (matchAny) {
                               if (matchAny.noDwg) nextNo = matchAny.noDwg;
                               if (matchAny.finishDate) newRelease = parseToStandardDate(matchAny.finishDate);
@@ -3281,10 +3779,12 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                         }
                         const combined = combineDrawingParts(nextNo, val);
                         const plan = findDrawingPlanInfo(rows, nextNo, val, newRev);
-                        const resolvedJo = (accessMode === 'organik' && plan.jo) ? plan.jo : editFormData.jo;
+                        const resolvedJo = plan.jo ? plan.jo : (isEditDrawingJoLocked ? '' : editFormData.jo);
                         const effectiveStart = plan.planStart || editFormData.startDate;
-                        let autoEnd = plan.planFinish || editFormData.endDate;
-                        if (effectiveStart && resolvedJo) {
+                        let autoEnd = editFormData.endDate;
+                        if (plan.planFinish) {
+                          autoEnd = plan.planFinish;
+                        } else if (effectiveStart && resolvedJo) {
                           const calcFinish = calculatePlanFinish(effectiveStart, resolvedJo);
                           if (calcFinish) autoEnd = calcFinish;
                         }
@@ -3355,24 +3855,29 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-slate-400">
-                      {accessMode === 'organik' ? 'Plan JO' : 'Nomor JO'}
+                      {accessMode === 'organik' ? 'Plan JO' : 'Plan JO (Jam Kerja)'}
                     </label>
-                    {isEditDrawingNumberExisting && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
+                    {isEditDrawingJoLocked && <span className="text-[10px] text-amber-400/80 font-mono">Terkunci</span>}
                   </div>
                   <input
                     type="text"
                     inputMode="decimal"
                     value={editFormData.jo}
                     onChange={(e) => {
-                      const newJo = e.target.value.replace(/[^0-9.]/g, '');
+                      const newJo = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                      const dcFinish = editDrawingPlanInfo.planFinish;
                       const calcFinish = calculatePlanFinish(editFormData.startDate, newJo);
-                      setEditFormData(prev => ({ ...prev, jo: newJo, endDate: calcFinish || prev.endDate }));
+                      setEditFormData(prev => ({
+                        ...prev,
+                        jo: newJo,
+                        endDate: dcFinish ? dcFinish : (newJo ? (calcFinish || prev.endDate) : prev.endDate),
+                      }));
                     }}
-                    readOnly={isEditDrawingNumberExisting}
+                    readOnly={isEditDrawingJoLocked}
                     required={accessMode !== 'organik'}
-                    placeholder={accessMode === 'organik' ? 'Contoh: 300426' : ''}
+                    placeholder={accessMode === 'organik' ? 'Contoh: 24' : 'Contoh: 24'}
                     className={`w-full px-3 py-2 rounded-lg font-mono ${
-                      isEditDrawingNumberExisting
+                      isEditDrawingJoLocked
                         ? 'bg-slate-900/60 border border-slate-800 text-slate-400 cursor-not-allowed'
                         : 'bg-slate-950 border border-slate-700 text-white'
                     }`}
@@ -3418,8 +3923,14 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
                     value={editFormData.startDate}
                     onChange={(e) => {
                       const newStart = e.target.value;
+                      const dcFinish = editDrawingPlanInfo.planFinish;
+                      const useDcFinish = Boolean(dcFinish) && (newStart === editDrawingPlanInfo.planStart || !editFormData.jo);
                       const calcFinish = calculatePlanFinish(newStart, editFormData.jo);
-                      setEditFormData(prev => ({ ...prev, startDate: newStart, endDate: calcFinish || prev.endDate }));
+                      setEditFormData(prev => ({
+                        ...prev,
+                        startDate: newStart,
+                        endDate: useDcFinish ? dcFinish : (calcFinish || prev.endDate),
+                      }));
                     }}
                     required
                     style={{ colorScheme: 'dark' }}

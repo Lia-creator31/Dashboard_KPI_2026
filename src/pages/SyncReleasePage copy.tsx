@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
+import { syncKeyToDatabase } from '../lib/sharedStore';
 import { UserSession } from '../App';
-import { projectCandidates, dedupeRows } from '../lib/projectCandidates';
+import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, clearDrawingControlCache, DrawingControlRow, parseDrawingControlDate } from '../lib/projectCandidates';
 import { ArrowLeft, RefreshCw, Save, Check, AlertTriangle } from 'lucide-react';
 
 interface SyncReleasePageProps {
@@ -14,117 +15,8 @@ interface SyncReleasePageProps {
 /* ===== Drawing Control (Google Drive): ambil Release otomatis ===== */
 const GAS_DRAWING_API_URL = 'https://script.google.com/macros/s/AKfycbx7bLS2vj_oeW4xDFp3a98A19pN347TuQHRceeFVxZZVC84E398vb4rqEK2SQ0JxMpD/exec';
 
-const GOOGLE_DRIVE_SHEETS = [
-  { id: '1CBL96MejQnswfg_sLIkwkK9K594S9hDWoSGDBIeIBNo', projectKey: 'M000313', title: 'Drawing Control GEOMARIN V (M000313)' },
-  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000304', title: 'Drawing Control FRIGATE 140 M (W000304-305)' },
-  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000305', title: 'Drawing Control FRIGATE 140 M (W000304-305)' },
-  { id: '19qiMBb1b7qmeRXkFNTbh-eKtVEKDUTgshloa116HQ48', projectKey: 'W000308', title: 'Drawing Control LPD UAE USED (W000308)' },
-  { id: '16rrjyU60BmzRIYFL3I1WRLkw_AfJPUwi8vZiJx2LYCg', projectKey: 'W000314', title: 'Drawing Control KSR 20 M ALU (W000314)' },
-  { id: '1uv2D4ECJ0z-NWP8byzXTkkM17MKD6f0r-RCtKjpG5Hs', projectKey: 'M000312', title: 'Drawing Control PENGAWASAN & PELAYANAN PULAU (M000312)' },
-  { id: '1eTO-dvVd3psdP4mFQc2ZQW_Z-lyooCb2TVjR4mYTbDw', projectKey: 'W000311', title: 'Drawing Control KSSR 18 M (W000311)' },
-  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000306', title: 'Drawing Control LD PN 124 M. (W000306-307)' },
-  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000307', title: 'Drawing Control LD PN 124 M. (W000306-307)' },
-  { id: '1l0ZoTCctHrmkruIkC4Gk1NtoqsugMVGABrsf3yb6PHo', projectKey: 'KSOT', title: 'Drawing Control KSOT' },
-  { id: '1jGNHh9HhSrPlEv7JZvtW8ToMU2ADrT0yE87tk9E53zY', projectKey: 'LCU', title: 'Drawing Control LCU LD PN 124 M' },
-  { id: '1XsrklFhcUkjgfEjuT4jDRWx6Uufsj8Jt', projectKey: 'FFBNW', title: 'Drawing Control FFBNW FRIGATE 140 M' },
-];
-
-interface DrawingControlRow {
-  noDwg: string;
-  drawingName: string;
-  fullDeskripsi: string;
-  rev: string;
-  finishDate: string;
-}
-
-const dcClean = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '').trim();
-
-const DC_MONTHS: Record<string, string> = {
-  jan: '01', januari: '01', january: '01', feb: '02', februari: '02', february: '02',
-  mar: '03', maret: '03', march: '03', apr: '04', april: '04', mei: '05', may: '05',
-  jun: '06', juni: '06', june: '06', jul: '07', juli: '07', july: '07',
-  agu: '08', ags: '08', agustus: '08', aug: '08', august: '08',
-  sep: '09', september: '09', okt: '10', oktober: '10', oct: '10', october: '10',
-  nov: '11', november: '11', des: '12', desember: '12', dec: '12', december: '12',
-};
-
-// Tanggal teks apa pun (mis. "2026-Sep-10", "10 Sep 2026", "10/09/2026") -> "YYYY-MM-DD"
-function parseToStandardDate(val: any): string {
-  if (!val) return '';
-  let str = String(val).trim();
-  if (!str || str === '-' || str.toLowerCase() === 'nan') return '';
-  str = str.replace(/^(senin|selasa|rabu|kamis|jumat|sabtu|minggu|mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s*/i, '').trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
-  const mon = (k: string) => DC_MONTHS[k.toLowerCase()] || DC_MONTHS[k.toLowerCase().slice(0, 3)] || '';
-  const mYMon = str.match(/^(\d{4})[-/\s]+([A-Za-z]+)[-/\s]+(\d{1,2})/);
-  if (mYMon && mon(mYMon[2])) return `${mYMon[1]}-${mon(mYMon[2])}-${mYMon[3].padStart(2, '0')}`;
-  const mDdMon = str.match(/^(\d{1,2})[-/\s]+([A-Za-z]+)[-/\s]+(\d{2,4})/);
-  if (mDdMon && mon(mDdMon[2])) {
-    let y = mDdMon[3]; if (y.length === 2) y = '20' + y;
-    return `${y}-${mon(mDdMon[2])}-${mDdMon[1].padStart(2, '0')}`;
-  }
-  const mDmy = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-  if (mDmy) return `${mDmy[3]}-${mDmy[2].padStart(2, '0')}-${mDmy[1].padStart(2, '0')}`;
-  const mJs = str.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/);
-  if (mJs && mon(mJs[1])) return `${mJs[3]}-${mon(mJs[1])}-${mJs[2].padStart(2, '0')}`;
-  const num = Number(str);
-  if (!isNaN(num) && num > 30000 && num < 60000) {
-    return new Date(Math.round((num - 25569) * 86400 * 1000)).toISOString().split('T')[0];
-  }
-  return '';
-}
-
-const dcCache = new Map<string, DrawingControlRow[]>();
-
-// Ambil seluruh baris Drawing Control satu nama proyek: Google Apps Script dulu, lalu CSV Google Sheets
 async function fetchDrawingRows(project: string): Promise<DrawingControlRow[]> {
-  const proj = dcClean(project);
-  if (!proj) return [];
-  if (dcCache.has(proj)) return dcCache.get(proj)!;
-
-  try {
-    const res = await fetch(`${GAS_DRAWING_API_URL}?project=${encodeURIComponent(project.trim())}`);
-    if (res.ok) {
-      const json = await res.json();
-      if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-        const rows: DrawingControlRow[] = json.data.map((item: any) => ({
-          noDwg: String(item.noDwg || '').trim(),
-          drawingName: String(item.drawingName || '').trim(),
-          fullDeskripsi: String(item.deskripsi || item.fullDeskripsi || `${item.noDwg || ''}-${item.drawingName || ''}`).trim(),
-          rev: String(item.rev || '0').trim(),
-          finishDate: String(item.finishDate || '').trim(),
-        }));
-        dcCache.set(proj, rows);
-        return rows;
-      }
-    }
-  } catch { /* lanjut ke cadangan */ }
-
-  const match = GOOGLE_DRIVE_SHEETS.find(s => dcClean(s.projectKey) === proj || proj.includes(dcClean(s.projectKey)));
-  if (match) {
-    try {
-      const res = await fetch(`https://docs.google.com/spreadsheets/d/${match.id}/gviz/tq?tqx=out:csv&sheet=Drawing%20Control%20(2)`);
-      if (res.ok) {
-        const wb = XLSX.read(await res.text(), { type: 'string' });
-        const raw: any[][] = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
-        const rows: DrawingControlRow[] = [];
-        for (let r = 1; r < raw.length; r++) {
-          const row = raw[r]; if (!row) continue;
-          const noDwg = String(row[0] || '').trim();
-          const name = String(row[1] || '').trim();
-          if (!noDwg && !name) continue;
-          rows.push({
-            noDwg, drawingName: name,
-            fullDeskripsi: noDwg && name ? `${noDwg}-${name}` : (name || noDwg),
-            rev: String(row[14] || '0').trim(),
-            finishDate: String(row[15] || '').trim(),
-          });
-        }
-        if (rows.length > 0) { dcCache.set(proj, rows); return rows; }
-      }
-    } catch { /* tidak ada data */ }
-  }
-  return [];
+  return fetchDrawingControlRowsForProject(project);
 }
 
 const dcRevNum = (v: any) => {
@@ -134,11 +26,21 @@ const dcRevNum = (v: any) => {
 
 // Cari tanggal Release (FINISH DATE) untuk gambar + Rev tertentu. Hasil "YYYY-MM-DD", atau '' bila tidak ada.
 function extractDrawingNumber(desc: string): string {
-  let s = (desc || '').replace(/\s+/g, ' ').trim();
-  s = s.replace(/^R(?:EV)?\.?\s*\d{0,2}\s*[-–_:]\s*/i, '');
+  let s = (desc || '')
+    .replace(/(\b[A-Z]{1,4}\d{2,}[A-Z0-9]*)\s*\.\s*([A-Z0-9]+)/gi, '$1.$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  s = s.replace(/^R(?:EV)?\.?\s*\d{0,2}\s*[-–_:\s]\s*/i, '');
+  // Hilangkan kode proyek di awal deskripsi (mis. "W000314 - E25291.01100_ R0_..." atau "KCR60M - E25291.01100...")
+  s = s.replace(/^[WM]\d{4,6}\s*[-–—_:/]\s*/i, '');
+  s = s.replace(/^(?:KSOT|LCU|W?FFBNW\d*)\s*[-–—_:/]\s*/i, '');
+  s = s.replace(/^[A-Z]{2,12}\d{0,6}\s*[-–—_:/]\s*(?=[A-Z]{1,4}\d{2,}[A-Z0-9]*\.)/i, '');
+  s = s.replace(/^R(?:EV)?\.?\s*\d{0,2}\s*[-–_:\s]\s*/i, '');
+  const mDot = s.match(/\b[A-Z]{1,4}\d{2,}[A-Z0-9]*(?:\.[A-Z0-9]+)+/i);
+  if (mDot) return mDot[0].toUpperCase();
   const m = s.match(/^[A-Z]{1,4}\d{3,}[A-Z0-9]*(?:\.[A-Z0-9]+)*/i);
   if (m) return m[0].toUpperCase();
-  const first = s.split(/\s+-\s+|\s+/)[0] || '';
+  const first = s.split(/\s+-\s+|\s+|_/)[0] || '';
   return /\d/.test(first) && first.length >= 4 ? first.toUpperCase() : '';
 }
 const drawingKey = (v: string) => dcClean(extractDrawingNumber(v) || v);
@@ -146,14 +48,25 @@ const drawingKey = (v: string) => dcClean(extractDrawingNumber(v) || v);
 function findReleaseDate(rows: DrawingControlRow[], taskName: string, rev: string | number): string {
   if (!rows.length || !taskName) return '';
   const wanted = drawingKey(taskName);
-  if (!wanted) return '';
+  const cleanTarget = dcClean(taskName);
+  if (!wanted && !cleanTarget) return '';
   const wantRev = dcRevNum(rev);
-  const hit = rows.find(r => dcRevNum(r.rev) === wantRev && drawingKey(r.noDwg) === wanted && parseToStandardDate(r.finishDate));
+  const hit = rows.find(r => {
+    if (dcRevNum(r.rev) !== wantRev) return false;
+    if (!parseToStandardDate(r.finishDate)) return false;
+    if (wanted && drawingKey(r.noDwg) === wanted) return true;
+    const cDwg = dcClean(r.noDwg);
+    if (cDwg && cDwg.length >= 5 && cleanTarget.includes(cDwg)) return true;
+    return false;
+  });
   return hit ? parseToStandardDate(hit.finishDate) : '';
 }
 
 
-function clearDrawingCache() { dcCache.clear(); }
+const dcClean = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '').trim();
+const parseToStandardDate = parseDrawingControlDate;
+
+function clearDrawingCache() { clearDrawingControlCache(); }
 
 const MONTH_NAMES = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 
@@ -176,6 +89,7 @@ function getLocalRelease(id: string): string {
 }
 function saveLocalRelease(id: string, val: string) {
   try { const m = JSON.parse(localStorage.getItem('task_release_map') || '{}'); m[id] = val; localStorage.setItem('task_release_map', JSON.stringify(m)); } catch { /* abaikan */ }
+  syncKeyToDatabase('task_release_map');
 }
 
 const showDate = (iso: string) => {
@@ -276,9 +190,14 @@ export default function SyncReleasePage({ user, onLogout, onBack }: SyncReleaseP
     return cards.filter(c => c.startDate.slice(0, 7) === ym);
   }, [cards, month, year]);
 
-  // 3) Baca Drawing Control otomatis untuk setiap proyek yang tampil (tanpa klik apa pun)
+  // 3) Baca Drawing Control otomatis untuk setiap proyek non-CORP2026 yang tampil
+  // (Khusus proyek CORP2026: kolom Release dibiarkan kosong dan tidak dicocokkan ke kapal lain)
   useEffect(() => {
-    const needed = Array.from(new Set(monthCards.map(c => c.project).filter(Boolean)));
+    const baseProjs = monthCards
+      .filter(c => !isCorpProject(c.project))
+      .map(c => resolveDrawingProject(c.project, c.task))
+      .filter(p => p && !isCorpProject(p));
+    const needed = Array.from(new Set(baseProjs));
     const todo = needed.filter(p => !driveMap[p]);
     if (!todo.length) return;
     let cancelled = false;
@@ -309,15 +228,23 @@ export default function SyncReleasePage({ user, onLogout, onBack }: SyncReleaseP
   // 4) Cocokkan tiap job card dengan Drawing Control
   const analyzed = useMemo(() => {
     return monthCards.map(c => {
-      const d = c.project ? driveMap[c.project] : undefined;
+      if (isCorpProject(c.project)) {
+        return { ...c, drive: '', status: 'noproj' as Status, usedCode: '' };
+      }
+      const effProj = resolveDrawingProject(c.project, c.task);
       let status: Status = 'loading';
       let drive = '';
-      if (!c.project || (d && d.state === 'empty')) status = 'noproj';
-      else if (d && d.state === 'ok') {
-        drive = findReleaseDate(d.rows, c.task, c.rev);
-        if (!drive) status = 'notfound';
-        else if (!c.release) status = 'new';
-        else status = c.release === drive ? 'same' : 'diff';
+      if (!isCorpProject(effProj)) {
+        const d = effProj ? driveMap[effProj] : undefined;
+        if (!effProj || (d && d.state === 'empty')) status = 'noproj';
+        else if (d && d.state === 'ok') {
+          drive = findReleaseDate(d.rows, c.task, c.rev);
+          if (!drive) status = 'notfound';
+          else if (!c.release) status = 'new';
+          else status = c.release === drive ? 'same' : 'diff';
+        }
+      } else {
+        status = 'noproj';
       }
       return { card: c, drive, status };
     });

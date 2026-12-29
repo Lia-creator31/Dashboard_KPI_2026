@@ -3,7 +3,7 @@ import { departmentsData, Department } from '../data';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
-import { resolveDrawingProject } from '../lib/projectCandidates';
+import { resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, findCorpDrawingRelease } from '../lib/projectCandidates';
 import { ArrowLeft, FileSpreadsheet, Save, AlertTriangle, Check } from 'lucide-react';
 
 interface ImportJobcardPageProps {
@@ -272,21 +272,6 @@ const dupKey = (kode: string, pic: string, project: string, task: string, start:
 /* ===== Drawing Control (Google Drive): ambil Release otomatis ===== */
 const GAS_DRAWING_API_URL = 'https://script.google.com/macros/s/AKfycbx7bLS2vj_oeW4xDFp3a98A19pN347TuQHRceeFVxZZVC84E398vb4rqEK2SQ0JxMpD/exec';
 
-const GOOGLE_DRIVE_SHEETS = [
-  { id: '1CBL96MejQnswfg_sLIkwkK9K594S9hDWoSGDBIeIBNo', projectKey: 'M000313', title: 'Drawing Control GEOMARIN V (M000313)' },
-  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000304', title: 'Drawing Control FRIGATE 140 M (W000304-305)' },
-  { id: '1OLxSphh-jiqmUGIHE9QSXkRCVfwoVhkRsyP3InRzAgk', projectKey: 'W000305', title: 'Drawing Control FRIGATE 140 M (W000304-305)' },
-  { id: '19qiMBb1b7qmeRXkFNTbh-eKtVEKDUTgshloa116HQ48', projectKey: 'W000308', title: 'Drawing Control LPD UAE USED (W000308)' },
-  { id: '16rrjyU60BmzRIYFL3I1WRLkw_AfJPUwi8vZiJx2LYCg', projectKey: 'W000314', title: 'Drawing Control KSR 20 M ALU (W000314)' },
-  { id: '1uv2D4ECJ0z-NWP8byzXTkkM17MKD6f0r-RCtKjpG5Hs', projectKey: 'M000312', title: 'Drawing Control PENGAWASAN & PELAYANAN PULAU (M000312)' },
-  { id: '1eTO-dvVd3psdP4mFQc2ZQW_Z-lyooCb2TVjR4mYTbDw', projectKey: 'W000311', title: 'Drawing Control KSSR 18 M (W000311)' },
-  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000306', title: 'Drawing Control LD PN 124 M. (W000306-307)' },
-  { id: '1ea2z7gEfavWoxZp9nBTc19A2PSq_GjkXP11tKvpAMfo', projectKey: 'W000307', title: 'Drawing Control LD PN 124 M. (W000306-307)' },
-  { id: '1l0ZoTCctHrmkruIkC4Gk1NtoqsugMVGABrsf3yb6PHo', projectKey: 'KSOT', title: 'Drawing Control KSOT' },
-  { id: '1jGNHh9HhSrPlEv7JZvtW8ToMU2ADrT0yE87tk9E53zY', projectKey: 'LCU', title: 'Drawing Control LCU LD PN 124 M' },
-  { id: '1XsrklFhcUkjgfEjuT4jDRWx6Uufsj8Jt', projectKey: 'FFBNW', title: 'Drawing Control FFBNW FRIGATE 140 M' },
-];
-
 interface DrawingControlRow {
   noDwg: string;
   drawingName: string;
@@ -358,7 +343,7 @@ async function fetchDrawingRows(project: string): Promise<DrawingControlRow[]> {
     }
   } catch { /* lanjut ke cadangan */ }
 
-  const match = GOOGLE_DRIVE_SHEETS.find(s => dcClean(s.projectKey) === proj || proj.includes(dcClean(s.projectKey)));
+  const match = findMatchingDriveSheet(project);
   if (match) {
     try {
       const res = await fetch(`https://docs.google.com/spreadsheets/d/${match.id}/gviz/tq?tqx=out:csv&sheet=Drawing%20Control%20(2)`);
@@ -594,18 +579,32 @@ export default function ImportJobcardPage({ user, onLogout, onBack }: ImportJobc
       });
 
       // Release otomatis dari Drawing Control (Google Drive), per proyek + nomor gambar + Rev
-      // Jika proyek adalah CORP2026, cek apakah ada kode proyek Drawing Control di dalam deskripsi
+      // (Proyek CORP2026 = Type Drawing: NO DWG + DRAWING NAME harus sama, di proyek yang tertulis di deskripsi atau seluruh spreadsheet)
       const rowsByProject = new Map<string, DrawingControlRow[]>();
+      const baseProjs = fresh
+        .filter(r => !isCorpProject(r.project))
+        .map(r => resolveDrawingProject(r.project, r.taskName))
+        .filter(p => p && !isCorpProject(p));
+      const projsToFetch = Array.from(new Set(baseProjs));
       await Promise.all(
-        Array.from(new Set(fresh.map(r => resolveDrawingProject(r.project, r.taskName)).filter(Boolean))).map(async pr => {
+        projsToFetch.map(async pr => {
           try { rowsByProject.set(pr, await fetchDrawingRows(pr)); } catch { rowsByProject.set(pr, []); }
         })
       );
       const releaseByKey = new Map<string, string>();
+      for (const r of fresh.filter(x => isCorpProject(x.project))) {
+        try {
+          const { release } = await findCorpDrawingRelease(r.taskName, r.rev, fetchDrawingRows);
+          if (release) releaseByKey.set(r.key, release);
+        } catch {}
+      }
       fresh.forEach(r => {
+        if (isCorpProject(r.project)) return;
         const effProj = resolveDrawingProject(r.project, r.taskName);
-        const rel = findReleaseDate(rowsByProject.get(effProj) || [], r.taskName, r.rev);
-        if (rel) releaseByKey.set(r.key, rel);
+        if (!isCorpProject(effProj)) {
+          const rel = findReleaseDate(rowsByProject.get(effProj) || [], r.taskName, r.rev);
+          if (rel) releaseByKey.set(r.key, rel);
+        }
       });
 
       const payloadOf = (r: ImportRow, withRev: boolean) => {

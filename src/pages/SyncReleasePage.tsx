@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
 import { syncKeyToDatabase } from '../lib/sharedStore';
 import { UserSession } from '../App';
-import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, clearDrawingControlCache, DrawingControlRow, parseDrawingControlDate } from '../lib/projectCandidates';
+import { projectCandidates, dedupeRows, resolveDrawingProject, GOOGLE_DRIVE_SHEETS, findMatchingDriveSheet, ALL_DRIVE_PROJECT_KEYS, isCorpProject, fetchDrawingControlRowsForProject, clearDrawingControlCache, DrawingControlRow, parseDrawingControlDate, findCorpDrawingRelease } from '../lib/projectCandidates';
 import { ArrowLeft, RefreshCw, Save, Check, AlertTriangle } from 'lucide-react';
 
 interface SyncReleasePageProps {
@@ -107,6 +107,7 @@ interface CardRow {
   release: string;     // tersimpan sekarang (YYYY-MM-DD atau '')
   startDate: string;
   kode: string;
+  type: string;
 }
 
 interface DriveState {
@@ -139,6 +140,7 @@ export default function SyncReleasePage({ user, onLogout, onBack }: SyncReleaseP
   const [loadingCards, setLoadingCards] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [driveMap, setDriveMap] = useState<Record<string, DriveState>>({});
+  const [corpDriveMap, setCorpDriveMap] = useState<Record<string, { state: 'loading' | 'done'; rel: string }>>({});
   const [month, setMonth] = useState(0);              // 0 = semua bulan
   const [year, setYear] = useState(2026);
   const [statusFilter, setStatusFilter] = useState<'all' | Status>('all');
@@ -173,6 +175,7 @@ export default function SyncReleasePage({ user, onLogout, onBack }: SyncReleaseP
           release: parseToStandardDate((row.release !== undefined && row.release !== null && String(row.release).trim() !== '') ? row.release : getLocalRelease(String(row.id))),
           startDate: String(row.start_date || '').slice(0, 10),
           kode: row.kode_jc || '',
+          type: String(row.type || 'Drawing'),
         })));
       } catch (e: any) {
         if (!cancelled) setLoadError(e?.message || 'Gagal memuat job card');
@@ -190,14 +193,14 @@ export default function SyncReleasePage({ user, onLogout, onBack }: SyncReleaseP
     return cards.filter(c => c.startDate.slice(0, 7) === ym);
   }, [cards, month, year]);
 
-  // 3) Baca Drawing Control otomatis untuk setiap proyek yang tampil (tanpa klik apa pun)
-  // Jika proyek adalah CORP2026:
-  // - bila ada kode proyek di deskripsi (mis. W000314), muat proyek itu
-  // - bila tidak ada kode proyek di deskripsi tapi ada nomor gambar, muat seluruh proyek Drive agar bisa dicari satu per satu
+  // 3) Baca Drawing Control otomatis untuk setiap proyek non-CORP2026 yang tampil
+  // (Khusus proyek CORP2026: kolom Release dibiarkan kosong dan tidak dicocokkan ke kapal lain)
   useEffect(() => {
-    const baseProjs = monthCards.map(c => resolveDrawingProject(c.project, c.task)).filter(p => p && !isCorpProject(p));
-    const hasUnresolvedCorp = monthCards.some(c => isCorpProject(resolveDrawingProject(c.project, c.task)) && !!extractDrawingNumber(c.task));
-    const needed = Array.from(new Set(hasUnresolvedCorp ? [...baseProjs, ...ALL_DRIVE_PROJECT_KEYS] : baseProjs));
+    const baseProjs = monthCards
+      .filter(c => !isCorpProject(c.project))
+      .map(c => resolveDrawingProject(c.project, c.task))
+      .filter(p => p && !isCorpProject(p));
+    const needed = Array.from(new Set(baseProjs));
     const todo = needed.filter(p => !driveMap[p]);
     if (!todo.length) return;
     let cancelled = false;
@@ -225,9 +228,44 @@ export default function SyncReleasePage({ user, onLogout, onBack }: SyncReleaseP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monthCards]);
 
+  // 3b) CORP2026 (Type Drawing): cari NO DWG + DRAWING NAME di spreadsheet proyek yang tertulis di deskripsi,
+  //     atau di seluruh spreadsheet Drawing Control bila deskripsi tidak menyebut nama proyek
+  useEffect(() => {
+    const todo = monthCards.filter(c =>
+      isCorpProject(c.project) &&
+      c.type.trim().toLowerCase() === 'drawing' &&
+      !corpDriveMap[c.id]
+    );
+    if (!todo.length) return;
+    let cancelled = false;
+    setCorpDriveMap(prev => {
+      const next = { ...prev };
+      todo.forEach(c => { next[c.id] = { state: 'loading', rel: '' }; });
+      return next;
+    });
+    (async () => {
+      for (const c of todo) {
+        let rel = '';
+        try { rel = (await findCorpDrawingRelease(c.task, c.rev, fetchDrawingRows)).release; } catch { rel = ''; }
+        if (cancelled) return;
+        setCorpDriveMap(prev => ({ ...prev, [c.id]: { state: 'done', rel } }));
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monthCards]);
+
   // 4) Cocokkan tiap job card dengan Drawing Control
   const analyzed = useMemo(() => {
     return monthCards.map(c => {
+      if (isCorpProject(c.project)) {
+        if (c.type.trim().toLowerCase() !== 'drawing') return { card: c, drive: '', status: 'noproj' as Status };
+        const cs = corpDriveMap[c.id];
+        if (!cs || cs.state === 'loading') return { card: c, drive: '', status: 'loading' as Status };
+        if (!cs.rel) return { card: c, drive: '', status: 'notfound' as Status };
+        const st: Status = !c.release ? 'new' : (c.release === cs.rel ? 'same' : 'diff');
+        return { card: c, drive: cs.rel, status: st };
+      }
       const effProj = resolveDrawingProject(c.project, c.task);
       let status: Status = 'loading';
       let drive = '';
@@ -241,26 +279,11 @@ export default function SyncReleasePage({ user, onLogout, onBack }: SyncReleaseP
           else status = c.release === drive ? 'same' : 'diff';
         }
       } else {
-        // CORP2026 tanpa kode proyek di deskripsi -> cari nomor gambar satu per satu di seluruh proyek Drive
-        const states = ALL_DRIVE_PROJECT_KEYS.map(k => driveMap[k]).filter(Boolean);
-        const anyLoading = ALL_DRIVE_PROJECT_KEYS.some(k => !driveMap[k] || driveMap[k].state === 'loading');
-        for (const st of states) {
-          if (st.state === 'ok') {
-            const hit = findReleaseDate(st.rows, c.task, c.rev);
-            if (hit) { drive = hit; break; }
-          }
-        }
-        if (drive) {
-          status = !c.release ? 'new' : (c.release === drive ? 'same' : 'diff');
-        } else if (anyLoading) {
-          status = 'loading';
-        } else {
-          status = 'notfound';
-        }
+        status = 'noproj';
       }
       return { card: c, drive, status };
     });
-  }, [monthCards, driveMap]);
+  }, [monthCards, driveMap, corpDriveMap]);
 
   const counts = useMemo(() => {
     const k: Record<string, number> = { all: analyzed.length };
