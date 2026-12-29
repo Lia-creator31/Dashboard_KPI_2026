@@ -2969,13 +2969,27 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
   const allParsedFromExcel = useMemo<ParsedMember[]>(() => {
     if (!im4Workbook) return [];
     try {
-      const sheetName = im4Workbook.SheetNames.find(s => s.toLowerCase().includes('education')) || im4Workbook.SheetNames[0];
-      const sheet = im4Workbook.Sheets[sheetName]; if (!sheet) return [];
-      const rawRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+      const preferredOrder = [
+        ...im4Workbook.SheetNames.filter(s => s.toLowerCase().includes('list personil') || s.toLowerCase().includes('personil')),
+        ...im4Workbook.SheetNames.filter(s => s.toLowerCase().includes('education')),
+        ...im4Workbook.SheetNames,
+      ];
+      const uniqueSheets = Array.from(new Set(preferredOrder));
+      let rawRows: any[][] = [];
       let headerIdx = -1;
-      for (let r = 0; r < Math.min(15, rawRows.length); r++) {
-        const rowVals = (rawRows[r] || []).map(v => String(v).trim().toLowerCase());
-        if (rowVals.includes('nama') && (rowVals.includes('nip') || rowVals.includes('status') || rowVals.includes('jabatan'))) { headerIdx = r; break; }
+      for (const sName of uniqueSheets) {
+        const sheet = im4Workbook.Sheets[sName];
+        if (!sheet) continue;
+        const candRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+        for (let r = 0; r < Math.min(20, candRows.length); r++) {
+          const rowVals = (candRows[r] || []).map(v => String(v).trim().toLowerCase());
+          if (rowVals.includes('nama') && (rowVals.includes('nip') || rowVals.includes('status') || rowVals.includes('jabatan'))) {
+            rawRows = candRows;
+            headerIdx = r;
+            break;
+          }
+        }
+        if (headerIdx !== -1) break;
       }
       if (headerIdx === -1) return [];
       const headers = rawRows[headerIdx].map(v => String(v).trim().toLowerCase());
@@ -2988,19 +3002,40 @@ export default function RendalPage({ user, onLogout }: RendalPageProps) {
       const results: ParsedMember[] = [];
       for (let r = headerIdx + 1; r < rawRows.length; r++) {
         const row = rawRows[r]; if (!row) continue;
-        const nama = String(row[namaCol] || '').trim(); if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') continue;
-        const nip = String(row[nipCol] || '').trim();
-        const statusRaw = String(row[statusCol] || '').trim();
-        const unit = String(row[unitCol] || '').trim();
-        const jabatan = String(row[jabatanCol] || '').trim();
-        if (jabatan.toLowerCase().includes('kepala divisi')) { currentDept = 'Div. Desain'; currentBiro = 'Div. Desain'; }
-        else if (jabatan.toLowerCase().includes('kepala departemen') || jabatan.toLowerCase().includes('kadep')) {
-          if (unit && unit.toLowerCase() !== 'nan') currentDept = unit; else currentDept = jabatan; currentBiro = `Staf ${currentDept}`;
+        const nama = namaCol !== -1 ? String(row[namaCol] || '').trim() : '';
+        if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') {
+          const colA = String(row[0] || '').trim();
+          if (/^departemen\s+/i.test(colA)) {
+            currentDept = colA;
+            currentBiro = `Staf ${colA}`;
+          } else if (/^sekretariat\s+divisi/i.test(colA)) {
+            currentDept = 'Div. Desain';
+            currentBiro = 'Div. Desain';
+          }
+          continue;
+        }
+        const nip = nipCol !== -1 ? String(row[nipCol] ?? '').trim().replace(/\s+/g, '').replace(/\.0+$/, '') : '';
+        const statusRaw = statusCol !== -1 ? String(row[statusCol] || '').trim() : '';
+        const statusNorm = statusRaw.toLowerCase().includes('alih daya') ? 'Outsourcing' : (statusRaw || 'PKWTT');
+        const unit = unitCol !== -1 ? String(row[unitCol] || '').trim() : '';
+        const jabatan = jabatanCol !== -1 ? String(row[jabatanCol] || '').trim() : '';
+        const hasUnit = unit !== '' && unit.toLowerCase() !== 'nan';
+        if (jabatan.toLowerCase().includes('kepala divisi')) {
+          currentDept = 'Div. Desain';
+          currentBiro = 'Div. Desain';
+        } else if (jabatan.toLowerCase().includes('kepala departemen') || jabatan.toLowerCase().includes('kadep')) {
+          currentDept = hasUnit
+            ? unit
+            : jabatan
+                .replace(/^(plt\.?\s*)?(kepala\s+departemen|kadep)\s*/gi, 'Departemen ')
+                .replace(/\s+/g, ' ')
+                .trim();
+          currentBiro = `Staf ${currentDept}`;
         } else if (jabatan.toLowerCase().includes('kepala biro') || jabatan.toLowerCase().includes('kabiro')) {
           currentBiro = jabatan.replace(/Kepala Biro/gi, 'Biro').replace(/Kabiro/gi, 'Biro').trim();
-          if (unit && unit.toLowerCase() !== 'nan') currentDept = unit;
+          if (hasUnit) currentDept = unit;
         }
-        results.push({ nama, nip, status: statusRaw || 'PKWTT', jabatan, biro: currentBiro, dept: currentDept });
+        results.push({ nama, nip, status: statusNorm, jabatan, biro: currentBiro, dept: currentDept });
       }
       return results;
     } catch { return []; }
@@ -4759,7 +4794,7 @@ const drivePlanFetchingRef = useRef<Set<string>>(new Set());
                               setFormData(prev => ({
                                 ...prev,
                                 jo: newJo,
-                                endDate: dcFinish ? dcFinish : (newJo ? (calcFinish || prev.endDate) : ''),
+                                endDate: dcFinish ? prev.endDate : (newJo ? (calcFinish || prev.endDate) : ''),
                               }));
                             }}
                             placeholder="Contoh: 24" required
@@ -4815,12 +4850,11 @@ const drivePlanFetchingRef = useRef<Set<string>>(new Set());
                           <input type="date" value={formData.startDate} onChange={(e) => {
                             const newStart = e.target.value;
                             const dcFinish = formDrawingPlanInfo.planFinish;
-                            const useDcFinish = Boolean(dcFinish) && (newStart === formDrawingPlanInfo.planStart || !formData.jo);
                             const calcFinish = calculatePlanFinish(newStart, formData.jo);
                             setFormData(prev => ({
                               ...prev,
                               startDate: newStart,
-                              endDate: useDcFinish ? dcFinish : (calcFinish || prev.endDate),
+                              endDate: dcFinish ? prev.endDate : (calcFinish || prev.endDate),
                             }));
                           }}
                             required style={{ colorScheme: 'dark' }}
@@ -4831,7 +4865,7 @@ const drivePlanFetchingRef = useRef<Set<string>>(new Set());
                             <label className="text-slate-400">Plan Finish <span className="text-rose-400">*</span></label>
                             {formDrawingPlanInfo.planFinish && formData.endDate === formDrawingPlanInfo.planFinish ? (
                               <span className="text-[10px] text-amber-400/80 font-mono">Otomatis dari Drawing Control · Bisa diedit</span>
-                            ) : formData.jo && formData.startDate ? (
+                            ) : !formDrawingPlanInfo.planFinish && formData.jo && formData.startDate ? (
                               <span className="text-[10px] text-cyan-400 font-mono">Otomatis (Plan JO ÷ 8 jam) · Bisa diedit</span>
                             ) : null}
                           </div>
