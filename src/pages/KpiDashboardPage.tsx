@@ -132,6 +132,20 @@ interface PersonScore {
     tsScore: number | null;
     finalScore: number | null;
   }[];
+  releaseCardDetails: {
+    id: string;
+    kodeJc: string;
+    type: string;
+    isDrawing: boolean;
+    project: string;
+    taskName: string;
+    month: string;
+    endDate: string;
+    rev: string;
+    releaseDate: string;
+    score: number | null;
+    isReleased: boolean;
+  }[];
 }
 
 interface BiroScore {
@@ -1008,6 +1022,26 @@ function scorePerson(
   const releaseDrawingPct = drawingTargets.length ? (drawingReleased / drawingTargets.length) * 100 : null;
   const nonReleaseDrawingPct = nonDrawingTargets.length ? (nonDrawingReleased / nonDrawingTargets.length) * 100 : null;
   const b = avg([releaseDrawingPct, nonReleaseDrawingPct]);
+  const releaseCardDetails = targets.map(c => {
+    const isDwg = isDrawingType(c);
+    const effectiveReleaseDate = isDwg ? c.release : (c.releaseFinish || '');
+    const mName = isoDateToMonthName(c.endDate) || isoDateToMonthName(effectiveReleaseDate) || isoDateToMonthName(c.startDate);
+    const isReleased = isDwg ? c.release !== '' : isNonDrawingReleased(c);
+    return {
+      id: c.id,
+      kodeJc: c.kodeJc,
+      type: c.typeDrawing || 'Drawing',
+      isDrawing: isDwg,
+      project: c.project,
+      taskName: c.taskName,
+      month: mName || '-',
+      endDate: c.endDate || '',
+      rev: c.rev || '',
+      releaseDate: effectiveReleaseDate,
+      score: typeof c.score === 'number' && !isNaN(c.score) ? c.score : null,
+      isReleased,
+    };
+  });
 
   let kpi: number | null = null;
   if (a !== null && b !== null) kpi = WEIGHT_A * a + WEIGHT_B * b;
@@ -1031,6 +1065,7 @@ function scorePerson(
     efisiensiNonDrawingPct,
     efisiensiNonDrawingCount,
     efisiensiCardDetails,
+    releaseCardDetails,
   };
 }
 
@@ -1347,6 +1382,11 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     kind: 'drawing' | 'non-drawing';
     personName: string;
     items: PersonScore['efisiensiCardDetails'];
+  } | null>(null);
+  const [releaseDetailModal, setReleaseDetailModal] = useState<{
+    kind: 'drawing' | 'non-drawing';
+    personName: string;
+    items: PersonScore['releaseCardDetails'];
   } | null>(null);
   const [finalLock, setFinalLock] = useState<{ isFinal: boolean; lockedBy?: string; lockedAt?: string }>(() => {
     try {
@@ -2989,24 +3029,42 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 </div>
                 {activePerson.targetRev0 > 0 && (
                   <div className="w-full pt-2.5 mt-1 border-t border-slate-800 grid grid-cols-2 gap-2.5">
-                    <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setReleaseDetailModal({
+                        kind: 'drawing',
+                        personName: activePerson.name,
+                        items: activePerson.releaseCardDetails.filter(d => d.isDrawing),
+                      })}
+                      className="bg-slate-950 border border-slate-800 hover:border-amber-500/60 hover:bg-amber-500/5 rounded-xl px-3 py-2.5 transition cursor-pointer text-center"
+                      title="Klik untuk melihat detail status Release tiap jobcard Drawing"
+                    >
                       <div className="text-slate-400 text-xs font-semibold">Drawing</div>
                       <div className="font-mono text-xl font-extrabold text-amber-400 mt-0.5">
                         {activePerson.releaseDrawingPct !== null ? `${Math.round(activePerson.releaseDrawingPct * 10) / 10}%` : '-'}
                       </div>
                       <div className="text-xs text-slate-500 font-mono mt-0.5">
-                        {activePerson.releaseDrawingReleased}/{activePerson.releaseDrawingTotal} (Drawing)
+                        {activePerson.releaseDrawingReleased}/{activePerson.releaseDrawingTotal} · Detail
                       </div>
-                    </div>
-                    <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReleaseDetailModal({
+                        kind: 'non-drawing',
+                        personName: activePerson.name,
+                        items: activePerson.releaseCardDetails.filter(d => !d.isDrawing),
+                      })}
+                      className="bg-slate-950 border border-slate-800 hover:border-purple-500/60 hover:bg-purple-500/5 rounded-xl px-3 py-2.5 transition cursor-pointer text-center"
+                      title="Klik untuk melihat detail status Release tiap jobcard Non Drawing"
+                    >
                       <div className="text-slate-400 text-xs font-semibold">Non Drawing</div>
                       <div className="font-mono text-xl font-extrabold text-purple-400 mt-0.5">
                         {activePerson.nonReleaseDrawingPct !== null ? `${Math.round(activePerson.nonReleaseDrawingPct * 10) / 10}%` : '-'}
                       </div>
                       <div className="text-xs text-slate-500 font-mono mt-0.5">
-                        {activePerson.nonReleaseDrawingReleased}/{activePerson.nonReleaseDrawingTotal} (Non-Dwg)
+                        {activePerson.nonReleaseDrawingReleased}/{activePerson.nonReleaseDrawingTotal} · Detail
                       </div>
-                    </div>
+                    </button>
                   </div>
                 )}
               </div>
@@ -3939,6 +3997,106 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           </div>
         </div>
       )}
+
+      {/* Modal Detail Release Drawing Tiap Jobcard (Drawing / Non Drawing) */}
+      {releaseDetailModal && (() => {
+        const releasedCount = releaseDetailModal.items.filter(i => i.isReleased).length;
+        const totalCount = releaseDetailModal.items.length;
+        const pct = totalCount > 0 ? Math.round((releasedCount / totalCount) * 1000) / 10 : null;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setReleaseDetailModal(null)}
+          >
+            <div
+              className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+                <div>
+                  <h3 className="text-sm font-bold text-white">
+                    Detail Release Drawing — {releaseDetailModal.kind === 'drawing' ? 'Drawing' : 'Non Drawing'}
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    {releaseDetailModal.personName} · {releasedCount}/{totalCount} Release{pct !== null ? ` (${pct}%)` : ''}
+                  </p>
+                </div>
+                <button onClick={() => setReleaseDetailModal(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 overflow-auto flex-1">
+                {releaseDetailModal.items.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500 italic">
+                    Tidak ada jobcard {releaseDetailModal.kind === 'drawing' ? 'Drawing' : 'Non Drawing'}.
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-800">
+                        <th className="py-2 px-2.5 font-mono text-amber-400">Jobcard</th>
+                        <th className="py-2 px-2.5">Type</th>
+                        <th className="py-2 px-2.5">Proyek</th>
+                        <th className="py-2 px-2.5">Deskripsi</th>
+                        <th className="py-2 px-2.5">Bulan</th>
+                        <th className="py-2 px-2.5">Plan Finish</th>
+                        {releaseDetailModal.kind === 'drawing' ? (
+                          <th className="py-2 px-2.5 text-center">Rev</th>
+                        ) : (
+                          <th className="py-2 px-2.5 text-right">Score</th>
+                        )}
+                        <th className="py-2 px-2.5">
+                          {releaseDetailModal.kind === 'drawing' ? 'Release Date' : 'Release Finish'}
+                        </th>
+                        <th className="py-2 px-2.5 text-center">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 text-slate-300">
+                      {releaseDetailModal.items.map(item => (
+                        <tr key={item.id} className="hover:bg-slate-950/50">
+                          <td className="py-2 px-2.5 font-mono font-bold text-amber-300">{item.kodeJc || '-'}</td>
+                          <td className="py-2 px-2.5 text-[11px]">{item.type}</td>
+                          <td className="py-2 px-2.5 text-emerald-400 font-mono">{item.project}</td>
+                          <td className="py-2 px-2.5 text-slate-200 max-w-[220px] truncate" title={item.taskName}>{item.taskName}</td>
+                          <td className="py-2 px-2.5 text-slate-400">{item.month}</td>
+                          <td className="py-2 px-2.5 font-mono text-slate-400">{item.endDate || '-'}</td>
+                          {releaseDetailModal.kind === 'drawing' ? (
+                            <td className="py-2 px-2.5 text-center font-mono text-slate-300">{item.rev !== '' ? item.rev : '-'}</td>
+                          ) : (
+                            <td className="py-2 px-2.5 text-right font-mono text-cyan-300">
+                              {item.score !== null ? `${item.score}%` : '-'}
+                            </td>
+                          )}
+                          <td className="py-2 px-2.5 font-mono text-slate-300">{item.releaseDate || '-'}</td>
+                          <td className="py-2 px-2.5 text-center">
+                            {item.isReleased ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                                Release
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30">
+                                Belum Release
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex justify-end">
+                <button
+                  onClick={() => setReleaseDetailModal(null)}
+                  className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal Hold Jobcard & Isi Score */}
       {holdingCard && (
