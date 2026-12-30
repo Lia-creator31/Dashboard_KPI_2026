@@ -545,13 +545,27 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
   const members: MemberRow[] = [];
   if (!wb) return { organic, outsourcing, members };
   try {
-    const sheetName = wb.SheetNames.find(s => s.toLowerCase().includes('education')) || wb.SheetNames[0];
-    const sheet = wb.Sheets[sheetName]; if (!sheet) return { organic, outsourcing, members };
-    const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+    const preferredOrder = [
+      ...wb.SheetNames.filter(s => s.toLowerCase().includes('list personil') || s.toLowerCase().includes('personil')),
+      ...wb.SheetNames.filter(s => s.toLowerCase().includes('education')),
+      ...wb.SheetNames,
+    ];
+    const uniqueSheets = Array.from(new Set(preferredOrder));
+    let rows: any[][] = [];
     let headerIdx = -1;
-    for (let r = 0; r < Math.min(15, rows.length); r++) {
-      const vals = (rows[r] || []).map(v => String(v).trim().toLowerCase());
-      if (vals.includes('nama') && (vals.includes('nip') || vals.includes('status') || vals.includes('jabatan'))) { headerIdx = r; break; }
+    for (const sName of uniqueSheets) {
+      const sheet = wb.Sheets[sName];
+      if (!sheet) continue;
+      const candRows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+      for (let r = 0; r < Math.min(20, candRows.length); r++) {
+        const vals = (candRows[r] || []).map(v => String(v).trim().toLowerCase());
+        if (vals.includes('nama') && (vals.includes('nip') || vals.includes('status') || vals.includes('jabatan'))) {
+          rows = candRows;
+          headerIdx = r;
+          break;
+        }
+      }
+      if (headerIdx !== -1) break;
     }
     if (headerIdx === -1) return { organic, outsourcing, members };
     const headers = rows[headerIdx].map(v => String(v).trim().toLowerCase());
@@ -564,26 +578,43 @@ function parseMemberNames(wb: XLSX.WorkBook | null): { organic: Set<string>; out
     const seen = new Set<string>();
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r]; if (!row) continue;
-      const nama = String(row[namaCol] || '').trim();
-      if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') continue;
+      const nama = namaCol !== -1 ? String(row[namaCol] || '').trim() : '';
+      if (!nama || nama.toLowerCase() === 'nan' || nama.toLowerCase() === 'nama') {
+        const colA = String(row[0] || '').trim();
+        if (/^departemen\s+/i.test(colA)) {
+          currentDept = colA;
+          currentBiro = `Staf ${colA}`;
+        } else if (/^sekretariat\s+divisi/i.test(colA)) {
+          currentDept = 'Div. Desain';
+          currentBiro = 'Div. Desain';
+        }
+        continue;
+      }
       const nip = nipCol !== -1 ? String(row[nipCol] ?? '').trim().replace(/\s+/g, '').replace(/\.0+$/, '') : '';
-      const unit = String(row[unitCol] || '').trim();
-      const jabatan = String(row[jabatanCol] || '').trim();
+      const unit = unitCol !== -1 ? String(row[unitCol] || '').trim() : '';
+      const jabatan = jabatanCol !== -1 ? String(row[jabatanCol] || '').trim() : '';
       const jl = jabatan.toLowerCase();
       const hasUnit = unit !== '' && unit.toLowerCase() !== 'nan';
 
-      if (jl.includes('kepala divisi')) { currentDept = 'Div. Desain'; currentBiro = 'Div. Desain'; }
-      else if (jl.includes('kepala departemen') || jl.includes('kadep')) {
-        currentDept = hasUnit ? unit : jabatan;
+      if (jl.includes('kepala divisi')) {
+        currentDept = 'Div. Desain';
+        currentBiro = 'Div. Desain';
+      } else if (jl.includes('kepala departemen') || jl.includes('kadep')) {
+        currentDept = hasUnit
+          ? unit
+          : jabatan
+              .replace(/^(plt\.?\s*)?(kepala\s+departemen|kadep)\s*/gi, 'Departemen ')
+              .replace(/\s+/g, ' ')
+              .trim();
         currentBiro = `Staf ${currentDept}`;
       } else if (jl.includes('kepala biro') || jl.includes('kabiro')) {
         currentBiro = jabatan.replace(/Kepala Biro/gi, 'Biro').replace(/Kabiro/gi, 'Biro').trim();
         if (hasUnit) currentDept = unit;
       }
 
-      const status = String(row[statusCol] || '').trim().toLowerCase();
+      const status = statusCol !== -1 ? String(row[statusCol] || '').trim().toLowerCase() : '';
       const key = cleanText(nama);
-      if (status.includes('outsourcing')) {
+      if (status.includes('outsourcing') || status.includes('alih daya')) {
         outsourcing.add(key);
       } else {
         organic.add(key);
