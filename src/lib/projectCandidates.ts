@@ -841,12 +841,15 @@ export async function fetchDrawingControlRowsForProject(projectCode: string): Pr
 
 export const TASK_TYPE_OPTIONS = [
   'Drawing',
+  'Drawing 2',
   'Evatek',
   'Tender',
   'Modeling',
   'Meeting',
   'Administrasi',
   'Analisa',
+  'Studi Literatur',
+  'Training',
 ] as const;
 export type TaskType = (typeof TASK_TYPE_OPTIONS)[number];
 
