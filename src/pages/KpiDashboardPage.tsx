@@ -1125,6 +1125,12 @@ function scorePerson(
 }
 
 // memberNames = anggota biro dari master IM4 yang belum punya job card; tetap ditampilkan (skor "Belum Lengkap")
+function calcFinalKpi(kpi: number | null, weight: number | undefined | null): number | null {
+  if (kpi === null) return null;
+  if (typeof weight !== 'number' || isNaN(weight)) return null;
+  return kpi * (weight / 100);
+}
+
 function buildBiroScore(
   id: string,
   name: string,
@@ -1148,11 +1154,8 @@ function buildBiroScore(
     if (!seen.has(k)) { seen.add(k); persons.push(scorePerson(n, name, [], timesheetAllData)); }
   });
 
-  const getFinalKpi = (p: PersonScore): number | null => {
-    if (p.kpi === null) return null;
-    const w = personWeights[cleanText(p.name)];
-    return typeof w === 'number' && !isNaN(w) ? p.kpi * w : p.kpi;
-  };
+  const getFinalKpi = (p: PersonScore): number | null =>
+    calcFinalKpi(p.kpi, personWeights[cleanText(p.name)]);
 
   persons.sort((x, y) => (getFinalKpi(y) ?? -1) - (getFinalKpi(x) ?? -1) || x.name.localeCompare(y.name));
   return {
@@ -1171,11 +1174,8 @@ function buildDeptScore(
   personWeights: Record<string, number> = {}
 ): DeptScore {
   const allPersons = biros.flatMap(b => b.persons);
-  const getFinalKpi = (p: PersonScore): number | null => {
-    if (p.kpi === null) return null;
-    const w = personWeights[cleanText(p.name)];
-    return typeof w === 'number' && !isNaN(w) ? p.kpi * w : p.kpi;
-  };
+  const getFinalKpi = (p: PersonScore): number | null =>
+    calcFinalKpi(p.kpi, personWeights[cleanText(p.name)]);
   return {
     id, name, biros,
     kpi: avg(allPersons.map(getFinalKpi)),
@@ -1187,7 +1187,7 @@ function buildDeptScore(
 }
 
 /* KPI per proyek untuk sekumpulan jobcard (biro / departemen / divisi).
-   Tiap orang dihitung Skor Final Individual-nya di proyek itu (KPI × bobot, fallback KPI jika bobot belum diisi), lalu dirata-rata. */
+   Tiap orang dihitung Skor Final Individual-nya di proyek itu (KPI% × Bobot%), lalu dirata-rata. */
 function buildProjectScores(
   cards: JobCardRow[],
   timesheetAllData: Record<string, MonthTimesheetData> = {},
@@ -1202,11 +1202,8 @@ function buildProjectScores(
     if (!pm.has(pk)) pm.set(pk, []);
     pm.get(pk)!.push(c);
   });
-  const getFinalKpi = (p: PersonScore): number | null => {
-    if (p.kpi === null) return null;
-    const w = personWeights[cleanText(p.name)];
-    return typeof w === 'number' && !isNaN(w) ? p.kpi * w : p.kpi;
-  };
+  const getFinalKpi = (p: PersonScore): number | null =>
+    calcFinalKpi(p.kpi, personWeights[cleanText(p.name)]);
   const out: ProjectScore[] = [];
   byProj.forEach((pm, project) => {
     const persons: PersonScore[] = [];
@@ -2355,11 +2352,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     () => activeBiro ? buildProjectScores(activeBiro.persons.flatMap(p => p.cards), timesheetAllData, personWeights) : [],
     [activeBiro, timesheetAllData, personWeights]
   );
-  const divisionKpi = avg(allPersons.map(p => {
-    if (p.kpi === null) return null;
-    const w = personWeights[cleanText(p.name)];
-    return typeof w === 'number' && !isNaN(w) ? p.kpi * w : p.kpi;
-  }));
+  const divisionKpi = avg(allPersons.map(p => calcFinalKpi(p.kpi, personWeights[cleanText(p.name)])));
 
   const goBack = () => {
     if (selectedPerson) setSelectedPerson(null);
@@ -3138,11 +3131,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           const personWeightKey = cleanText(activePerson.name);
           const storedWeight = personWeights[personWeightKey];
           const activePersonWeight = typeof storedWeight === 'number' && !isNaN(storedWeight) ? storedWeight : null;
-          const activePersonFinalScore = (activePerson.kpi !== null && activePersonWeight !== null)
-            ? activePerson.kpi * activePersonWeight
-            : null;
+          const activePersonFinalScore = calcFinalKpi(activePerson.kpi, activePersonWeight);
           const weightRingValue = activePersonWeight !== null
-            ? Math.max(0, Math.min(100, activePersonWeight <= 1.5 ? activePersonWeight * 100 : activePersonWeight))
+            ? Math.max(0, Math.min(100, activePersonWeight))
             : null;
           const canEditBobot =
             !isFinalLocked &&
@@ -3267,9 +3258,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     value={weightRingValue}
                     size={130}
                     color="#38bdf8"
-                    text={activePersonWeight !== null ? String(activePersonWeight) : '—'}
+                    text={activePersonWeight !== null ? `${activePersonWeight}%` : '—'}
                   />
-                  <div className="text-xs font-bold text-white">Bobot</div>
+                  <div className="text-xs font-bold text-white">Bobot (%)</div>
                   {canEditBobot ? (
                     <form
                       onSubmit={(e) => {
@@ -3280,13 +3271,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     >
                       <input
                         type="number"
-                        step="0.01"
+                        step="0.1"
                         min="0"
                         value={bobotInput}
                         onChange={(e) => setBobotInput(e.target.value)}
-                        placeholder={activePersonWeight !== null ? String(activePersonWeight) : 'mis. 1'}
+                        placeholder={activePersonWeight !== null ? `${activePersonWeight}` : 'mis. 100'}
                         className="w-24 px-2.5 py-1 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white font-mono text-center focus:outline-none focus:border-cyan-500"
                       />
+                      <span className="text-xs text-slate-400 font-mono">%</span>
                       <button
                         type="submit"
                         disabled={isSavingBobot}
@@ -3309,14 +3301,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   value={activePersonFinalScore}
                   size={130}
                   color={getCategory(activePersonFinalScore).color}
-                  text={activePersonFinalScore !== null ? String(Math.round(activePersonFinalScore * 10) / 10) : '—'}
+                  text={activePersonFinalScore !== null ? `${Math.round(activePersonFinalScore * 10) / 10}%` : '—'}
                 />
                 <div className="text-xs font-bold text-white">Skor Final Individual</div>
                 <Pill score={activePersonFinalScore} />
                 <div className="text-[11px] text-slate-400 font-mono">
                   {activePerson.kpi !== null && activePersonWeight !== null
-                    ? `${fmt(activePerson.kpi, 1)} × ${activePersonWeight} = ${Math.round(activePersonFinalScore! * 10) / 10}`
-                    : 'Skor KPI Individual × Bobot'}
+                    ? `${fmt(activePerson.kpi, 1)}% × ${activePersonWeight}% = ${Math.round(activePersonFinalScore! * 10) / 10}%`
+                    : 'Skor KPI Individual (%) × Bobot (%)'}
                 </div>
               </div>
             </div>
