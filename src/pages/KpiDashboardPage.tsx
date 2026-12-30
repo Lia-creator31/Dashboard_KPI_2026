@@ -1130,7 +1130,8 @@ function buildBiroScore(
   name: string,
   cards: JobCardRow[],
   memberNames: string[] = [],
-  timesheetAllData: Record<string, MonthTimesheetData> = {}
+  timesheetAllData: Record<string, MonthTimesheetData> = {},
+  personWeights: Record<string, number> = {}
 ): BiroScore {
   const byPerson = new Map<string, JobCardRow[]>();
   cards.forEach(c => {
@@ -1147,33 +1148,50 @@ function buildBiroScore(
     if (!seen.has(k)) { seen.add(k); persons.push(scorePerson(n, name, [], timesheetAllData)); }
   });
 
-  persons.sort((x, y) => (y.kpi ?? -1) - (x.kpi ?? -1) || x.name.localeCompare(y.name));
+  const getFinalKpi = (p: PersonScore): number | null => {
+    if (p.kpi === null) return null;
+    const w = personWeights[cleanText(p.name)];
+    return typeof w === 'number' && !isNaN(w) ? p.kpi * w : p.kpi;
+  };
+
+  persons.sort((x, y) => (getFinalKpi(y) ?? -1) - (getFinalKpi(x) ?? -1) || x.name.localeCompare(y.name));
   return {
     id, name, persons,
-    kpi: avg(persons.map(p => p.kpi)),
+    kpi: avg(persons.map(getFinalKpi)),
     a: avg(persons.map(p => p.a)),
     b: avg(persons.map(p => p.b)),
-    scored: persons.filter(p => p.kpi !== null).length,
+    scored: persons.filter(p => getFinalKpi(p) !== null).length,
   };
 }
 
-function buildDeptScore(id: string, name: string, biros: BiroScore[]): DeptScore {
+function buildDeptScore(
+  id: string,
+  name: string,
+  biros: BiroScore[],
+  personWeights: Record<string, number> = {}
+): DeptScore {
   const allPersons = biros.flatMap(b => b.persons);
+  const getFinalKpi = (p: PersonScore): number | null => {
+    if (p.kpi === null) return null;
+    const w = personWeights[cleanText(p.name)];
+    return typeof w === 'number' && !isNaN(w) ? p.kpi * w : p.kpi;
+  };
   return {
     id, name, biros,
-    kpi: avg(allPersons.map(p => p.kpi)),
+    kpi: avg(allPersons.map(getFinalKpi)),
     a: avg(allPersons.map(p => p.a)),
     b: avg(allPersons.map(p => p.b)),
     personCount: allPersons.length,
-    scored: allPersons.filter(p => p.kpi !== null).length,
+    scored: allPersons.filter(p => getFinalKpi(p) !== null).length,
   };
 }
 
 /* KPI per proyek untuk sekumpulan jobcard (biro / departemen / divisi).
-   Tiap orang dihitung KPI-nya di proyek itu, lalu dirata-rata. */
+   Tiap orang dihitung Skor Final Individual-nya di proyek itu (KPI × bobot, fallback KPI jika bobot belum diisi), lalu dirata-rata. */
 function buildProjectScores(
   cards: JobCardRow[],
-  timesheetAllData: Record<string, MonthTimesheetData> = {}
+  timesheetAllData: Record<string, MonthTimesheetData> = {},
+  personWeights: Record<string, number> = {}
 ): ProjectScore[] {
   const byProj = new Map<string, Map<string, JobCardRow[]>>();
   cards.forEach(c => {
@@ -1184,11 +1202,16 @@ function buildProjectScores(
     if (!pm.has(pk)) pm.set(pk, []);
     pm.get(pk)!.push(c);
   });
+  const getFinalKpi = (p: PersonScore): number | null => {
+    if (p.kpi === null) return null;
+    const w = personWeights[cleanText(p.name)];
+    return typeof w === 'number' && !isNaN(w) ? p.kpi * w : p.kpi;
+  };
   const out: ProjectScore[] = [];
   byProj.forEach((pm, project) => {
     const persons: PersonScore[] = [];
     pm.forEach(list => persons.push(scorePerson(list[0].pic, list[0].biro, list, timesheetAllData)));
-    persons.sort((x, y) => (y.kpi ?? -1) - (x.kpi ?? -1) || x.name.localeCompare(y.name));
+    persons.sort((x, y) => (getFinalKpi(y) ?? -1) - (getFinalKpi(x) ?? -1) || x.name.localeCompare(y.name));
     let total = 0, released = 0;
     persons.forEach(pr => {
       const valid = pr.cards.filter(c => (!REQUIRE_JOBCARD_CODE || c.kodeJc.trim() !== '') && !(c as any).noJobcardDesc);
@@ -1197,10 +1220,10 @@ function buildProjectScores(
     });
     out.push({
       project, persons,
-      kpi: avg(persons.map(x => x.kpi)),
+      kpi: avg(persons.map(getFinalKpi)),
       a: avg(persons.map(x => x.a)),
       b: avg(persons.map(x => x.b)),
-      scored: persons.filter(x => x.kpi !== null).length,
+      scored: persons.filter(x => getFinalKpi(x) !== null).length,
       total, released,
     });
   });
@@ -1532,7 +1555,12 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     return null;
   }, [isKabiro, kabiroLocks, cleanUserNip, cleanUserNama, myKabiroBiroName]);
 
-  const isMyKabiroLocked = !!myKabiroLockEntry;
+  // Final Kabiro hanya dapat diklik pada tanggal 1 atau 2 awal bulan.
+  // Jika lewat tanggal 2 dan Kabiro belum klik Final, otomatis terkunci.
+  const todayDayOfMonth = new Date().getDate();
+  const isKabiroFinalWindowOpen = todayDayOfMonth === 1 || todayDayOfMonth === 2;
+  const isAutoKabiroDateLocked = !isKabiroFinalWindowOpen;
+  const isMyKabiroLocked = !!myKabiroLockEntry || isAutoKabiroDateLocked;
 
   const isMyKabiroBiro = useCallback((biroName?: string): boolean => {
     if (!isKabiro || !myKabiroBiroName || !biroName) return false;
@@ -2161,9 +2189,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     const result: DeptScore[] = depts.map(d => {
       const biros = d.biros.map(b => {
         const k = `${d.id}|${b.id}`;
-        return buildBiroScore(String(b.id), b.name, bucket.get(k) || [], memberBucket.get(k) || [], timesheetAllData);
+        return buildBiroScore(String(b.id), b.name, bucket.get(k) || [], memberBucket.get(k) || [], timesheetAllData, personWeights);
       });
-      return buildDeptScore(String(d.id), d.name, biros);
+      return buildDeptScore(String(d.id), d.name, biros, personWeights);
     });
 
     // "Lainnya" hanya muncul bila ada JOB CARD yang biro-nya tidak dikenali (peringatan).
@@ -2172,12 +2200,12 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     if (otherNames.size > 0) {
       const biros: BiroScore[] = [];
       otherNames.forEach(name =>
-        biros.push(buildBiroScore(`other-${cleanText(name)}`, name, unmapped.get(name) || [], memberUnmapped.get(name) || [], timesheetAllData)));
+        biros.push(buildBiroScore(`other-${cleanText(name)}`, name, unmapped.get(name) || [], memberUnmapped.get(name) || [], timesheetAllData, personWeights)));
       biros.sort((x, y) => x.name.localeCompare(y.name));
-      result.push(buildDeptScore(OTHER_DEPT_ID, 'Lainnya (belum terpetakan)', biros));
+      result.push(buildDeptScore(OTHER_DEPT_ID, 'Lainnya (belum terpetakan)', biros, personWeights));
     }
     return result;
-  }, [cards, period, members, timesheetAllData]);
+  }, [cards, period, members, timesheetAllData, personWeights]);
 
   const activeDept = deptScores.find(d => d.id === selectedDept) || null;
   const activeBiro = activeDept?.biros.find(b => b.id === selectedBiro) || null;
@@ -2316,18 +2344,22 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
   };
 
   const divisionProjects = useMemo(
-    () => buildProjectScores(deptScores.flatMap(d => d.biros.flatMap(b => b.persons.flatMap(p => p.cards))), timesheetAllData),
-    [deptScores, timesheetAllData]
+    () => buildProjectScores(deptScores.flatMap(d => d.biros.flatMap(b => b.persons.flatMap(p => p.cards))), timesheetAllData, personWeights),
+    [deptScores, timesheetAllData, personWeights]
   );
   const deptProjects = useMemo(
-    () => activeDept ? buildProjectScores(activeDept.biros.flatMap(b => b.persons.flatMap(p => p.cards)), timesheetAllData) : [],
-    [activeDept, timesheetAllData]
+    () => activeDept ? buildProjectScores(activeDept.biros.flatMap(b => b.persons.flatMap(p => p.cards)), timesheetAllData, personWeights) : [],
+    [activeDept, timesheetAllData, personWeights]
   );
   const biroProjects = useMemo(
-    () => activeBiro ? buildProjectScores(activeBiro.persons.flatMap(p => p.cards), timesheetAllData) : [],
-    [activeBiro, timesheetAllData]
+    () => activeBiro ? buildProjectScores(activeBiro.persons.flatMap(p => p.cards), timesheetAllData, personWeights) : [],
+    [activeBiro, timesheetAllData, personWeights]
   );
-  const divisionKpi = avg(allPersons.map(p => p.kpi));
+  const divisionKpi = avg(allPersons.map(p => {
+    if (p.kpi === null) return null;
+    const w = personWeights[cleanText(p.name)];
+    return typeof w === 'number' && !isNaN(w) ? p.kpi * w : p.kpi;
+  }));
 
   const goBack = () => {
     if (selectedPerson) setSelectedPerson(null);
@@ -2676,9 +2708,11 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 title={
                   isFinalLocked
                     ? `KPI sudah di-Final oleh Rendal${finalLock.lockedBy ? ` (${finalLock.lockedBy})` : ''} — Rendal & Kabiro tidak bisa mengedit`
-                    : isMyKabiroLocked
-                      ? `Biro ${myKabiroBiroName || 'Anda'} sudah di-Final oleh ${myKabiroLockEntry?.lockedBy || user.nama} — Kabiro tidak bisa mengedit (Rendal masih dapat mengedit sebelum Final Rendal)`
-                      : `Final penilaian KPI khusus ${myKabiroBiroName || 'Biro Anda'}`
+                    : myKabiroLockEntry
+                      ? `Biro ${myKabiroBiroName || 'Anda'} sudah di-Final oleh ${myKabiroLockEntry.lockedBy || user.nama} — Kabiro tidak bisa mengedit (Rendal masih dapat mengedit sebelum Final Rendal)`
+                      : isAutoKabiroDateLocked
+                        ? 'Final Kabiro hanya dapat diklik pada tanggal 1 atau 2 awal bulan — saat ini terkunci otomatis'
+                        : `Final penilaian KPI khusus ${myKabiroBiroName || 'Biro Anda'} (tersedia tgl 1–2)`
                 }
                 className={`px-3 py-1.5 text-xs font-bold rounded-md border flex items-center gap-1.5 transition ${
                   isFinalLocked
@@ -2692,9 +2726,11 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <span>
                   {isFinalLocked
                     ? 'FINAL Rendal (Terkunci)'
-                    : isMyKabiroLocked
+                    : myKabiroLockEntry
                       ? 'FINAL Biro (Terkunci)'
-                      : `Final${myKabiroBiroName ? ` (${myKabiroBiroName})` : ''}`}
+                      : isAutoKabiroDateLocked
+                        ? 'Terkunci (Lewat Tgl 2)'
+                        : `Final${myKabiroBiroName ? ` (${myKabiroBiroName})` : ''}`}
                 </span>
               </button>
             )}
@@ -3036,14 +3072,22 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     title={
                       isFinalLocked
                         ? 'Sudah di-Final oleh Rendal'
-                        : isMyKabiroLocked
-                          ? `Biro ini sudah Anda Final (${myKabiroLockEntry?.lockedBy || user.nama})`
-                          : `Tandai KPI ${activeBiro.name} sebagai Final`
+                        : myKabiroLockEntry
+                          ? `Biro ini sudah Anda Final (${myKabiroLockEntry.lockedBy || user.nama})`
+                          : isAutoKabiroDateLocked
+                            ? 'Final Kabiro hanya dapat diklik pada tanggal 1 atau 2 awal bulan — saat ini terkunci otomatis'
+                            : `Tandai KPI ${activeBiro.name} sebagai Final (tersedia tgl 1–2)`
                     }
                   >
                     <Lock className="w-3.5 h-3.5" />
                     <span>
-                      {isFinalLocked ? 'FINAL Rendal (Terkunci)' : isMyKabiroLocked ? 'FINAL Biro (Terkunci)' : 'Final Biro Ini'}
+                      {isFinalLocked
+                        ? 'FINAL Rendal (Terkunci)'
+                        : myKabiroLockEntry
+                          ? 'FINAL Biro (Terkunci)'
+                          : isAutoKabiroDateLocked
+                            ? 'Terkunci (Lewat Tgl 2)'
+                            : 'Final Biro Ini'}
                     </span>
                   </button>
                 )}
