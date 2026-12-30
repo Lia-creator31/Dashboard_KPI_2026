@@ -3095,7 +3095,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                 <div className="text-xs text-slate-500 italic py-4 text-center">Belum ada anggota di biro ini.</div>
               )}
               {activeBiro.persons.map(p => {
-                const cat = getCategory(p.kpi);
+                const finalKpi = calcFinalKpi(p.kpi, personWeights[cleanText(p.name)]);
+                const cat = getCategory(finalKpi);
                 // Hitung berapa kartu yang hanya berisi deskripsi (tanpa jobcard)
                 const descOnlyCount = p.cards.filter(c => !!(c as any).noJobcardDesc).length;
                 const realCardCount = p.cards.length - descOnlyCount;
@@ -3105,12 +3106,12 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     <div className="flex items-center justify-between gap-3">
                       <span className="font-bold text-sm text-white">{p.name}</span>
                       <div className="flex items-center gap-3">
-                        <span className="font-extrabold text-sm text-white">{fmt(p.kpi)}</span>
-                        <Pill score={p.kpi} />
+                        <span className="font-extrabold text-sm text-white">{fmt(finalKpi)}</span>
+                        <Pill score={finalKpi} />
                       </div>
                     </div>
                     <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
-                      <div className="h-2.5 rounded-full shadow-xs" style={{ width: `${p.kpi ?? 0}%`, background: cat.color }} />
+                      <div className="h-2.5 rounded-full shadow-xs" style={{ width: `${Math.max(0, Math.min(100, finalKpi ?? 0))}%`, background: cat.color }} />
                     </div>
                     <div className="text-xs text-slate-400 font-medium">
                       A {fmt(p.a)}{p.a !== null && '%'} · B {fmt(p.b)}{p.b !== null && '%'}
@@ -3258,9 +3259,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                     value={weightRingValue}
                     size={130}
                     color="#38bdf8"
-                    text={activePersonWeight !== null ? `${activePersonWeight}%` : '—'}
+                    text={activePersonWeight !== null ? String(activePersonWeight) : '—'}
                   />
-                  <div className="text-xs font-bold text-white">Bobot (%)</div>
+                  <div className="text-xs font-bold text-white">Bobot</div>
                   {canEditBobot ? (
                     <form
                       onSubmit={(e) => {
@@ -3278,7 +3279,6 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                         placeholder={activePersonWeight !== null ? `${activePersonWeight}` : 'mis. 100'}
                         className="w-24 px-2.5 py-1 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white font-mono text-center focus:outline-none focus:border-cyan-500"
                       />
-                      <span className="text-xs text-slate-400 font-mono">%</span>
                       <button
                         type="submit"
                         disabled={isSavingBobot}
@@ -3301,14 +3301,14 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   value={activePersonFinalScore}
                   size={130}
                   color={getCategory(activePersonFinalScore).color}
-                  text={activePersonFinalScore !== null ? `${Math.round(activePersonFinalScore * 10) / 10}%` : '—'}
+                  text={activePersonFinalScore !== null ? String(Math.round(activePersonFinalScore * 10) / 10) : '—'}
                 />
                 <div className="text-xs font-bold text-white">Skor Final Individual</div>
                 <Pill score={activePersonFinalScore} />
                 <div className="text-[11px] text-slate-400 font-mono">
                   {activePerson.kpi !== null && activePersonWeight !== null
-                    ? `${fmt(activePerson.kpi, 1)}% × ${activePersonWeight}% = ${Math.round(activePersonFinalScore! * 10) / 10}%`
-                    : 'Skor KPI Individual (%) × Bobot (%)'}
+                    ? `${fmt(activePerson.kpi, 1)} × ${activePersonWeight} / 100 = ${Math.round(activePersonFinalScore! * 10) / 10}`
+                    : 'Skor KPI Individual × Bobot / 100'}
                 </div>
               </div>
             </div>
