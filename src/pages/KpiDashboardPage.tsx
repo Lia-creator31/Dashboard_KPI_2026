@@ -1594,8 +1594,11 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
     ]);
   }, []);
 
+  const BOBOT_ADMIN_NIPS = ['104134283', '105264937'];
+  const isBobotAdminNip = BOBOT_ADMIN_NIPS.includes(cleanUserNip);
+
   const handleSavePersonWeight = async (personName: string, rawVal: string) => {
-    if (!isKabiro) return;
+    if (!isKabiro && !isBobotAdminNip) return;
     const key = cleanText(personName);
     if (!key) return;
     const trimmed = rawVal.trim().replace(',', '.');
@@ -3097,7 +3100,9 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           const weightRingValue = activePersonWeight !== null
             ? Math.max(0, Math.min(100, activePersonWeight <= 1.5 ? activePersonWeight * 100 : activePersonWeight))
             : null;
-          const canEditBobot = isKabiro && !isFinalLocked && (!activeBiro || isMyKabiroBiro(activeBiro.name)) && !isMyKabiroLocked;
+          const canEditBobot =
+            !isFinalLocked &&
+            (isBobotAdminNip || (isKabiro && (!activeBiro || isMyKabiroBiro(activeBiro.name)) && !isMyKabiroLocked));
           return (
           <div className="space-y-5">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -3249,7 +3254,7 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   ) : (
                     <div className="text-[11px] text-slate-400 flex items-center gap-1">
                       <Lock className="w-3 h-3 text-slate-500" />
-                      <span>Hanya diisi oleh Kabiro</span>
+                      <span>Hanya diisi oleh Kabiro / Admin</span>
                     </div>
                   )}
                 </div>
