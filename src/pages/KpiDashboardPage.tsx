@@ -35,6 +35,8 @@ const FINAL_LOCK_FILE = 'kpi_final_lock.json';
 const FINAL_LOCK_STORAGE_KEY = 'kpi_final_lock_v1';
 const KABIRO_LOCKS_FILE = 'kpi_kabiro_locks.json';
 const KABIRO_LOCKS_STORAGE_KEY = 'kpi_kabiro_locks_v1';
+const PERSON_WEIGHTS_FILE = 'kpi_person_weights.json';
+const PERSON_WEIGHTS_STORAGE_KEY = 'kpi_person_weights_v1';
 
 interface KabiroLockEntry {
   isLocked: boolean;
@@ -1454,6 +1456,24 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
       return parsed && typeof parsed === 'object' ? parsed : {};
     } catch { return {}; }
   });
+  const [personWeights, setPersonWeights] = useState<Record<string, number>>(() => {
+    try {
+      const saved = localStorage.getItem(PERSON_WEIGHTS_STORAGE_KEY);
+      const parsed = saved ? JSON.parse(saved) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch { return {}; }
+  });
+  const [bobotInput, setBobotInput] = useState<string>('');
+  const [isSavingBobot, setIsSavingBobot] = useState(false);
+
+  useEffect(() => {
+    if (!selectedPerson) {
+      setBobotInput('');
+      return;
+    }
+    const val = personWeights[cleanText(selectedPerson)];
+    setBobotInput(typeof val === 'number' && !isNaN(val) ? String(val) : '');
+  }, [selectedPerson, personWeights]);
   const isFinalLocked = !!finalLock.isFinal;
   const isRendal = user.role === 'admin';
   const isKabiro = user.role === 'kabiro';
@@ -1560,8 +1580,57 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
           } catch {}
         }
       }),
+      supabase.storage.from(MASTER_BUCKET).download(PERSON_WEIGHTS_FILE).then(async ({ data, error }) => {
+        if (!error && data) {
+          try {
+            const parsed = JSON.parse(await data.text());
+            if (parsed && typeof parsed === 'object') {
+              setPersonWeights(parsed);
+              localStorage.setItem(PERSON_WEIGHTS_STORAGE_KEY, JSON.stringify(parsed));
+            }
+          } catch {}
+        }
+      }),
     ]);
   }, []);
+
+  const handleSavePersonWeight = async (personName: string, rawVal: string) => {
+    if (!isKabiro) return;
+    const key = cleanText(personName);
+    if (!key) return;
+    const trimmed = rawVal.trim().replace(',', '.');
+    const nextMap = { ...personWeights };
+    if (trimmed === '') {
+      delete nextMap[key];
+    } else {
+      const num = Number(trimmed);
+      if (isNaN(num) || num < 0) {
+        alert('Nilai Bobot harus berupa angka >= 0 (contoh: 1 atau 0.8).');
+        return;
+      }
+      nextMap[key] = num;
+    }
+    setIsSavingBobot(true);
+    try {
+      setPersonWeights(nextMap);
+      try {
+        localStorage.setItem(PERSON_WEIGHTS_STORAGE_KEY, JSON.stringify(nextMap));
+      } catch {}
+      const blob = new Blob([JSON.stringify(nextMap)], { type: 'application/json' });
+      const { error } = await supabase.storage.from(MASTER_BUCKET).upload(PERSON_WEIGHTS_FILE, blob, {
+        upsert: true,
+        contentType: 'application/json',
+      });
+      if (error) {
+        console.error('Gagal menyimpan bobot ke server:', error);
+        alert('Bobot tersimpan di browser ini, tapi gagal sync ke server: ' + error.message);
+      }
+    } catch (err: any) {
+      alert('Gagal menyimpan bobot: ' + (err?.message || 'Error'));
+    } finally {
+      setIsSavingBobot(false);
+    }
+  };
 
   useEffect(() => {
     void refreshLockStatesFromStorage();
@@ -3018,9 +3087,20 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
         )}
 
         {/* ===== LEVEL 4: SATU INDIVIDU ===== */}
-        {!isLoading && activePerson && (
+        {!isLoading && activePerson && (() => {
+          const personWeightKey = cleanText(activePerson.name);
+          const storedWeight = personWeights[personWeightKey];
+          const activePersonWeight = typeof storedWeight === 'number' && !isNaN(storedWeight) ? storedWeight : null;
+          const activePersonFinalScore = (activePerson.kpi !== null && activePersonWeight !== null)
+            ? activePerson.kpi * activePersonWeight
+            : null;
+          const weightRingValue = activePersonWeight !== null
+            ? Math.max(0, Math.min(100, activePersonWeight <= 1.5 ? activePersonWeight * 100 : activePersonWeight))
+            : null;
+          const canEditBobot = isKabiro && !isFinalLocked && (!activeBiro || isMyKabiroBiro(activeBiro.name)) && !isMyKabiroLocked;
+          return (
           <div className="space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
                 <Donut value={activePerson.a} size={130} color="#34d399" text={activePerson.a === null ? '—' : `${Math.round(activePerson.a)}%`} />
                 <div className="text-xs font-bold text-white">A · Efisiensi JO</div>
@@ -3121,11 +3201,74 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
                   </div>
                 )}
               </div>
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center gap-2 text-center">
-                <Donut value={activePerson.kpi} size={130} color={getCategory(activePerson.kpi).color} text={fmt(activePerson.kpi, 0)} />
-                <div className="text-xs font-bold text-white">Skor KPI Individual</div>
-                <Pill score={activePerson.kpi} />
-                {activePerson.kpi === null && <div className="text-[11px] text-slate-400">Menunggu data A dan B</div>}
+            </div>
+
+            {/* Kotak Skor KPI Individual + Bobot (2 lingkaran) & Kotak Skor Final Individual */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 gap-6 items-start">
+                <div className="flex flex-col items-center gap-2 text-center">
+                  <Donut value={activePerson.kpi} size={130} color={getCategory(activePerson.kpi).color} text={fmt(activePerson.kpi, 0)} />
+                  <div className="text-xs font-bold text-white">Skor KPI Individual</div>
+                  <Pill score={activePerson.kpi} />
+                  {activePerson.kpi === null && <div className="text-[11px] text-slate-400">Menunggu data A dan B</div>}
+                </div>
+
+                <div className="flex flex-col items-center gap-2 text-center sm:border-l sm:border-slate-800 sm:pl-6">
+                  <Donut
+                    value={weightRingValue}
+                    size={130}
+                    color="#38bdf8"
+                    text={activePersonWeight !== null ? String(activePersonWeight) : '—'}
+                  />
+                  <div className="text-xs font-bold text-white">Bobot</div>
+                  {canEditBobot ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleSavePersonWeight(activePerson.name, bobotInput);
+                      }}
+                      className="flex items-center gap-1.5 mt-1"
+                    >
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={bobotInput}
+                        onChange={(e) => setBobotInput(e.target.value)}
+                        placeholder={activePersonWeight !== null ? String(activePersonWeight) : 'mis. 1'}
+                        className="w-24 px-2.5 py-1 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white font-mono text-center focus:outline-none focus:border-cyan-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isSavingBobot}
+                        className="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg cursor-pointer transition"
+                      >
+                        {isSavingBobot ? '...' : 'Simpan'}
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                      <Lock className="w-3 h-3 text-slate-500" />
+                      <span>Hanya diisi oleh Kabiro</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col items-center justify-center gap-2 text-center">
+                <Donut
+                  value={activePersonFinalScore}
+                  size={130}
+                  color={getCategory(activePersonFinalScore).color}
+                  text={activePersonFinalScore !== null ? String(Math.round(activePersonFinalScore * 10) / 10) : '—'}
+                />
+                <div className="text-xs font-bold text-white">Skor Final Individual</div>
+                <Pill score={activePersonFinalScore} />
+                <div className="text-[11px] text-slate-400 font-mono">
+                  {activePerson.kpi !== null && activePersonWeight !== null
+                    ? `${fmt(activePerson.kpi, 1)} × ${activePersonWeight} = ${Math.round(activePersonFinalScore! * 10) / 10}`
+                    : 'Skor KPI Individual × Bobot'}
+                </div>
               </div>
             </div>
 
@@ -3874,7 +4017,8 @@ export default function KpiDashboardPage({ user, onLogout, onBack }: KpiDashboar
               })()}
             </div>
           </div>
-        )}
+          );
+        })()}
       </main>
 
       {/* Modal Detail Saat Nilai Accomplishment (%) Dikelik */}
