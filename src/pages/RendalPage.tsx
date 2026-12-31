@@ -11,7 +11,7 @@ import { syncRealisasiToJobCards } from '../lib/realisasiSync';
 import {
   Building2, Briefcase, HardHat, ArrowLeft, ChevronRight, ChevronDown, ChevronUp,
   Pencil, Trash2, X, Check, Printer, FileCheck, Clock, Sparkles,
-  FileSpreadsheet, Users, Search, TrendingUp, Download, Upload, FolderUp
+  FileSpreadsheet, Users, Search, TrendingUp, Download, Upload, FolderUp, Lock
 } from 'lucide-react';
 
 const excelGlobUrls = import.meta.glob('./*.xlsx', {
@@ -5090,14 +5090,19 @@ const drivePlanFetchingRef = useRef<Set<string>>(new Set());
 
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-px bg-slate-800 border-y border-slate-800">
               {filteredDepartments.map((dept) => (
-                <button type="button" key={dept.id} onClick={() => setSelectedDept(dept)}
-                  className="group bg-[#111927] hover:bg-[#172235] p-6 min-h-[148px] cursor-pointer transition flex flex-col items-start justify-between text-left">
+                <button
+                  type="button"
+                  key={dept.id}
+                  disabled
+                  title="Halaman departemen tidak dapat dibuka"
+                  className="bg-slate-900/70 p-6 min-h-[148px] cursor-not-allowed opacity-60 flex flex-col items-start justify-between text-left"
+                >
                   <div className="flex items-start justify-between w-full gap-3">
-                    <h4 className="font-semibold text-white text-sm group-hover:text-white transition">{dept.name}</h4>
-                    <ChevronRight className="w-4 h-4 shrink-0 text-slate-600 group-hover:text-amber-400 group-hover:translate-x-0.5 transition" aria-hidden="true" />
+                    <h4 className="font-semibold text-slate-400 text-sm">{dept.name}</h4>
+                    <Lock className="w-4 h-4 shrink-0 text-slate-500" aria-hidden="true" />
                   </div>
-                  <span className="font-mono text-3xl font-semibold text-amber-400">{dept.biros.length}</span>
-                  <span className="text-xs text-slate-400">Biro</span>
+                  <span className="font-mono text-3xl font-semibold text-slate-500">{dept.biros.length}</span>
+                  <span className="text-xs text-slate-500">Biro</span>
                 </button>
               ))}
             </div>
