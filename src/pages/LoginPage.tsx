@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
-import { KeyRound, ShieldCheck, ArrowRight, Compass } from 'lucide-react';
+import { KeyRound, ShieldCheck, ArrowRight, Compass, Lock, Eye, EyeOff, ArrowLeft, UserPlus } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { UserSession } from '../App';
 
@@ -20,6 +20,78 @@ const REKAP_ACCOUNTS = [
 ];
 
 const MASTER_BUCKET = 'master-files';
+const PASSWORD_STORE_KEY = 'user_password_hashes_v1';
+
+interface PasswordRecord {
+  hash: string;
+  nama: string;
+  role: 'admin' | 'kabiro';
+  registeredAt: string;
+}
+type PasswordStoreMap = Record<string, PasswordRecord>;
+
+async function hashPassword(nip: string, password: string): Promise<string> {
+  const text = `desain-kpi:${nip}:${password}`;
+  const data = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function loadPasswordStore(): Promise<PasswordStoreMap> {
+  let localMap: PasswordStoreMap = {};
+  try {
+    const raw = localStorage.getItem(PASSWORD_STORE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') localMap = parsed;
+    }
+  } catch { /* abaikan */ }
+
+  try {
+    const { data, error } = await supabase
+      .from('app_kv')
+      .select('value')
+      .eq('key', PASSWORD_STORE_KEY)
+      .maybeSingle();
+    if (!error && data && data.value && typeof data.value === 'object') {
+      const remoteMap = data.value as PasswordStoreMap;
+      const merged = { ...localMap, ...remoteMap };
+      try { localStorage.setItem(PASSWORD_STORE_KEY, JSON.stringify(merged)); } catch {}
+      return merged;
+    }
+  } catch { /* fallback ke localStorage */ }
+
+  return localMap;
+}
+
+async function savePasswordRecord(nip: string, record: PasswordRecord): Promise<void> {
+  const current = await loadPasswordStore();
+  const next: PasswordStoreMap = { ...current, [nip]: record };
+  try { localStorage.setItem(PASSWORD_STORE_KEY, JSON.stringify(next)); } catch {}
+  try {
+    const { error } = await supabase
+      .from('app_kv')
+      .upsert(
+        { key: PASSWORD_STORE_KEY, value: next as any, updated_at: new Date().toISOString() },
+        { onConflict: 'key' }
+      );
+    if (error) {
+      console.warn('Gagal menyimpan password ke database:', error.message);
+    }
+  } catch (e) {
+    console.warn('Gagal menyimpan password ke database:', e);
+  }
+}
+
+function getRoleLabel(role: 'admin' | 'kabiro', jabatan?: string): string {
+  const j = (jabatan || '').toLowerCase();
+  if (j.includes('kepala divisi') || j.includes('kadiv')) return 'Kepala Divisi';
+  if (j.includes('kepala departemen') || j.includes('kadep')) return 'Kepala Departemen';
+  if (role === 'admin') return 'Rendal / Admin';
+  return 'Kepala Biro';
+}
 
 interface Im4Member {
   nama: string;
@@ -152,7 +224,32 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
-  const handleLoginSubmit = async (e: React.FormEvent) => {
+  // Tahap autentikasi khusus Admin/Rendal/Kadep/Kadiv & Kabiro:
+  // 'nip'      -> input NIP
+  // 'register' -> registrasi password pertama kali
+  // 'password' -> login dengan password yang sudah terdaftar
+  const [step, setStep] = useState<'nip' | 'register' | 'password'>('nip');
+  const [pendingUser, setPendingUser] = useState<{
+    nama: string;
+    nip: string;
+    role: 'admin' | 'kabiro';
+    jabatan?: string;
+    existingHash?: string;
+  } | null>(null);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  const resetToNipStep = () => {
+    setStep('nip');
+    setPendingUser(null);
+    setPassword('');
+    setConfirmPassword('');
+    setShowPassword(false);
+    setError('');
+  };
+
+  const handleNipSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanNip = normalizeNip(nip);
     if (!cleanNip) {
@@ -160,41 +257,116 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
       return;
     }
 
-    // Admin: langsung dikenali dari NIP
-    const admin = ADMIN_ACCOUNTS.find(a => a.nip === cleanNip);
-    if (admin) {
-      onLogin({ nama: admin.nama, nip: cleanNip, role: 'admin' });
-      return;
-    }
-
-    // Rekap: langsung dikenali dari NIP, tidak perlu cek master IM4
-    const rekap = REKAP_ACCOUNTS.find(a => a.nip === cleanNip);
-    if (rekap) {
-      onLogin({ nama: rekap.nama, nip: cleanNip, role: 'rekap' });
-      return;
-    }
-
-    // Kabiro / Outsourcing: dicari di master IM4 lewat NIP
+    setError('');
     setIsLoading(true);
     try {
-      const members = parseMembers(await loadIm4Workbook());
-      if (members.length === 0) {
-        setError('Master personel (IM4) belum termuat. Hubungi admin Rendal.');
+      // 1) Admin (Rendal): dikenali langsung dari NIP
+      const admin = ADMIN_ACCOUNTS.find(a => a.nip === cleanNip);
+      let resolved: { nama: string; nip: string; role: UserSession['role']; jabatan?: string } | null = null;
+
+      if (admin) {
+        resolved = { nama: admin.nama, nip: cleanNip, role: 'admin', jabatan: 'Rendal / Admin' };
+      } else {
+        // 2) Rekap: langsung masuk tanpa password
+        const rekap = REKAP_ACCOUNTS.find(a => a.nip === cleanNip);
+        if (rekap) {
+          onLogin({ nama: rekap.nama, nip: cleanNip, role: 'rekap' });
+          return;
+        }
+
+        // 3) Cari di master IM4 lewat NIP
+        const members = parseMembers(await loadIm4Workbook());
+        if (members.length === 0) {
+          setError('Master personel (IM4) belum termuat. Hubungi admin Rendal.');
+          return;
+        }
+        const member = members.find(m => m.nip === cleanNip);
+        if (!member) {
+          setError('Login gagal: NIP tidak terdaftar.');
+          return;
+        }
+        const role = roleFromMember(member);
+        if (!role) {
+          setError('Login gagal: NIP ini tidak memiliki akses.');
+          return;
+        }
+        resolved = { nama: member.nama, nip: cleanNip, role, jabatan: member.jabatan };
+      }
+
+      // Hanya Kabiro & Admin (Rendal / Kadep / Kepala Departemen / Kepala Divisi) yang wajib registrasi + password
+      if (resolved.role === 'admin' || resolved.role === 'kabiro') {
+        const store = await loadPasswordStore();
+        const existing = store[cleanNip];
+        setPendingUser({
+          nama: resolved.nama,
+          nip: cleanNip,
+          role: resolved.role,
+          jabatan: resolved.jabatan,
+          existingHash: existing?.hash,
+        });
+        setPassword('');
+        setConfirmPassword('');
+        setShowPassword(false);
+        setStep(existing?.hash ? 'password' : 'register');
         return;
       }
-      const member = members.find(m => m.nip === cleanNip);
-      if (!member) {
-        setError('Login gagal: NIP tidak terdaftar.');
-        return;
-      }
-      const role = roleFromMember(member);
-      if (!role) {
-        setError('Login gagal: NIP ini tidak memiliki akses.');
-        return;
-      }
-      onLogin({ nama: member.nama, nip: cleanNip, role });
+
+      // Anggota lain (viewer) & outsourcing: langsung masuk tanpa password
+      onLogin({ nama: resolved.nama, nip: cleanNip, role: resolved.role });
     } catch {
       setError('Terjadi kesalahan saat memuat data. Coba lagi.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingUser) return;
+    if (password.length < 6) {
+      setError('Password minimal 6 karakter.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Konfirmasi password tidak sama.');
+      return;
+    }
+    setError('');
+    setIsLoading(true);
+    try {
+      const hash = await hashPassword(pendingUser.nip, password);
+      await savePasswordRecord(pendingUser.nip, {
+        hash,
+        nama: pendingUser.nama,
+        role: pendingUser.role,
+        registeredAt: new Date().toISOString(),
+      });
+      onLogin({ nama: pendingUser.nama, nip: pendingUser.nip, role: pendingUser.role });
+    } catch {
+      setError('Gagal menyimpan registrasi password. Coba lagi.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingUser || !pendingUser.existingHash) return;
+    if (!password) {
+      setError('Password wajib diisi.');
+      return;
+    }
+    setError('');
+    setIsLoading(true);
+    try {
+      const hash = await hashPassword(pendingUser.nip, password);
+      if (hash !== pendingUser.existingHash) {
+        setError('Password salah. Silakan coba lagi.');
+        return;
+      }
+      onLogin({ nama: pendingUser.nama, nip: pendingUser.nip, role: pendingUser.role });
+    } catch {
+      setError('Terjadi kesalahan saat memverifikasi password.');
     } finally {
       setIsLoading(false);
     }
@@ -224,7 +396,21 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
 
         <div className="flex items-center justify-center p-5 sm:p-8">
         <div className="w-full max-w-sm bg-[#111927] border border-slate-800 p-6 sm:p-8 space-y-7 shadow-2xl">
-          <div className="border-b border-slate-800 pb-5"><p className="text-[10px] uppercase tracking-[0.18em] text-amber-400 font-mono mb-3">Secure access</p><h1 className="text-2xl font-semibold tracking-tight text-white">Masuk Sistem</h1><p className="text-xs text-slate-500 mt-2">Gunakan kredensial terdaftar untuk melanjutkan.</p></div>
+          <div className="border-b border-slate-800 pb-5">
+            <p className="text-[10px] uppercase tracking-[0.18em] text-amber-400 font-mono mb-3">
+              {step === 'nip' ? 'Secure access' : step === 'register' ? 'Registrasi akun' : 'Verifikasi password'}
+            </p>
+            <h1 className="text-2xl font-semibold tracking-tight text-white">
+              {step === 'nip' ? 'Masuk Sistem' : step === 'register' ? 'Buat Password' : 'Masukkan Password'}
+            </h1>
+            <p className="text-xs text-slate-500 mt-2">
+              {step === 'nip'
+                ? 'Gunakan kredensial terdaftar untuk melanjutkan.'
+                : step === 'register'
+                  ? 'Akun Anda belum terdaftar. Silakan buat password terlebih dahulu.'
+                  : 'Masukkan password Anda untuk melanjutkan.'}
+            </p>
+          </div>
 
           {error && (
             <div className="p-3 bg-rose-500/10 border border-rose-500/25 rounded-lg text-rose-300 text-xs">
@@ -232,33 +418,156 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
             </div>
           )}
 
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">NIP</label>
-              <div className="relative">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={nip}
-                  onChange={(e) => { setNip(e.target.value); setError(''); }}
-                  placeholder="Masukkan NIP"
-                  required
-                  autoFocus
-                  className="w-full px-3.5 py-2.5 pl-9 bg-slate-950 border border-slate-700 rounded-lg text-sm text-white font-mono placeholder:font-sans placeholder:text-slate-500 focus:outline-none focus:border-blue-500 transition"
-                />
-                <KeyRound className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+          {step === 'nip' && (
+            <form onSubmit={handleNipSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">NIP</label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={nip}
+                    onChange={(e) => { setNip(e.target.value); setError(''); }}
+                    placeholder="Masukkan NIP"
+                    required
+                    autoFocus
+                    className="w-full px-3.5 py-2.5 pl-9 bg-slate-950 border border-slate-700 rounded-lg text-sm text-white font-mono placeholder:font-sans placeholder:text-slate-500 focus:outline-none focus:border-blue-500 transition"
+                  />
+                  <KeyRound className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                </div>
               </div>
-            </div>
 
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 disabled:cursor-wait text-white text-xs font-semibold rounded-lg transition cursor-pointer flex items-center justify-center gap-2"
-            >
-              <span>{isLoading ? 'Memproses...' : 'Masuk'}</span>
-              {!isLoading && <ArrowRight className="w-3.5 h-3.5" />}
-            </button>
-          </form>
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 disabled:cursor-wait text-white text-xs font-semibold rounded-lg transition cursor-pointer flex items-center justify-center gap-2"
+              >
+                <span>{isLoading ? 'Memproses...' : 'Masuk'}</span>
+                {!isLoading && <ArrowRight className="w-3.5 h-3.5" />}
+              </button>
+            </form>
+          )}
+
+          {step === 'register' && pendingUser && (
+            <form onSubmit={handleRegisterSubmit} className="space-y-4">
+              <div className="p-3 bg-slate-950 border border-slate-800 rounded-lg space-y-0.5">
+                <div className="text-xs font-semibold text-white">{pendingUser.nama}</div>
+                <div className="text-[11px] text-amber-400 font-mono">
+                  {pendingUser.nip} · {getRoleLabel(pendingUser.role, pendingUser.jabatan)}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">Password Baru</label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => { setPassword(e.target.value); setError(''); }}
+                    placeholder="Minimal 6 karakter"
+                    required
+                    autoFocus
+                    className="w-full px-3.5 py-2.5 pl-9 pr-9 bg-slate-950 border border-slate-700 rounded-lg text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500 transition"
+                  />
+                  <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(v => !v)}
+                    className="absolute right-3 top-3 text-slate-500 hover:text-slate-300 cursor-pointer"
+                    tabIndex={-1}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">Konfirmasi Password</label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={confirmPassword}
+                    onChange={(e) => { setConfirmPassword(e.target.value); setError(''); }}
+                    placeholder="Ulangi password"
+                    required
+                    className="w-full px-3.5 py-2.5 pl-9 bg-slate-950 border border-slate-700 rounded-lg text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500 transition"
+                  />
+                  <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-wait text-white text-xs font-semibold rounded-lg transition cursor-pointer flex items-center justify-center gap-2"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>{isLoading ? 'Menyimpan...' : 'Daftar & Masuk'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={resetToNipStep}
+                className="w-full py-2 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Ganti NIP</span>
+              </button>
+            </form>
+          )}
+
+          {step === 'password' && pendingUser && (
+            <form onSubmit={handlePasswordSubmit} className="space-y-4">
+              <div className="p-3 bg-slate-950 border border-slate-800 rounded-lg space-y-0.5">
+                <div className="text-xs font-semibold text-white">{pendingUser.nama}</div>
+                <div className="text-[11px] text-amber-400 font-mono">
+                  {pendingUser.nip} · {getRoleLabel(pendingUser.role, pendingUser.jabatan)}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">Password</label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => { setPassword(e.target.value); setError(''); }}
+                    placeholder="Masukkan password"
+                    required
+                    autoFocus
+                    className="w-full px-3.5 py-2.5 pl-9 pr-9 bg-slate-950 border border-slate-700 rounded-lg text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500 transition"
+                  />
+                  <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(v => !v)}
+                    className="absolute right-3 top-3 text-slate-500 hover:text-slate-300 cursor-pointer"
+                    tabIndex={-1}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 disabled:cursor-wait text-white text-xs font-semibold rounded-lg transition cursor-pointer flex items-center justify-center gap-2"
+              >
+                <span>{isLoading ? 'Memverifikasi...' : 'Masuk'}</span>
+                {!isLoading && <ArrowRight className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={resetToNipStep}
+                className="w-full py-2 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Ganti NIP</span>
+              </button>
+            </form>
+          )}
         </div>
         </div>
       </div>
