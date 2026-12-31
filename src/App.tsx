@@ -6,11 +6,12 @@ import LoginPage from './pages/LoginPage';
 import RendalPage from './pages/RendalPage';
 import KabiroPage from './pages/KabiroPage';
 import OutsourcingPage from './pages/OutsourcingPage';
+import KpiDashboardPage from './pages/KpiDashboardPage';
 
 export interface UserSession {
   nama: string;
   nip: string;
-  role: 'kabiro' | 'outsourcing' | 'admin' | 'rekap';
+  role: 'kabiro' | 'outsourcing' | 'admin' | 'rekap' | 'viewer';
 }
 
 const SESSION_STORAGE_KEY = 'kpi_active_session_v1';
@@ -42,7 +43,7 @@ export default function App() {
     try {
       const saved = sessionStorage.getItem(SESSION_STORAGE_KEY);
       const parsed = saved ? JSON.parse(saved) as Partial<UserSession> : null;
-      const validRoles: UserSession['role'][] = ['kabiro', 'outsourcing', 'admin', 'rekap'];
+      const validRoles: UserSession['role'][] = ['kabiro', 'outsourcing', 'admin', 'rekap', 'viewer'];
       return parsed && typeof parsed.nama === 'string' && typeof parsed.nip === 'string' && validRoles.includes(parsed.role as UserSession['role'])
         ? parsed as UserSession
         : null;
@@ -80,6 +81,11 @@ export default function App() {
   // 4. Jika login sebagai Outsourcing, buka OutsourcingPage (Khusus untuk mengisi Timesheet dari Work Order)
   if (session.role === 'outsourcing') {
     return themed(<OutsourcingPage user={session} onLogout={() => handleSetSession(null)} />); 
+  }
+
+  // 5. Jika login sebagai anggota lain (viewer), buka KpiDashboardPage dalam mode hanya lihat (tanpa hak edit)
+  if (session.role === 'viewer') {
+    return themed(<KpiDashboardPage user={session} onLogout={() => handleSetSession(null)} />);
   }
 
     // 2b. Role rekap: langsung ke Rekap Absensi Divisi (ditangani di RendalPage)
