@@ -2921,14 +2921,19 @@ export default function KabiroPage({ user, onLogout }: KabiroPageProps) {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
               {filteredDepartments.map((dept) => (
-                <div key={dept.id} onClick={() => setSelectedDept(dept)}
-                  className="bg-slate-900 border border-slate-800 hover:border-blue-500 rounded-xl p-4 cursor-pointer transition flex items-center justify-between">
+                <button
+                  type="button"
+                  key={dept.id}
+                  disabled
+                  title="Halaman departemen tidak dapat dibuka"
+                  className="bg-slate-900/70 border border-slate-800/70 rounded-xl p-4 cursor-not-allowed opacity-60 flex items-center justify-between text-left"
+                >
                   <div>
-                    <h4 className="font-semibold text-white text-sm">{dept.name}</h4>
-                    <span className="text-xs text-slate-400">{dept.biros.length} Biro</span>
+                    <h4 className="font-semibold text-slate-400 text-sm">{dept.name}</h4>
+                    <span className="text-xs text-slate-500">{dept.biros.length} Biro</span>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                </div>
+                  <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+                </button>
               ))}
             </div>
           </div>
